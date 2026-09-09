@@ -1,0 +1,13 @@
+{
+    "discordBranch": "stable",
+    "minimizeToTray": true,
+    "arRPC": true,
+    "splashColor": "rgb(213, 195, 183)",
+    "splashBackground": "rgb(23, 18, 15)",
+    "spellCheckLanguages": [
+        "en-US",
+        "en"
+    ],
+    "hardwareVideoAcceleration": false,
+    "hardwareAcceleration": true
+}
