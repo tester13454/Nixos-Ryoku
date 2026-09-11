@@ -27,6 +27,10 @@
     ghostty
     obsidian
     chromium
+    audacity
+    # zoom removed — nixpkgs zoom-1.1.5 is marked broken and fails evaluation.
+    # Use Flatpak instead: `flatpak run us.zoom.Zoom`
+    # (auto-installed via systemd.services.flatpak-manage in configuration.nix)
     
 
     # Media / Utils
@@ -41,6 +45,7 @@
     nodejs
     go
     rustup
+    antigravity
 
     # Custom: TikTok Desktop — now a one-liner via overlay (like NUR's helium)
     # See ./pkgs/tiktok-desktop.nix for the full derivation
@@ -53,5 +58,12 @@
     # programs.appimage.enable + appimageTools.wrapType2
     ente-auth
     freebuff
+
+    # VPN / Privacy — Cloudflare WARP
+    # Note: requires services.cloudflare-warp.enable = true in configuration.nix
+    # for the warp-svc daemon (warp-cli alone can't connect).
+    # After rebuild: warp-cli registration new <token>  OR  warp-cli register
+    # then: warp-cli connect
+    cloudflare-warp
   ];
 }

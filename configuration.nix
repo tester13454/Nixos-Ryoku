@@ -24,6 +24,11 @@
   # Networking
   networking.networkmanager.enable = true;
 
+  # Cloudflare WARP — Zero Trust client daemon (warp-svc + warp-cli)
+  # Package is in packages.nix (home.packages); service is required for connectivity.
+  # After rebuild: warp-cli registration new <token>  OR  warp-cli register, then warp-cli connect
+  services.cloudflare-warp.enable = true;
+
   # Display manager: SDDM with Ryoku's greeter theme (theme auto-configured
   # by programs.ryoku when sddm.enable is true).
   services.xserver.enable = true;
@@ -134,6 +139,34 @@
 
   # systemd integration for waydroid-helper mounts (optional, from wiki Tips)
   systemd.packages = [ pkgs.waydroid-helper ];
+
+  # Flatpak — used for packages broken/unavailable in nixpkgs (e.g. Zoom).
+  # Provides Flathub + auto-installs us.zoom.Zoom declaratively.
+  services.flatpak.enable = true;
+  xdg.portal = {
+    enable = true;
+    extraPortals = with pkgs; [ xdg-desktop-portal-gtk ];
+  };
+
+  # Declarative Flatpak management: add Flathub + ensure apps are installed.
+  # Runs once per boot after network is up; idempotent (--if-not-exists / reinstall check).
+  systemd.services.flatpak-manage = {
+    description = "Add Flathub remote and install Flatpak apps";
+    wantedBy = [ "multi-user.target" ];
+    after = [ "network-online.target" ];
+    wants = [ "network-online.target" ];
+    path = [ pkgs.flatpak ];
+    script = ''
+      flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+      flatpak install -y --noninteractive flathub us.zoom.Zoom || true
+      flatpak install -y --noninteractive flathub org.vinegarhq.Sober || true
+      flatpak install -y --noninteractive flathub io.github.hmlendea.geforcenow-electron || true
+    '';
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+    };
+  };
 
   # AppImage support (needed for raw AppImages; provides FHS wrappers via appimageTools)
   programs.appimage = {
