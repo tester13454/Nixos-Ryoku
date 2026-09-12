@@ -70,23 +70,32 @@
     pulse.enable = true;
   };
 
-  # Zram compressed swap — modern zram-generator backend.
-  # With a newer kernel, zstd gives excellent compression at high speed.
-  services.zram-generator = {
+  # Zswap compresses swap pages in RAM and evicts cold pages to disk swap.
+  services.zram-generator.enable = false;
+
+  boot.zswap = {
     enable = true;
-    settings = {
-      "zram0" = {
-        # Use up to 50% of total RAM for the compressed swap device.
-        zram-size = "50 / 100 * ram";
-        compression-algorithm = "zstd";
-        swap-priority = 5;
-      };
-    };
+    compressor = "zstd";
+    maxPoolPercent = 25;
+    shrinkerEnabled = true;
+    acceptThresholdPercent = 90;
   };
 
-  # Early OOM killer — prevents system freezes when zram/swap fills up
-  # by terminating the most memory-hungry processes before the kernel OOM.
-  services.earlyoom.enable = true;
+  swapDevices = [
+    {
+      device = "/var/lib/swapfile";
+      size = 16 * 1024;
+    }
+  ];
+
+  boot.kernel.sysctl."vm.swappiness" = 100;
+
+  # systemd-oomd handles pressure-aware kills for user workloads.
+  systemd.oomd = {
+    enable = true;
+    enableUserSlices = true;
+  };
+  services.earlyoom.enable = false;
 
   # User account
   users.users.mst = {

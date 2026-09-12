@@ -20,6 +20,7 @@
     vesktop
     opencode
     steam
+    eden
     zathura
     heroic
     easyeffects
