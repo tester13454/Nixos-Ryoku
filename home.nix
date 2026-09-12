@@ -3,7 +3,7 @@
   home.homeDirectory = "/home/mst";
   home.stateVersion = "26.05";
 
-  imports = [ ./packages.nix ];
+  imports = [ ./packages.nix ./aria2.nix ];
 
   xdg.enable = true;
 
