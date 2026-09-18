@@ -17,6 +17,11 @@
 
   outputs = { self, nixpkgs, ryoku, hermes-agent, nur, home-manager, llm-agents, ... }@inputs:
     {
+      # `nix build .#tt-offline` — standalone package (also exposed as pkgs.tt-offline)
+      packages.x86_64-linux.tt-offline =
+        nixpkgs.legacyPackages.x86_64-linux.callPackage ./pkgs/tt-offline { };
+      packages.x86_64-linux.nixified =
+        nixpkgs.legacyPackages.x86_64-linux.callPackage ./pkgs/nixified { };
       nixosConfigurations.nixos = nixpkgs.lib.nixosSystem {
         system = "x86_64-linux";
 
@@ -28,6 +33,7 @@
           ./ryoku.nix
           ./configuration.nix
           ./hardware-configuration.nix
+          ./modules/nixified.nix
           hermes-agent.nixosModules.default
           nur.modules.nixos.default
           # Custom overlay — exposes ./pkgs/*.nix as pkgs.<name> (like NUR does for helium)
@@ -36,9 +42,26 @@
             nixpkgs.overlays = [
               (final: prev: {
                 tiktok-desktop = final.callPackage ./pkgs/tiktok-desktop {};
-                freebuff = inputs.llm-agents.packages.${prev.system}.freebuff;
+                tt-offline = final.callPackage ./pkgs/tt-offline {};
+                nixified = final.callPackage ./pkgs/nixified {};
+                freebuff = inputs.llm-agents.packages.${prev.stdenv.hostPlatform.system}.freebuff;
                 # Fix genymotion 3.8.0 URL 403 — use local 3.10.0 derivation (upstream .bin removed)
                 genymotion = final.callPackage ./pkgs/genymotion/genymotion.nix {};
+                # Fix 2026-09-17: upstream microsoft/playwright-python re-tagged v1.63.0,
+                # so nixpkgs pin sha256-DHMX... no longer matches (got sha256-RwIn...).
+                # Override src until upstream nixpkgs fixes the hash.
+                pythonPackagesExtensions = prev.pythonPackagesExtensions ++ [
+                  (py-final: py-prev: {
+                    playwright = py-prev.playwright.overrideAttrs (_old: {
+                      src = prev.fetchFromGitHub {
+                        owner = "microsoft";
+                        repo = "playwright-python";
+                        tag = "v1.63.0";
+                        hash = "sha256-RwIn+0EcHnStjORVFmT7gp4bGjl+qer1FgtI3+aPF2w=";
+                      };
+                    });
+                  })
+                ];
               })
             ];
           }

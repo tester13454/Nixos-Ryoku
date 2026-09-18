@@ -31,6 +31,8 @@
     audacity
     localsend
     unzip
+    pear-desktop
+    protonplus
     # zoom removed — nixpkgs zoom-1.1.5 is marked broken and fails evaluation.
     # Use Flatpak instead: `flatpak run us.zoom.Zoom`
     # (auto-installed via systemd.services.flatpak-manage in configuration.nix)
@@ -39,6 +41,11 @@
     # Media / Utils
     vlc
     mpv
+    ffmpeg      # includes ffprobe; compressor.py + yt-dlp -x need both
+    yt-dlp      # music playlists / TikTok fallback (2026.08.19 verified)
+    deno        # yt-dlp JS-challenge (EJS) + spotDL "made for kids" fix
+    spotdl      # Spotify playlist -> YouTube audio + tags (needs Spotify API keys)
+    podman-tui  # container status in terminal for the Podman Cobalt backend
     ariang
     imv
     grim
@@ -49,12 +56,29 @@
     nodejs
     go
     rustup
-    antigravity
+    antigravity-ide
+
+    # TT-Offline Python env — replaces Arch `pip install -r requirements.txt` venv.
+    # Provides click/rich/httpx/pytest/playwright directly; yt-dlp/spotdl are
+    # separate binaries above (CLI-subprocess, not Python imports).
+    (python3.withPackages (ps: with ps; [
+      click
+      rich
+      httpx
+      pytest
+      playwright
+      playwright-stealth
+    ]))
 
     # Custom: TikTok Desktop — now a one-liner via overlay (like NUR's helium)
     # See ./pkgs/tiktok-desktop.nix for the full derivation
     # Overlay defined in flake.nix: nixpkgs.overlays = [ (final: prev: { tiktok-desktop = ... }) ]
     tiktok-desktop
+
+    # Custom: TT-Offline CLI (`tt`) — same overlay pattern.
+    # Self-contained: Python deps + yt-dlp/ffmpeg/mpv/spotdl/deno on PATH,
+    # default config.json seeded to ~/.local/share/tt-offline on first run.
+    tt-offline
 
     # Ente Auth — now directly from nixpkgs (was custom AppImage wrapper)
     # was: custom mkDerivation fetching AppImage and --appimage-extract without FHS patching

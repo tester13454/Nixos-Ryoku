@@ -98,6 +98,10 @@
   services.earlyoom.enable = false;
 
   # User account
+  # NOTE (2026-09-16): mst was NOT in docker group (verified via `id mst`).
+  # 2026-09-17: switched Cobalt to rootful Podman backend — no privileged
+  # group membership needed (podman/docker groups are effectively root
+  # anyway per NixOS wiki). Manage via `sudo podman ps` or `podman logs cobalt`.
   users.users.mst = {
     isNormalUser = true;
     extraGroups = [
@@ -131,6 +135,37 @@
     # enableKvm = true; # experimental KVM backend — breaks host-only networking needed by Genymotion VirtualBox engine, so leave disabled
   };
   # Note: do NOT add `virtualbox` to environment.systemPackages when host.enable is true — it breaks driver access
+
+  # Containers — Cobalt backend for TT-Offline (was: manual `podman run` on Arch).
+  # Podman backend (NixOS default since 22.05): daemonless, each container is
+  # its own systemd service (`podman-cobalt.service`), smaller attack surface
+  # than Docker's central root daemon. Rootful (default) avoids the known
+  # 25.05 rootless oci-container `protocol` startup bugs + linger/uid setup.
+  # Port bound to localhost only — Cobalt never needs LAN exposure.
+  # After rebuild: `sudo podman ps`, `sudo podman logs cobalt`, `curl http://localhost:9000/`
+  # NOTE: Docker daemon is enabled elsewhere in this flake (ryoku module) and
+  # stays as-is per owner decision. dockerCompat must remain false: it asserts
+  # against virtualisation.docker.enable and would fail evaluation.
+  # Use `podman` for Cobalt, `docker` for everything else — both daemons coexist.
+  virtualisation.podman = {
+    enable = true;
+    dockerCompat = false;
+    defaultNetwork.settings.dns_enabled = true;
+  };
+  virtualisation.oci-containers = {
+    backend = "podman";
+    containers.cobalt = {
+      image = "ghcr.io/imputnet/cobalt:latest";
+      ports = [ "127.0.0.1:9000:9000" ];
+      # NOTE: no `--restart` flag here — the module generates `podman run --rm`
+      # and systemd already restarts the service on failure. The two conflict
+      # (exit 125: "--rm conflicts with --restart").
+      # Cobalt 7+ refuses to start without API_URL (its public base URL).
+      environment = {
+        API_URL = "http://localhost:9000";
+      };
+    };
+  };
 
   # Optional but recommended for Waydroid/Genymotion UX
   environment.systemPackages = with pkgs; [
@@ -182,6 +217,34 @@
     enable = true;
     binfmt = true;
   };
+
+  # nixified — `nixified update` = nix flake update + nixos-rebuild switch + git commit/push.
+  # See ./pkgs/nixified/default.nix (package) + ./modules/nixified.nix (options).
+  programs.nixified = {
+    enable = true;
+    directory = "/home/mst/nixos";
+    flakeAttr = "nixos";
+  };
+
+  hardware.bluetooth = {
+    enable = true;
+    powerOnBoot = true;
+    settings = {
+      General = {
+        Experimental = true;
+        JustWorksRepairing = "always";
+        FastConnectable = true;
+      };
+    };
+    input = {
+      General = {
+        ClassicBondedOnly = false;
+        UserspaceHID = true;
+        IdleTimeout = 0;
+      };
+    };
+  };
+  hardware.steam-hardware.enable = true;
 
   # Enable firmware where applicable
   hardware.enableRedistributableFirmware = true;

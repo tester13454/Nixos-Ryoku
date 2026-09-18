@@ -7,6 +7,32 @@
 
   xdg.enable = true;
 
+  # FightPlanner — local AppImage kept in Downloads/aria2, exposed to app launcher.
+  # The AppImage itself stays in place (379MB, not copied into /nix/store);
+  # Home Manager installs the .desktop entry + icon so it shows up in Hyprland launchers.
+  # Requires programs.appimage.enable + binfmt (already set in configuration.nix).
+  xdg.desktopEntries.fightplanner = {
+    name = "FightPlanner";
+    comment = "FightPlanner 4.0 - Your Ultimate Mod Manager";
+    exec = "/home/mst/Downloads/aria2/FightPlanner-4.0.0-beta.13-linux-x86_64.AppImage --no-sandbox %U";
+    icon = "fightplanner";
+    terminal = false;
+    type = "Application";
+    categories = [ "Utility" ];
+    mimeType = [ "x-scheme-handler/fightplanner" ];
+    settings = {
+      StartupWMClass = "FightPlanner";
+      X-AppImage-Version = "4.0.0-beta.13";
+    };
+  };
+
+  home.file.".local/share/icons/hicolor/512x512/apps/fightplanner.png".source = ./files/fightplanner.png;
+
+  # NOTE: `tt` used to be a handwritten home.file wrapper here; it is now the
+  # `tt-offline` package (pkgs/tt-offline, in packages.nix) — same overlay
+  # pattern as tiktok-desktop. Kept the python env in packages.nix for dev
+  # (`python3 cli.py` from the checkout, pytest).
+
   xdg.configFile = {
     "fish/config.fish".source = ./dotfiles/fish/config.fish;
 
