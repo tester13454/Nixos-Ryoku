@@ -10,8 +10,8 @@ in
     package = lib.mkPackageOption pkgs "nixified" { };
 
     directory = lib.mkOption {
-      type = lib.types.str;
-      default = "/home/mst/nixos";
+      type = lib.types.nullOr lib.types.str;
+      default = null;
       description = "Flake directory nixified operates on (overridable at runtime via NIXIFIED_DIR).";
     };
 
@@ -47,9 +47,11 @@ in
 
     # Declarative defaults; shell env wins at runtime (`NIXIFIED_DIR=... nixified update`).
     environment.variables = {
-      NIXIFIED_DIR = lib.mkDefault cfg.directory;
       NIXIFIED_FLAKE = lib.mkDefault cfg.flakeAttr;
       NIXIFIED_KEEP_GENERATIONS = lib.mkDefault (toString cfg.keepGenerations);
+    }
+    // lib.optionalAttrs (cfg.directory != null) {
+      NIXIFIED_DIR = lib.mkDefault cfg.directory;
     }
     // lib.optionalAttrs (!cfg.autoPush) { NIXIFIED_NO_PUSH = "1"; }
     // lib.optionalAttrs (!cfg.clean) { NIXIFIED_NO_CLEAN = "1"; };

@@ -9,12 +9,6 @@
 }:
 
 let
-  # Live checkout — wrapper reads it at *runtime*, so editing ~/TT-Offline
-  # takes effect immediately with no rebuild. (A flawless Nix build would bake
-  # the source into /nix/store, but pure evaluation forbids absolute paths
-  # outside the flake; override with TT_OFFLINE_SRC if the checkout moves.)
-  srcDir = "/home/mst/TT-Offline/TT-Offline";
-
   pythonEnv = python3.withPackages (ps: with ps; [
     click
     rich
@@ -32,7 +26,11 @@ writeShellApplication {
 
   text = ''
     export TT_OFFLINE_HOME="''${TT_OFFLINE_HOME:-$HOME/.local/share/tt-offline}"
-    SRC="''${TT_OFFLINE_SRC:-${srcDir}}"
+    SRC="''${TT_OFFLINE_SRC:-$HOME/TT-Offline/TT-Offline}"
+    if [ ! -f "$SRC/cli.py" ]; then
+      echo "tt: source not found at $SRC (set TT_OFFLINE_SRC)" >&2
+      exit 1
+    fi
     if [ ! -f "$TT_OFFLINE_HOME/config.json" ]; then
       mkdir -p "$TT_OFFLINE_HOME/scraper"
       cp "$SRC/config.json" "$TT_OFFLINE_HOME/config.json"

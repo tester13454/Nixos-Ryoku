@@ -454,7 +454,8 @@
         "llm-agents": "llm-agents",
         "nixpkgs": "nixpkgs_3",
         "nur": "nur",
-        "ryoku": "ryoku"
+        "ryoku": "ryoku",
+        "ryoku-nixpkgs": "ryoku-nixpkgs"
       }
     },
     "ryoku": {
@@ -478,6 +479,22 @@
         "owner": "aethctl",
         "ref": "main",
         "repo": "Ryoku-on-NixOS",
+        "type": "github"
+      }
+    },
+    "ryoku-nixpkgs": {
+      "locked": {
+        "lastModified": 1787498568,
+        "narHash": "sha256-9i/VTdusq/+NM/tz+J1Re+ojkMB8MBf0QshnYfzHz30=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "56c02bc00adcf003215cc4bd996d6efaf4cff188",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "56c02bc00adcf003215cc4bd996d6efaf4cff188",
         "type": "github"
       }
     },

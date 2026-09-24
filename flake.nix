@@ -5,6 +5,13 @@
     ryoku = {
       url = "github:aethctl/Ryoku-on-NixOS/main";
     };
+    # Pinned to ryoku's own nixpkgs (see flake.lock nodes.ryoku.inputs.nixpkgs).
+    # Provides the ABI-matched quickshell for ryogami's wall-ui picker
+    # (programs.wallpaper-engine sets RYOGAMI_QUICKSHELL_BIN from it).
+    # Re-sync the rev whenever the ryoku input updates past it.
+    ryoku-nixpkgs = {
+      url = "github:NixOS/nixpkgs/56c02bc00adcf003215cc4bd996d6efaf4cff188";
+    };
     nur.url = "github:nix-community/NUR";
     hermes-agent.url = "github:NousResearch/hermes-agent";
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -19,7 +26,7 @@
     };
   };
 
-  outputs = { self, nixpkgs, ryoku, hermes-agent, nur, home-manager, llm-agents, bedrock-on-linux, ... }@inputs:
+  outputs = { self, nixpkgs, ryoku, ryoku-nixpkgs, hermes-agent, nur, home-manager, llm-agents, bedrock-on-linux, ... }@inputs:
     {
       # `nix build .#tt-offline` — standalone package (also exposed as pkgs.tt-offline)
       packages.x86_64-linux.tt-offline =
@@ -38,7 +45,7 @@
           ryoku.nixosModules.default
           ./ryoku.nix
           ./configuration.nix
-          ./hardware-configuration.nix
+          ./hosts/nixos.nix
           ./modules/nixified.nix
           hermes-agent.nixosModules.default
           nur.modules.nixos.default
@@ -78,7 +85,6 @@
             home-manager.useUserPackages = true;
             home-manager.backupFileExtension = "hm-backup";
             home-manager.extraSpecialArgs = { inherit inputs; };
-            home-manager.users.mst = import ./home.nix;
           }
         ];
       };

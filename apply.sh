@@ -2,16 +2,20 @@
 # Apply Ryoku Home Manager setup. Run with sudo.
 set -euo pipefail
 
-NIXOS_DIR=/etc/nixos
-HOME_DIR=/home/mst/nixos
+NIXOS_DIR="${NIXOS_DIR:-/etc/nixos}"
+TARGET_USER="${SUDO_USER:-${USER:-root}}"
+TARGET_HOME="$(getent passwd "$TARGET_USER" | cut -d: -f6 || true)"
+TARGET_HOME="${TARGET_HOME:-$HOME}"
+HOME_DIR="${NIXOS_FLAKE_DIR:-$TARGET_HOME/nixos}"
+mkdir -p "$HOME_DIR"
 
-echo "==> 1. Removing broken inbound symlinks from /etc/nixos"
+echo "==> 1. Removing broken inbound symlinks from $NIXOS_DIR"
 find "$NIXOS_DIR" -maxdepth 1 -type l -delete
 
-echo "==> 2. Moving remaining root-owned files to ~/nixos"
+echo "==> 2. Moving remaining root-owned files to $HOME_DIR"
 find "$NIXOS_DIR" -maxdepth 1 -type f ! -name 'flake.lock' -exec mv -f {} "$HOME_DIR/" \;
 
-echo "==> 3. Replacing /etc/nixos with symlink to ~/nixos"
+echo "==> 3. Replacing $NIXOS_DIR with symlink to $HOME_DIR"
 rmdir "$NIXOS_DIR" 2>/dev/null || rm -rf "$NIXOS_DIR"
 ln -s "$HOME_DIR" "$NIXOS_DIR"
 

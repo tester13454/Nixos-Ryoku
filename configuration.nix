@@ -7,7 +7,12 @@
     ./modules/vader3-pro.nix
     ./modules/bedrock.nix
     ./modules/gaming.nix
+    ./modules/wallpaper-engine.nix
+    ./modules/host-identity.nix
   ];
+
+  # Wallpaper Engine scenes via ryogami's native provider.
+  programs.wallpaper-engine.enable = true;
 
   # F2FS is our root filesystem.
   # Make the F2FS kernel module available during early boot.
@@ -149,28 +154,6 @@ services.avahi = {
   };
   services.earlyoom.enable = false;
 
-  # User account
-  # NOTE (2026-09-16): mst was NOT in docker group (verified via `id mst`).
-  # 2026-09-17: switched Cobalt to rootful Podman backend — no privileged
-  # group membership needed (podman/docker groups are effectively root
-  # anyway per NixOS wiki). Manage via `sudo podman ps` or `podman logs cobalt`.
-  users.users.mst = {
-    isNormalUser = true;
-    extraGroups = [
-      "wheel"
-      "networkmanager"
-      "hermes"
-      "vboxusers"
-      "kvm"
-      "gamemode" # GameMode renice/ioprio optimisations (see modules/gaming.nix)
-      "input"
-      "lp"
-    ];
-  };
-
-  # Backwards compat for wiki snippet: also expose vboxusers group membership via extraGroups
-  users.extraGroups.vboxusers.members = [ "mst" ];
-
   # Virtualization — Waydroid + Genymotion (VirtualBox backend)
   # Waydroid: LXC container for Android apps (requires Wayland — you run Hyprland, so OK)
   # https://wiki.nixos.org/wiki/Waydroid
@@ -277,7 +260,7 @@ services.avahi = {
   # See ./pkgs/nixified/default.nix (package) + ./modules/nixified.nix (options).
   programs.nixified = {
     enable = true;
-    directory = "/home/mst/nixos";
+    directory = config.ryoku.host.flakeDirectory;
     flakeAttr = "nixos";
   };
 

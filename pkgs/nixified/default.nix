@@ -14,7 +14,7 @@ writeShellApplication {
   text = ''
     set -euo pipefail
 
-    DIR="''${NIXIFIED_DIR:-/home/mst/nixos}"
+    DIR="''${NIXIFIED_DIR:-$HOME/nixos}"
     FLAKE="''${NIXIFIED_FLAKE:-nixos}"
     TARGET="$DIR#$FLAKE"
 
@@ -27,7 +27,7 @@ writeShellApplication {
         Flags before '--' go to 'nix flake update'.
         Flags after  '--' go to 'nixos-rebuild switch'.
         With no '--', extra args go to 'nixos-rebuild switch'.
-        Env: NIXIFIED_DIR (default /home/mst/nixos)
+        Env: NIXIFIED_DIR (default $HOME/nixos)
              NIXIFIED_FLAKE (default nixos)
              NIXIFIED_NO_COMMIT=1  skip commit+push
              NIXIFIED_NO_PUSH=1    commit but don't push

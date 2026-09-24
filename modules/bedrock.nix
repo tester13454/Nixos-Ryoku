@@ -32,8 +32,8 @@ in
     # Controller navigation reads /dev/input/event*. Without this, the
     # launcher warns "No permission to read the controller" and disables
     # gamepad menu navigation. uaccess grants it to the physically
-    # logged-in user; the `input` group (added for mst in configuration.nix)
-    # is what the upstream warning suggests and covers remote/edge cases.
+    # logged-in user; the `input` group is what the upstream warning suggests
+    # and covers remote/edge cases.
     services.udev.extraRules = ''
       SUBSYSTEM=="input", ENV{ID_INPUT_JOYSTICK}=="1", TAG+="uaccess"
       SUBSYSTEM=="input", ENV{ID_INPUT_GAMEPAD}=="1", TAG+="uaccess"

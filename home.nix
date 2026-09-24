@@ -1,6 +1,4 @@
 { config, lib, pkgs, inputs, ... }: {
-  home.username = "mst";
-  home.homeDirectory = "/home/mst";
   home.stateVersion = "26.05";
 
   imports = [ ./packages.nix ./aria2.nix ];
@@ -14,7 +12,7 @@
   xdg.desktopEntries.fightplanner = {
     name = "FightPlanner";
     comment = "FightPlanner 4.0 - Your Ultimate Mod Manager";
-    exec = "/home/mst/Downloads/aria2/FightPlanner-4.0.0-beta.13-linux-x86_64.AppImage --no-sandbox %U";
+    exec = "${config.home.homeDirectory}/Downloads/aria2/FightPlanner-4.0.0-beta.13-linux-x86_64.AppImage --no-sandbox %U";
     icon = "fightplanner";
     terminal = false;
     type = "Application";

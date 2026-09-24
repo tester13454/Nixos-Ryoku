@@ -1,0 +1,1747 @@
+diff --git a/daemon/apply.go b/daemon/apply.go
+index 9ab176d..8bc5c04 100644
+--- a/daemon/apply.go
++++ b/daemon/apply.go
+@@ -76,6 +76,12 @@ func (d *daemon) applyWallpaper(wpType, path, mode string, outputs []string, mut
+ 	if !isVideo && d.video.Playing() {
+ 		d.video.Stop()
+ 	}
++	if wpType != "we" && d.eng().Playing() {
++		d.eng().Stop()
++	}
++	if isEngine := wpType == "we"; isEngine {
++		return d.applyEngine(path, mode, outputs, mute, volume)
++	}
+ 	// A reveal transition is an image operation: the clip's still gets one
+ 	// too, so a switch onto or off a video animates like any other. Only a
+ 	// video without a still falls back to a bare cut, with the live flag
+@@ -296,7 +302,43 @@ func (d *daemon) restoreOutputs() (want, applied int) {
+ 	restored := ""
+ 	restore := func(out string, e map[string]interface{}) {
+ 		p, _ := e["path"].(string)
+-		if p == "" || !fileExists(p) {
++		if p == "" {
++			return
++		}
++		if e["type"] == "we" || e["type"] == "engine" {
++			// "engine" is the pre-release wire type; treat like "we".
++			// Scene dirs fail fileExists (not regular files): restore the
++			// provider directly instead of falling through.
++			if dir := resolveSceneDir(p); dir != "" {
++				if dir = ensureEngineDir(dir, engineAssetsDir()); dir != "" {
++					paint := engineStill(dir)
++					if paint != "" {
++						m, vol := entryAudio(e, wallAudioDefaults())
++						var outs []string
++						if out != "*" {
++							outs = []string{out}
++						}
++						seq := d.paintSeq.Add(1)
++						repaint := func(l bool) {
++							if d.paintSeq.Load() != seq {
++								return
++							}
++							d.repaintOutputs(outs, paint, fit, l)
++						}
++						d.eng().Play(outs, dir, weRenderPrefs().Scaling, m, vol, repaint)
++						if out == "*" {
++							d.surface.show(paint, fit, nil, false, true, videoClip{})
++						} else {
++							d.surface.showOutput(out, paint, fit, nil, false, true, videoClip{})
++						}
++						restored = filepath.Base(dir)
++						applied++
++					}
++				}
++			}
++			return
++		}
++		if !fileExists(p) {
+ 			return
+ 		}
+ 		live := e["type"] == "video"
+@@ -479,6 +521,13 @@ func (d *daemon) setAudio(mute *bool, volume *int, outputs []string) {
+ 	}
+ 	saveJSON(filepath.Join(cacheDir, "outputs.json"), state)
+ 	d.surface.setAudio(mute, volume, outputs)
++	// An Engine scene bakes mute/volume into its backend flags at launch, so
++	// a toggle relaunches the provider; the frame audio republishes above.
++	if mute != nil || volume != nil {
++		if _, eouts := d.eng().Current(); len(eouts) > 0 || d.eng().Playing() {
++			d.eng().SetAudio(mute, volume)
++		}
++	}
+ }
+ 
+ // deleteWallpaper removes the source file and the catalog row, then tells
+@@ -524,6 +573,57 @@ func (d *daemon) importWallpaper(src string) error {
+ 	return nil
+ }
+ 
++// applyEngine plays a Wallpaper Engine scene dir through the engine
++// provider, mirroring the live-video flow: the scene's preview still paints
++// (transition, depth cutout, palette) while the backend renders underneath,
++// and the frame yields live once its surface presents.
++func (d *daemon) applyEngine(path, mode string, outputs []string, mute map[string]bool, volume map[string]int) error {
++	dir := resolveSceneDir(path)
++	if dir == "" {
++		return fmt.Errorf("not a scene directory: %s", path)
++	}
++	if dir = ensureEngineDir(dir, engineAssetsDir()); dir == "" {
++		return fmt.Errorf("scene unusable: %s", path)
++	}
++	fit := contentFit()
++	prefs := weRenderPrefs()
++	paint := engineStill(dir)
++	if paint == "" {
++		return fmt.Errorf("scene has no preview still: %s", path)
++	}
++	if d.video.Playing() {
++		d.video.Stop()
++	}
++	clipAudio := frameAudio(outputs, mute, volume)
++	seq := d.paintSeq.Add(1)
++	repaint := func(l bool) {
++		if d.paintSeq.Load() != seq {
++			return
++		}
++		d.repaintOutputs(outputs, paint, fit, l)
++	}
++	d.eng().Play(outputs, dir, prefs.Scaling, clipAudio.mute, clipAudio.volume, repaint)
++	tr := d.transitionFor(mode)
++	if len(outputs) == 0 || contains(outputs, "*") {
++		d.surface.show(paint, fit, tr, false, true, videoClip{})
++	} else {
++		for _, out := range outputs {
++			d.surface.showOutput(out, paint, fit, tr, false, true, videoClip{})
++		}
++	}
++	name := filepath.Base(strings.TrimSuffix(dir, "/"))
++	if name == "" || name == "/" || name == "." {
++		name = filepath.Base(path)
++	}
++	d.setCurrent(name)
++	d.saveOutputs(outputs, "we", dir, mute, volume)
++	d.store.mutate(name, func(e *Entry) { e.ApplyCount++ })
++	d.broadcast("ryogami.wall.applied", map[string]interface{}{
++		"type": "we", "name": name, "path": dir, "we_id": sceneID(dir), "key": name,
++	})
++	return nil
++}
++
+ // marshalable sanity check for events carrying Entry values.
+ var _ = json.Marshal
+ 
+diff --git a/daemon/daemon.go b/daemon/daemon.go
+index 04475d3..2cf8b92 100644
+--- a/daemon/daemon.go
++++ b/daemon/daemon.go
+@@ -33,6 +33,7 @@ type daemon struct {
+ 
+ 	random    *randomRotation
+ 	video     *videoPlayer
++	engine    *enginePlayer
+ 	optimizer *Optimizer
+ 	grader    *Grader
+ 	upscaler  *Upscaler
+@@ -102,6 +103,7 @@ func runDaemon() error {
+ 		random:         newRandomRotation(),
+ 		lastTransition: -1,
+ 		video:          newVideoPlayer(),
++		engine:         newEnginePlayer(),
+ 	}
+ 	d.playlists = newPlaylistManager(cfg.cacheDir(), d)
+ 	// A finished pipeline replaced sources on disk, so the catalog rescans;
+@@ -127,11 +129,13 @@ func runDaemon() error {
+ 	// livewall children must not outlive the daemon, and a previous daemon's
+ 	// orphans must not play under a fresh restore.
+ 	d.video.Stop()
++	d.engine.Stop()
+ 	go func() {
+ 		sig := make(chan os.Signal, 1)
+ 		signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
+ 		<-sig
+ 		d.video.Stop()
++		d.engine.Stop()
+ 		d.ui.kill()
+ 		os.Exit(0)
+ 	}()
+@@ -338,13 +342,17 @@ func (d *daemon) resetCache() {
+ 	// restore the stored wallpaper after the wipe so the clip is transcoded
+ 	// afresh and plays again.
+ 	playing := d.video.Playing()
++	enginePlaying := d.engine.Playing()
+ 	if playing {
+ 		d.video.Stop()
+ 	}
++	if enginePlaying {
++		d.engine.Stop()
++	}
+ 	pruneLivewallCache(0)
+ 	d.store.replaceAll(map[string]Entry{})
+ 	d.broadcast("ryogami.wall.cache", map[string]interface{}{"status": "started", "progress": 0, "total": 0})
+-	if playing {
++	if playing || enginePlaying {
+ 		d.restoreOutputs()
+ 	}
+ 	d.rescan(true)
+diff --git a/daemon/engine.go b/daemon/engine.go
+new file mode 100644
+index 0000000..633b627
+--- /dev/null
++++ b/daemon/engine.go
+@@ -0,0 +1,858 @@
++package main
++
++// The Wallpaper Engine scene provider: scene (and detected web) Workshop
++// wallpapers play through linux-wallpaperengine, one process per live output,
++// mirroring the videoPlayer lifecycle (generation counter, per-output procs,
++// respawn backoff, orphan cleanup). Scenes arrive as workshop directories
++// (scene.pkg + project.json); the provider normalizes known backend-hostile
++// scene.json shapes on load (string paddings, trailing commas, null
++// orthogonal projection) into a cache overlay so originals are untouched.
++// The published frame carries the scene's preview still as its path with the
++// live yield set, so the shell painter, transitions, and the matugen pipeline
++// treat a scene exactly like a live video wall.
++
++import (
++	"context"
++	"encoding/json"
++	"fmt"
++	"io"
++	"os"
++	"os/exec"
++	"path/filepath"
++	"regexp"
++	"strconv"
++	"strings"
++	"sync"
++	"syscall"
++	"time"
++)
++
++// engineBin is the scene renderer, overridable for tests.
++var engineBin = "linux-wallpaperengine"
++
++// engineBackend resolves the renderer binary: explicit override for tests,
++// else PATH lookup.
++func engineBackend() string {
++	if b := os.Getenv("RYOGAMI_WE_BIN"); b != "" {
++		return b
++	}
++	if p, err := exec.LookPath(engineBin); err == nil {
++		return p
++	}
++	return engineBin
++}
++
++// weRenderTune mirrors wall-ui's Config.qml weRender.* keys (ryogami-wall
++// config.json), the scene-rendering defaults the picker edits.
++type weRenderTune struct {
++	Fps                    int    `json:"fps"`
++	Scaling                string `json:"scaling"`
++	Clamp                  string `json:"clamp"`
++	NoFullscreenPause      bool   `json:"noFullscreenPause"`
++	FullscreenPauseOnlyAct bool   `json:"fullscreenPauseOnlyActive"`
++	NoAutomute             bool   `json:"noautomute"`
++	NoAudioProcessing      bool   `json:"noAudioProcessing"`
++	DisableParticles       bool   `json:"disableParticles"`
++	DisableMouse           bool   `json:"disableMouse"`
++	DisableParallax        bool   `json:"disableParallax"`
++}
++
++func weRenderPrefs() weRenderTune {
++	p := weRenderTune{
++		Fps:               30,
++		Scaling:           "fill",
++		Clamp:             "border",
++		NoFullscreenPause: true,
++		NoAutomute:        true,
++	}
++	var data struct {
++		WeRender *weRenderTune `json:"weRender"`
++	}
++	loadJSON(filepath.Join(ryogamiWallConfigDir(), "config.json"), &data)
++	if data.WeRender == nil {
++		return p
++	}
++	r := *data.WeRender
++	if r.Fps > 0 {
++		p.Fps = r.Fps
++	}
++	if r.Scaling != "" {
++		p.Scaling = r.Scaling
++	}
++	if r.Clamp != "" {
++		p.Clamp = r.Clamp
++	}
++	p.NoFullscreenPause = r.NoFullscreenPause
++	p.FullscreenPauseOnlyAct = r.FullscreenPauseOnlyAct
++	p.NoAutomute = r.NoAutomute
++	p.NoAudioProcessing = r.NoAudioProcessing
++	p.DisableParticles = r.DisableParticles
++	p.DisableMouse = r.DisableMouse
++	p.DisableParallax = r.DisableParallax
++	return p
++}
++
++// eng returns the daemon's engine provider, lazily constructing it for
++// hand-built (test) daemons; the running daemon always wires it at startup.
++func (d *daemon) eng() *enginePlayer {
++	if d.engine == nil {
++		d.engine = newEnginePlayer()
++	}
++	return d.engine
++}
++
++// resolveWeID maps a Workshop ID to its scene directory: the catalog first
++// (WeID match), then the library roots. "" when unknown.
++func (d *daemon) resolveWeID(id string) string {
++	id = strings.TrimSpace(id)
++	if id == "" {
++		return ""
++	}
++	if d.store != nil {
++		for _, e := range d.store.list(false) {
++			if e.WeID == id && e.VideoFile != "" {
++				return e.VideoFile
++			}
++		}
++	}
++	for _, root := range weDirs() {
++		if c := filepath.Join(root, id); isSceneDir(c) {
++			return c
++		}
++	}
++	return ""
++}
++
++// weDirs are the roots a bare workshop ID resolves against: the user's
++// library plus Steam's Workshop content for app 431960. WE_DIRS overrides.
++func weDirs() []string {
++	if e := os.Getenv("WE_DIRS"); e != "" {
++		return strings.Split(e, ":")
++	}
++	home := home()
++	roots := []string{filepath.Join(home, "Wallpaper-Engine")}
++	for _, base := range []string{
++		filepath.Join(home, ".local", "share", "Steam"),
++		filepath.Join(home, ".steam", "steam"),
++	} {
++		roots = append(roots, filepath.Join(base, "steamapps", "workshop", "content", "431960"))
++	}
++	return roots
++}
++
++// isSceneDir reports whether path is a Workshop scene directory.
++func isSceneDir(path string) bool {
++	st, err := os.Stat(path)
++	if err != nil || !st.IsDir() {
++		return false
++	}
++	return fileExists(filepath.Join(path, "scene.pkg"))
++}
++
++// resolveSceneDir accepts a scene directory or a bare workshop ID.
++func resolveSceneDir(path string) string {
++	if isSceneDir(path) {
++		abs, err := filepath.Abs(path)
++		if err != nil {
++			return path
++		}
++		return abs
++	}
++	id := strings.TrimSpace(path)
++	if id == "" || strings.ContainsAny(id, "/\\") {
++		return ""
++	}
++	for _, root := range weDirs() {
++		if c := filepath.Join(root, id); isSceneDir(c) {
++			return c
++		}
++	}
++	return ""
++}
++
++// sceneID returns the workshop ID for a scene dir (numeric basename) or "".
++func sceneID(dir string) string {
++	base := filepath.Base(filepath.Clean(dir))
++	if base == "" {
++		return ""
++	}
++	for _, r := range base {
++		if r < '0' || r > '9' {
++			return ""
++		}
++	}
++	return base
++}
++
++var trailingCommaRe = regexp.MustCompile(`,(\s*[}\]])`)
++
++// normalizeSceneJSON repairs backend-hostile shapes while preserving intent:
++// - text "padding": "X Y" (string) aborts the parser (nlohmann 302): use X.
++// - trailing commas (author-shipped, strict parsers reject).
++// - null "orthogonalprojection" in general: {"auto": true}.
++// Returns the repaired bytes, or the input untouched when already clean.
++func normalizeSceneJSON(raw []byte) []byte {
++	var doc map[string]interface{}
++	if err := json.Unmarshal(raw, &doc); err != nil {
++		fixed := trailingCommaRe.ReplaceAll(raw, []byte("$1"))
++		if json.Unmarshal(fixed, &doc) != nil {
++			return raw
++		}
++		raw = fixed
++	}
++	changed := false
++	if objs, ok := doc["objects"].([]interface{}); ok {
++		for _, o := range objs {
++			ob, ok := o.(map[string]interface{})
++			if !ok {
++				continue
++			}
++			if pad, ok := ob["padding"].(string); ok {
++				rep := 0
++				if f, err := strconv.ParseFloat(strings.Fields(pad + " ")[0], 64); err == nil {
++					rep = int(f + 0.5)
++					if f < 0 {
++						rep = int(f - 0.5)
++					}
++				}
++				ob["padding"] = rep
++				changed = true
++			}
++		}
++	}
++	if gen, ok := doc["general"].(map[string]interface{}); ok {
++		if proj, ok := gen["orthogonalprojection"]; !ok || proj == nil {
++			gen["orthogonalprojection"] = map[string]interface{}{"auto": true}
++			changed = true
++		}
++	}
++	if !changed {
++		return raw
++	}
++	if out, err := json.Marshal(doc); err == nil {
++		return out
++	}
++	return raw
++}
++
++// pkgEntry is one file inside a PKGV0024 container.
++type pkgEntry struct {
++	name    string
++	off, ln uint32
++}
++
++// pkgParse reads a PKGV0024 container header: sized-string magic, u32 file
++// count, then per file (sized name, u32 offset, u32 length) with data past
++// the table. Returns entries plus the data base offset.
++func pkgParse(pkgPath string) (entries []pkgEntry, blob []byte, base int, ok bool) {
++	data, err := os.ReadFile(pkgPath)
++	if err != nil || len(data) < 8 {
++		return nil, nil, 0, false
++	}
++	blob = data
++	pos := 0
++	u32 := func() (uint32, bool) {
++		if pos+4 > len(blob) {
++			return 0, false
++		}
++		v := uint32(blob[pos]) | uint32(blob[pos+1])<<8 | uint32(blob[pos+2])<<16 | uint32(blob[pos+3])<<24
++		pos += 4
++		return v, true
++	}
++	sstr := func() (string, bool) {
++		n, ok := u32()
++		if !ok || pos+int(n) > len(blob) {
++			return "", false
++		}
++		s := string(blob[pos : pos+int(n)])
++		pos += int(n)
++		return s, true
++	}
++	magic, ok := sstr()
++	if !ok || len(magic) < 4 || magic[:4] != "PKGV" {
++		return nil, nil, 0, false
++	}
++	count, ok := u32()
++	if !ok {
++		return nil, nil, 0, false
++	}
++	for i := uint32(0); i < count; i++ {
++		name, ok := sstr()
++		if !ok {
++			return nil, nil, 0, false
++		}
++		off, ok := u32()
++		if !ok {
++			return nil, nil, 0, false
++		}
++		ln, ok := u32()
++		if !ok {
++			return nil, nil, 0, false
++		}
++		entries = append(entries, pkgEntry{name, off, ln})
++	}
++	return entries, blob, pos, true
++}
++
++// pkgFile returns one entry's bytes, or nil.
++func pkgFile(blob []byte, base int, e pkgEntry) []byte {
++	start, end := base+int(e.off), base+int(e.off)+int(e.ln)
++	if start < 0 || end > len(blob) || start > end {
++		return nil
++	}
++	out := make([]byte, end-start)
++	copy(out, blob[start:end])
++	return out
++}
++
++// pkgSceneJSON extracts scene.json bytes from a scene.pkg. nil when absent.
++func pkgSceneJSON(pkgPath string) []byte {
++	entries, blob, base, ok := pkgParse(pkgPath)
++	if !ok {
++		return nil
++	}
++	for _, e := range entries {
++		if e.name == "scene.json" {
++			return pkgFile(blob, base, e)
++		}
++	}
++	return nil
++}
++
++// ensureEngineDir materializes a runnable scene dir: the original when its
++// scene.json parses clean, else a cache overlay with symlinks to every
++// sibling plus the normalized scene.json. "" when unusable.
++func ensureEngineDir(dir, assetsDir string) string {
++	_ = assetsDir
++	sj := filepath.Join(dir, "scene.json")
++	raw, err := os.ReadFile(sj)
++	if err != nil {
++		raw = pkgSceneJSON(filepath.Join(dir, "scene.pkg"))
++	}
++	if len(raw) == 0 {
++		return ""
++	}
++	fixed := normalizeSceneJSON(raw)
++	if jsonEqual(raw, fixed) {
++		return dir
++	}
++	id := sceneID(dir)
++	if id == "" {
++		id = "custom-" + strconv.FormatInt(mtimeOf(dir), 10)
++	}
++	out := filepath.Join(engineCacheDir(), id)
++	if err := os.MkdirAll(out, 0o755); err != nil {
++		return ""
++	}
++	// Full real-file materialization: the backend's mount layer does not
++	// follow symlinks, so the overlay carries real bytes everywhere.
++	// 1. Expand scene.pkg (models, sounds, materials live inside it).
++	if pentries, pblob, pbase, ok := pkgParse(filepath.Join(dir, "scene.pkg")); ok {
++		for _, e := range pentries {
++			if e.name == "scene.json" {
++				continue // normalized copy lands below
++			}
++			data := pkgFile(pblob, pbase, e)
++			if data == nil {
++				return ""
++			}
++			dst := filepath.Join(out, filepath.FromSlash(e.name))
++			_ = os.RemoveAll(dst) // never write through stale symlinks
++			if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
++				return ""
++			}
++			if err := os.WriteFile(dst, data, 0o644); err != nil {
++				return ""
++			}
++		}
++	}
++	// 2. Real copies of sidecars beside the pkg (shaders, previews, ...).
++	ents, err := os.ReadDir(dir)
++	if err != nil {
++		return ""
++	}
++	for _, e := range ents {
++		name := e.Name()
++		if name == "scene.json" || name == "scene.pkg" {
++			continue
++		}
++		if err := copyPath(filepath.Join(dir, name), filepath.Join(out, name)); err != nil {
++			return ""
++		}
++	}
++	// 3. Normalized scene.json + project.json, both real.
++	if err := os.WriteFile(filepath.Join(out, "scene.json"), fixed, 0o644); err != nil {
++		return ""
++	}
++	if blob, err := os.ReadFile(filepath.Join(dir, "project.json")); err == nil {
++		_ = os.WriteFile(filepath.Join(out, "project.json"), blob, 0o644)
++	}
++	return out
++}
++
++// copyPath copies a file or directory tree (real bytes, no symlinks).
++// Existing destinations are removed first so stale overlay symlinks can
++// never redirect a write into the original workshop files.
++func copyPath(src, dst string) error {
++	st, err := os.Stat(src)
++	if err != nil {
++		return err
++	}
++	_ = os.RemoveAll(dst)
++	if !st.IsDir() {
++		blob, err := os.ReadFile(src)
++		if err != nil {
++			return err
++		}
++		return os.WriteFile(dst, blob, 0o644)
++	}
++	if err := os.MkdirAll(dst, 0o755); err != nil {
++		return err
++	}
++	ents, err := os.ReadDir(src)
++	if err != nil {
++		return err
++	}
++	for _, e := range ents {
++		if err := copyPath(filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())); err != nil {
++			return err
++		}
++	}
++	return nil
++}
++
++func jsonEqual(a, b []byte) bool {
++	if len(a) == len(b) && string(a) == string(b) {
++		return true
++	}
++	var va, vb interface{}
++	if json.Unmarshal(a, &va) != nil || json.Unmarshal(b, &vb) != nil {
++		return false
++	}
++	ma, erra := json.Marshal(va)
++	mb, errb := json.Marshal(vb)
++	return erra == nil && errb == nil && string(ma) == string(mb)
++}
++
++func mtimeOf(path string) int64 {
++	st, err := os.Stat(path)
++	if err != nil {
++		return 0
++	}
++	return st.ModTime().Unix()
++}
++
++// engineCacheDir is the normalized-scene overlay root.
++func engineCacheDir() string {
++	return filepath.Join(cacheHome(), "ryogami", "engine")
++}
++
++// engineStill extracts the scene's preview still for the published frame and
++// the matugen pipeline: preview.jpg preferred, else the first gif frame.
++func engineStill(dir string) string {
++	for _, n := range []string{"preview.jpg", "preview.jpeg", "preview.png", "preview.gif"} {
++		src := filepath.Join(dir, n)
++		if !fileExists(src) {
++			continue
++		}
++		out := filepath.Join(engineCacheDir(), filepath.Base(dir)+"-still.jpg")
++		if fi, err := os.Stat(out); err == nil && fi.ModTime().Unix() >= mtimeOf(src) {
++			return out
++		}
++		if err := os.MkdirAll(engineCacheDir(), 0o755); err != nil {
++			return ""
++		}
++		tmp := out + ".tmp"
++		ctx, cancel := context.WithTimeout(context.Background(), cmdTimeout)
++		err := exec.CommandContext(ctx, "magick", src+"[0]",
++			"-resize", "1920x1080^", "-gravity", "center", "-extent", "1920x1080",
++			"-quality", "85", tmp).Run()
++		cancel()
++		if err != nil || !fileExists(tmp) {
++			_ = os.Remove(tmp)
++			continue
++		}
++		if os.Rename(tmp, out) != nil {
++			_ = os.Remove(tmp)
++			continue
++		}
++		return out
++	}
++	return ""
++}
++
++// enginePlayer drives scene wallpapers through linux-wallpaperengine, one
++// process per live output, mirroring videoPlayer's lifecycle: generation
++// counter, READY-by-surface grace, respawn backoff, orphan cleanup. The
++// player is a silent renderer by default (the backend's SDL resampler
++// heap-corrupts on audible scenes); unmuting relaunches without --silent.
++type enginePlayer struct {
++	mu        sync.Mutex
++	gen       int64
++	procs     []*exec.Cmd
++	log       *os.File
++	path      string
++	outputs   []string
++	muted     bool
++	volume    int
++	announced bool
++	onLive    func(bool)
++	deaths    int
++	deathAt   time.Time
++}
++
++func newEnginePlayer() *enginePlayer { return &enginePlayer{muted: true} }
++
++// engineLayerWait polls hyprctl layers for the backend's surface, so the
++// yield fires on real pixels rather than a fixed grace.
++func engineLayerPresent() bool {
++	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
++	defer cancel()
++	out, err := exec.CommandContext(ctx, "hyprctl", "layers").Output()
++	if err != nil {
++		return false
++	}
++	return strings.Contains(string(out), "linux-wallpaperengine")
++}
++
++// Play launches the backend for every target output ("*" / empty spans all
++// connected outputs). onLive fires true once a surface presents (or a short
++// grace elapses without hyprctl), false when every player is gone.
++func (p *enginePlayer) Play(outputs []string, dir, scaling string, muted bool, volume int, onLive func(bool)) {
++	p.Stop()
++
++	all := len(outputs) == 0
++	for _, o := range outputs {
++		if o == "*" {
++			all = true
++			break
++		}
++	}
++
++	p.mu.Lock()
++	gen := p.gen
++	p.announced = false
++	p.onLive = onLive
++	p.muted = muted
++	p.volume = volume
++	if f, err := os.OpenFile(managedLogPath("engine"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); err == nil {
++		p.log = f
++	}
++	p.path = dir
++	if all {
++		p.outputs = []string{"*"}
++	} else {
++		p.outputs = append([]string(nil), outputs...)
++	}
++	p.mu.Unlock()
++
++	go func() {
++		targets := outputs
++		if all {
++			targets = liveSlots()
++		}
++		p.mu.Lock()
++		defer p.mu.Unlock()
++		if p.gen != gen {
++			return // switched away while preparing
++		}
++		for _, out := range targets {
++			p.spawnLocked(gen, out, dir, scaling, muted, volume)
++		}
++		if len(targets) > 0 {
++			go p.awaitLive(gen)
++		}
++	}()
++}
++
++// waylandAlive reports whether a compositor socket is reachable. The layer
++// poll below is meaningless without one (tests, foreign sessions).
++func waylandAlive() bool {
++	disp := os.Getenv("WAYLAND_DISPLAY")
++	if disp == "" {
++		return false
++	}
++	if filepath.IsAbs(disp) {
++		return fileExists(disp)
++	}
++	rt := os.Getenv("XDG_RUNTIME_DIR")
++	if rt == "" {
++		return false
++	}
++	return fileExists(filepath.Join(rt, disp))
++}
++
++// awaitLive flips the yield once the backend's layer surface presents,
++// bounded so a silent failure still falls back to the still underneath.
++// Without a live compositor a short grace stands in.
++func (p *enginePlayer) awaitLive(gen int64) {
++	if !waylandAlive() {
++		for i := 0; i < 6; i++ {
++			time.Sleep(500 * time.Millisecond)
++			p.mu.Lock()
++			stale := p.gen != gen
++			p.mu.Unlock()
++			if stale {
++				return
++			}
++		}
++		p.mu.Lock()
++		if p.gen == gen && !p.announced {
++			p.announced = true
++			cb := p.onLive
++			p.mu.Unlock()
++			if cb != nil {
++				cb(true)
++			}
++		} else {
++			p.mu.Unlock()
++		}
++		return
++	}
++	for i := 0; i < 24; i++ {
++		time.Sleep(500 * time.Millisecond)
++		p.mu.Lock()
++		stale := p.gen != gen
++		p.mu.Unlock()
++		if stale {
++			return
++		}
++		if engineLayerPresent() {
++			p.mu.Lock()
++			if p.gen == gen && !p.announced {
++				p.announced = true
++				cb := p.onLive
++				p.mu.Unlock()
++				if cb != nil {
++					cb(true)
++				}
++			} else {
++				p.mu.Unlock()
++			}
++			return
++		}
++	}
++}
++
++// spawnLocked launches one backend bound to output; caller holds the lock.
++func (p *enginePlayer) spawnLocked(gen int64, output, dir, scaling string, muted bool, volume int) {
++	tune := weRenderPrefs()
++	bin := engineBackend()
++	args := []string{"--screen-root", output, "--scaling", scaling, "--layer", "background"}
++	if tune.Clamp != "" {
++		args = append(args, "--clamp", tune.Clamp)
++	}
++	if tune.Fps > 0 {
++		args = append(args, "--fps", strconv.Itoa(tune.Fps))
++	}
++	if tune.NoFullscreenPause {
++		args = append(args, "--no-fullscreen-pause")
++	}
++	if tune.FullscreenPauseOnlyAct {
++		args = append(args, "--fullscreen-pause-only-active")
++	}
++	if tune.NoAutomute {
++		args = append(args, "--noautomute")
++	}
++	if tune.NoAudioProcessing {
++		args = append(args, "--no-audio-processing")
++	}
++	if tune.DisableParticles {
++		args = append(args, "--disable-particles")
++	}
++	if tune.DisableMouse {
++		args = append(args, "--disable-mouse")
++	}
++	if tune.DisableParallax {
++		args = append(args, "--disable-parallax")
++	}
++	if muted {
++		args = append(args, "--silent")
++	} else if volume > 0 {
++		args = append(args, "--volume", strconv.Itoa(volume))
++	}
++	if assets := engineAssetsDir(); assets != "" {
++		args = append(args, "--assets-dir", assets)
++	}
++	args = append(args, "--bg", dir)
++	cmd := exec.Command(bin, args...)
++	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
++	cmd.Stdin = nil
++	var logged io.Writer = io.Discard
++	if p.log != nil {
++		logged = p.log
++		cmd.Stderr = p.log
++	}
++	cmd.Stdout = logged
++	if err := cmd.Start(); err != nil {
++		fmt.Fprintf(os.Stderr, "ryogami: launch %s: %v\n", bin, err)
++		return
++	}
++	p.procs = append(p.procs, cmd)
++	go func() {
++		err := cmd.Wait()
++		p.mu.Lock()
++		tracked := p.removeLocked(cmd)
++		lastGone := tracked && len(p.procs) == 0 && p.gen == gen && p.announced
++		cb := p.onLive
++		p.mu.Unlock()
++		if tracked {
++			fmt.Fprintf(os.Stderr, "ryogami: engine on %q exited unexpectedly: %v\n", output, err)
++		}
++		if lastGone && cb != nil {
++			cb(false) // every player died: the still shows meanwhile
++		}
++		if tracked {
++			p.respawn(gen, output, dir, scaling, muted, volume)
++		}
++	}()
++}
++
++// respawn mirrors videoPlayer's backoff: 1s, 2s, 4s, 8s, giving up after the
++// fifth death within a minute; Stop or a new Play cancels a pending one.
++func (p *enginePlayer) respawn(gen int64, output, dir, scaling string, muted bool, volume int) {
++	p.mu.Lock()
++	now := time.Now()
++	if now.Sub(p.deathAt) > time.Minute {
++		p.deaths = 0
++	}
++	p.deaths++
++	p.deathAt = now
++	n := p.deaths
++	p.mu.Unlock()
++	if n > 5 {
++		fmt.Fprintf(os.Stderr, "ryogami: engine on %q keeps dying; leaving the still\n", output)
++		// Force the yield off: no player will paint, so the still must show.
++		p.mu.Lock()
++		if p.gen == gen && p.announced {
++			p.announced = false
++			cb := p.onLive
++			p.mu.Unlock()
++			if cb != nil {
++				cb(false)
++			}
++		} else {
++			p.mu.Unlock()
++		}
++		return
++	}
++	delay := time.Second << (n - 1)
++	if delay > 8*time.Second {
++		delay = 8 * time.Second
++	}
++	time.Sleep(delay)
++	p.mu.Lock()
++	defer p.mu.Unlock()
++	if p.gen != gen {
++		return
++	}
++	p.announced = false
++	p.spawnLocked(gen, output, dir, scaling, muted, volume)
++	if !p.announced {
++		go p.awaitLive(gen)
++	}
++}
++
++func (p *enginePlayer) removeLocked(cmd *exec.Cmd) bool {
++	for i, c := range p.procs {
++		if c == cmd {
++			p.procs = append(p.procs[:i], p.procs[i+1:]...)
++			return true
++		}
++	}
++	return false
++}
++
++// Stop invalidates any in-flight launch, kills every backend (whole process
++// group) and clears orphans from a crashed daemon: a stray layer surface
++// stacks above ours, hiding every later wallpaper.
++func (p *enginePlayer) Stop() {
++	p.mu.Lock()
++	p.gen++
++	procs := p.procs
++	p.procs = nil
++	log := p.log
++	p.log = nil
++	p.path = ""
++	p.outputs = nil
++	p.mu.Unlock()
++
++	for _, cmd := range procs {
++		if cmd.Process != nil {
++			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
++		}
++	}
++	if log != nil {
++		_ = log.Close()
++	}
++
++	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
++	defer cancel()
++	_ = exec.CommandContext(ctx, "pkill", "-f", "linux-wallpaperengine --screen-root").Run()
++}
++
++func (p *enginePlayer) Playing() bool {
++	p.mu.Lock()
++	defer p.mu.Unlock()
++	return len(p.procs) > 0
++}
++
++func (p *enginePlayer) Current() (path string, outputs []string) {
++	p.mu.Lock()
++	defer p.mu.Unlock()
++	return p.path, append([]string(nil), p.outputs...)
++}
++
++// SetAudio relaunches the current scene when mute or volume changed, so the
++// picker's audio toggle applies without re-picking the wallpaper.
++func (p *enginePlayer) SetAudio(muted *bool, volume *int) {
++	p.mu.Lock()
++	if !p.Playing() {
++		p.mu.Unlock()
++		return
++	}
++	newMuted, newVol := p.muted, p.volume
++	changed := false
++	if muted != nil && *muted != p.muted {
++		newMuted = *muted
++		changed = true
++	}
++	if volume != nil && *volume != p.volume {
++		newVol = *volume
++		changed = true
++	}
++	if !changed {
++		p.mu.Unlock()
++		return
++	}
++	path, outputs := p.path, append([]string(nil), p.outputs...)
++	cb := p.onLive
++	p.mu.Unlock()
++	p.Play(outputs, path, currentScaling(), newMuted, newVol, cb)
++}
++
++// currentScaling is the last scaling used; the player keeps no history, so
++// SetMuted re-reads the render prefs default like a fresh apply.
++func currentScaling() string {
++	return weRenderPrefs().Scaling
++}
++
++// engineAssetsDir locates official Wallpaper Engine assets: explicit override
++// first, then the conventional Steam install, then the user library copy.
++func engineAssetsDir() string {
++	if e := os.Getenv("WE_ASSETS"); e != "" {
++		return e
++	}
++	home := home()
++	cands := []string{
++		filepath.Join(home, "Wallpaper-Engine", "assets"),
++		filepath.Join(home, ".local", "share", "Steam", "steamapps", "common", "wallpaper_engine", "assets"),
++		filepath.Join(home, ".steam", "steam", "steamapps", "common", "wallpaper_engine", "assets"),
++	}
++	for _, c := range cands {
++		if st, err := os.Stat(c); err == nil && st.IsDir() {
++			return c
++		}
++	}
++	return ""
++}
+diff --git a/daemon/engine_test.go b/daemon/engine_test.go
+new file mode 100644
+index 0000000..ce72651
+--- /dev/null
++++ b/daemon/engine_test.go
+@@ -0,0 +1,415 @@
++package main
++
++import (
++	"bufio"
++	"encoding/json"
++	"fmt"
++	"os"
++	"path/filepath"
++	"strings"
++	"testing"
++	"time"
++)
++
++// normalizeSceneJSON: string paddings become numbers, trailing commas go,
++// null orthogonal projection gains an auto default; clean input is untouched.
++func TestNormalizeScenePadding(t *testing.T) {
++	raw := []byte(`{"objects":[{"id":66,"padding":"0.00000 0.00000"}],"general":{}}`)
++	out := normalizeSceneJSON(raw)
++	var doc map[string]interface{}
++	if err := json.Unmarshal(out, &doc); err != nil {
++		t.Fatalf("repaired json invalid: %v", err)
++	}
++	objs := doc["objects"].([]interface{})
++	pad := objs[0].(map[string]interface{})["padding"]
++	if f, ok := pad.(float64); !ok || f != 0 {
++		t.Fatalf("padding not repaired: %#v", pad)
++	}
++}
++
++func TestNormalizeScenePaddingKeepsValue(t *testing.T) {
++	raw := []byte(`{"objects":[{"id":174,"padding":"32.00000 32.00000"}],"general":{}}`)
++	out := normalizeSceneJSON(raw)
++	var doc map[string]interface{}
++	if err := json.Unmarshal(out, &doc); err != nil {
++		t.Fatalf("repaired json invalid: %v", err)
++	}
++	pad := doc["objects"].([]interface{})[0].(map[string]interface{})["padding"]
++	if f, ok := pad.(float64); !ok || f != 32 {
++		t.Fatalf("padding value lost: %#v", pad)
++	}
++}
++
++func TestNormalizeSceneTrailingComma(t *testing.T) {
++	raw := []byte("{\"objects\":[],\"general\":{\"orthogonalprojection\":{\"auto\":true},}}")
++	out := normalizeSceneJSON(raw)
++	var doc map[string]interface{}
++	if err := json.Unmarshal(out, &doc); err != nil {
++		t.Fatalf("trailing comma not repaired: %v", err)
++	}
++}
++
++func TestNormalizeSceneOrtho(t *testing.T) {
++	raw := []byte(`{"objects":[],"general":{"bloom":true}}`)
++	out := normalizeSceneJSON(raw)
++	var doc map[string]interface{}
++	if err := json.Unmarshal(out, &doc); err != nil {
++		t.Fatalf("invalid: %v", err)
++	}
++	proj := doc["general"].(map[string]interface{})["orthogonalprojection"]
++	m, ok := proj.(map[string]interface{})
++	if !ok || m["auto"] != true {
++		t.Fatalf("orthogonalprojection not defaulted: %#v", proj)
++	}
++}
++
++func TestNormalizeSceneCleanUntouched(t *testing.T) {
++	raw := []byte(`{"objects":[{"id":1,"padding":0}],"general":{"orthogonalprojection":{"auto":true}}}`)
++	if out := normalizeSceneJSON(raw); !jsonEqual(raw, out) {
++		t.Fatal("clean scene should round-trip")
++	}
++}
++
++func TestSceneID(t *testing.T) {
++	if got := sceneID("/x/Wallpaper-Engine/3604769947"); got != "3604769947" {
++		t.Fatalf("got %q", got)
++	}
++	if got := sceneID("/x/livewalls"); got != "" {
++		t.Fatalf("non-numeric should be empty, got %q", got)
++	}
++}
++
++// typeOf routes scene dirs to the engine provider.
++func TestTypeOfSceneDir(t *testing.T) {
++	root := t.TempDir()
++	dir := filepath.Join(root, "12345")
++	if err := os.MkdirAll(dir, 0o755); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.WriteFile(filepath.Join(dir, "scene.pkg"), []byte("x"), 0o644); err != nil {
++		t.Fatal(err)
++	}
++	if got := typeOf(dir); got != "we" {
++		t.Fatalf("scene dir type = %q", got)
++	}
++	if got := typeOf(filepath.Join(root, "clip.mp4")); got != "video" {
++		t.Fatalf("mp4 type = %q", got)
++	}
++	if got := typeOf(filepath.Join(root, "still.jpg")); got != "static" {
++		t.Fatalf("jpg type = %q", got)
++	}
++}
++
++// resolveSceneDir accepts dirs and bare IDs under WE_DIRS.
++func TestResolveSceneDir(t *testing.T) {
++	root := t.TempDir()
++	t.Setenv("WE_DIRS", root)
++	dir := filepath.Join(root, "99999")
++	if err := os.MkdirAll(dir, 0o755); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.WriteFile(filepath.Join(dir, "scene.pkg"), []byte("x"), 0o644); err != nil {
++		t.Fatal(err)
++	}
++	if got := resolveSceneDir("99999"); got != dir {
++		t.Fatalf("id resolve = %q", got)
++	}
++	if got := resolveSceneDir(dir); got != dir {
++		t.Fatalf("dir resolve = %q", got)
++	}
++	if got := resolveSceneDir("nope"); got != "" {
++		t.Fatalf("missing should be empty, got %q", got)
++	}
++}
++
++// ensureEngineDir materializes a normalized overlay for hostile scenes and
++// passes clean scenes through untouched.
++func TestEnsureEngineDir(t *testing.T) {
++	root := t.TempDir()
++	t.Setenv("XDG_CACHE_HOME", filepath.Join(root, "cache"))
++	t.Setenv("HOME", root)
++	bad := filepath.Join(root, "ws", "111")
++	if err := os.MkdirAll(filepath.Join(bad, "shaders"), 0o755); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.WriteFile(filepath.Join(bad, "scene.pkg"), []byte("x"), 0o644); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.WriteFile(filepath.Join(bad, "scene.json"),
++		[]byte(`{"objects":[{"id":1,"padding":"4 4"}],"general":{}}`), 0o644); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.WriteFile(filepath.Join(bad, "shaders", "a.vert"), []byte("v"), 0o644); err != nil {
++		t.Fatal(err)
++	}
++	out := ensureEngineDir(bad, "")
++	if out == "" || out == bad {
++		t.Fatalf("expected overlay dir, got %q", out)
++	}
++	var doc map[string]interface{}
++	blob, err := os.ReadFile(filepath.Join(out, "scene.json"))
++	if err != nil {
++		t.Fatal(err)
++	}
++	if err := json.Unmarshal(blob, &doc); err != nil {
++		t.Fatalf("overlay scene.json invalid: %v", err)
++	}
++	if _, err := os.Lstat(filepath.Join(out, "shaders", "a.vert")); err != nil {
++		t.Fatalf("sibling missing: %v", err)
++	}
++	if !strings.HasSuffix(out, "111") {
++		t.Fatalf("overlay should keep the id dir, got %q", out)
++	}
++
++	good := filepath.Join(root, "ws", "222")
++	if err := os.MkdirAll(good, 0o755); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.WriteFile(filepath.Join(good, "scene.pkg"), []byte("x"), 0o644); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.WriteFile(filepath.Join(good, "scene.json"),
++		[]byte(`{"objects":[],"general":{"orthogonalprojection":{"auto":true}}}`), 0o644); err != nil {
++		t.Fatal(err)
++	}
++	if out := ensureEngineDir(good, ""); out != good {
++		t.Fatalf("clean scene should pass through, got %q", out)
++	}
++}
++
++// E2E: applying a scene dir publishes a live engine frame and persists it.
++func TestE2EEngineApplyPublishesLiveFrame(t *testing.T) {
++	stub := filepath.Join(t.TempDir(), "we-stub.sh")
++	if err := os.WriteFile(stub, []byte("#!/bin/sh\nsleep 30\n"), 0o755); err != nil {
++		t.Fatal(err)
++	}
++	t.Setenv("RYOGAMI_WE_BIN", stub)
++	t.Setenv("WE_DIRS", t.TempDir())
++
++	d := startDaemon(t)
++	sub := d.connect()
++	defer sub.Close()
++	fmt.Fprintln(sub, "subscribe wallpaper")
++	r := bufio.NewReader(sub)
++	readJSONLine(t, r) // initial frame
++
++	dir := filepath.Join(t.TempDir(), "424242")
++	if err := os.MkdirAll(dir, 0o755); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.WriteFile(filepath.Join(dir, "scene.pkg"), []byte("x"), 0o644); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.WriteFile(filepath.Join(dir, "scene.json"),
++		[]byte(`{"objects":[],"general":{"orthogonalprojection":{"auto":true}}}`), 0o644); err != nil {
++		t.Fatal(err)
++	}
++	writeE2EPNG(t, filepath.Join(dir, "preview.jpg"))
++
++	if got := d.send("wallpaper set " + dir); got != "ok" {
++		t.Fatalf("set reply: %s", got)
++	}
++	// First frame carries the preview still; the yield flips live on grace.
++	var def map[string]interface{}
++	deadline := time.Now().Add(12 * time.Second)
++	for {
++		frame := readJSONLine(t, r)
++		def = frame["default"].(map[string]interface{})
++		if live, _ := def["live"].(bool); live {
++			break
++		}
++		if time.Now().After(deadline) {
++			t.Fatal("live yield never flipped")
++		}
++	}
++	if weid, _ := def["we_id"].(string); weid != "" {
++		t.Logf("we_id = %s", weid)
++	}
++}
++
++// E2E: wall.apply accepts the engine type; unknown types still rejected.
++func TestE2EEngineRPCApply(t *testing.T) {
++	stub := filepath.Join(t.TempDir(), "we-stub.sh")
++	if err := os.WriteFile(stub, []byte("#!/bin/sh\nsleep 30\n"), 0o755); err != nil {
++		t.Fatal(err)
++	}
++	t.Setenv("RYOGAMI_WE_BIN", stub)
++
++	d := startDaemon(t)
++	dir := filepath.Join(t.TempDir(), "777")
++	if err := os.MkdirAll(dir, 0o755); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.WriteFile(filepath.Join(dir, "scene.pkg"), []byte("x"), 0o644); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.WriteFile(filepath.Join(dir, "scene.json"),
++		[]byte(`{"objects":[],"general":{"orthogonalprojection":{"auto":true}}}`), 0o644); err != nil {
++		t.Fatal(err)
++	}
++	writeE2EPNG(t, filepath.Join(dir, "preview.jpg"))
++
++	conn := d.connect()
++	defer conn.Close()
++	payload, _ := json.Marshal(map[string]interface{}{
++		"jsonrpc": "2.0", "id": 1, "method": "wall.apply",
++		"params": map[string]interface{}{"type": "engine", "path": dir},
++	})
++	fmt.Fprintf(conn, "%s\n", payload)
++	resp := readJSONLine(t, bufio.NewReader(conn))
++	if errObj, has := resp["error"]; has {
++		t.Fatalf("wall.apply engine rejected: %v", errObj)
++	}
++}
++
++// pkgSceneJSON pulls scene.json out of a minimal PKGV container.
++func TestPkgSceneJSON(t *testing.T) {
++	var blob []byte
++	putU32 := func(v uint32) {
++		blob = append(blob, byte(v), byte(v>>8), byte(v>>16), byte(v>>24))
++	}
++	putStr := func(s string) {
++		putU32(uint32(len(s)))
++		blob = append(blob, s...)
++	}
++	putStr("PKGV0024")
++	putU32(1)
++	putStr("scene.json")
++	putU32(0)
++	body := []byte(`{"objects":[],"general":{"orthogonalprojection":{"auto":true}}}`)
++	putU32(uint32(len(body)))
++	blob = append(blob, body...)
++	f := filepath.Join(t.TempDir(), "scene.pkg")
++	if err := os.WriteFile(f, blob, 0o644); err != nil {
++		t.Fatal(err)
++	}
++	got := pkgSceneJSON(f)
++	if string(got) != string(body) {
++		t.Fatalf("extracted %q", got)
++	}
++	if pkgSceneJSON(filepath.Join(t.TempDir(), "missing.pkg")) != nil {
++		t.Fatal("missing pkg should yield nil")
++	}
++}
++
++// ensureEngineDir expands the pkg to real files (the backend mount layer
++// ignores symlinks) plus the normalized scene.json.
++func TestEnsureEngineDirExtractsReal(t *testing.T) {
++	root := t.TempDir()
++	t.Setenv("XDG_CACHE_HOME", filepath.Join(root, "cache"))
++	t.Setenv("HOME", root)
++	src := filepath.Join(root, "ws", "333")
++	if err := os.MkdirAll(src, 0o755); err != nil {
++		t.Fatal(err)
++	}
++	scene := []byte(`{"objects":[{"id":1,"padding":"2 2"}],"general":{}}`)
++	model := []byte(`{}`)
++	var head []byte
++	putU32 := func(v uint32) {
++		head = append(head, byte(v), byte(v>>8), byte(v>>16), byte(v>>24))
++	}
++	putStr := func(s string) {
++		putU32(uint32(len(s)))
++		head = append(head, s...)
++	}
++	putStr("PKGV0024")
++	putU32(2)
++	// Entry offsets are relative to the data base (past the table).
++	putStr("scene.json")
++	putU32(0)
++	putU32(uint32(len(scene)))
++	putStr("models/m.json")
++	putU32(uint32(len(scene)))
++	putU32(uint32(len(model)))
++	blob := append(head, scene...)
++	blob = append(blob, model...)
++	if err := os.WriteFile(filepath.Join(src, "scene.pkg"), blob, 0o644); err != nil {
++		t.Fatal(err)
++	}
++	out := ensureEngineDir(src, "")
++	if out == "" {
++		t.Fatal("expected overlay dir")
++	}
++	// Normalized padding applied.
++	blob2, err := os.ReadFile(filepath.Join(out, "scene.json"))
++	if err != nil {
++		t.Fatal(err)
++	}
++	var doc map[string]interface{}
++	if err := json.Unmarshal(blob2, &doc); err != nil {
++		t.Fatal(err)
++	}
++	// No symlinks anywhere in the overlay.
++	err = filepath.Walk(filepath.Join(out), func(p string, fi os.FileInfo, err error) error {
++		if err != nil {
++			return err
++		}
++		if fi.Mode()&os.ModeSymlink != 0 {
++			t.Fatalf("overlay must not contain symlinks: %s", p)
++		}
++		return nil
++	})
++	if err != nil {
++		t.Fatal(err)
++	}
++	// Model extracted real.
++	if _, err := os.Stat(filepath.Join(out, "models", "m.json")); err != nil {
++		t.Fatalf("model missing: %v", err)
++	}
++}
++
++// resolveWeID maps catalog WeIDs and bare library IDs to scene dirs.
++func TestResolveWeID(t *testing.T) {
++	root := t.TempDir()
++	t.Setenv("WE_DIRS", root)
++	dir := filepath.Join(root, "55555")
++	if err := os.MkdirAll(dir, 0o755); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.WriteFile(filepath.Join(dir, "scene.pkg"), []byte("x"), 0o644); err != nil {
++		t.Fatal(err)
++	}
++	d := &daemon{store: openStore(t.TempDir())}
++	if got := d.resolveWeID("55555"); got != dir {
++		t.Fatalf("library resolve = %q", got)
++	}
++	if got := d.resolveWeID("nope"); got != "" {
++		t.Fatalf("missing should be empty, got %q", got)
++	}
++}
++
++// E2E: wall.apply with {type we, we_id} resolves without a path.
++func TestE2EWeApplyByID(t *testing.T) {
++	stub := filepath.Join(t.TempDir(), "we-stub.sh")
++	if err := os.WriteFile(stub, []byte("#!/bin/sh\nsleep 30\n"), 0o755); err != nil {
++		t.Fatal(err)
++	}
++	t.Setenv("RYOGAMI_WE_BIN", stub)
++	lib := t.TempDir()
++	t.Setenv("WE_DIRS", lib)
++	dir := filepath.Join(lib, "88888")
++	if err := os.MkdirAll(dir, 0o755); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.WriteFile(filepath.Join(dir, "scene.pkg"), []byte("x"), 0o644); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.WriteFile(filepath.Join(dir, "scene.json"),
++		[]byte(`{"objects":[],"general":{"orthogonalprojection":{"auto":true}}}`), 0o644); err != nil {
++		t.Fatal(err)
++	}
++	writeE2EPNG(t, filepath.Join(dir, "preview.jpg"))
++
++	d := startDaemon(t)
++	conn := d.connect()
++	defer conn.Close()
++	payload, _ := json.Marshal(map[string]interface{}{
++		"jsonrpc": "2.0", "id": 2, "method": "wall.apply",
++		"params": map[string]interface{}{"type": "we", "we_id": "88888"},
++	})
++	fmt.Fprintf(conn, "%s\n", payload)
++	resp := readJSONLine(t, bufio.NewReader(conn))
++	if errObj, has := resp["error"]; has {
++		t.Fatalf("wall.apply we_id rejected: %v", errObj)
++	}
++}
+diff --git a/daemon/process.go b/daemon/process.go
+index 86e4883..48e6d36 100644
+--- a/daemon/process.go
++++ b/daemon/process.go
+@@ -57,6 +57,16 @@ func (m *managedProcess) runningLocked() bool {
+ 	return true
+ }
+ 
++// quickshellBin is the picker runtime: RYOGAMI_QUICKSHELL_BIN pins an
++// ABI-matched build (the ambient PATH quickshell may pull a newer Qt whose
++// QML plugins reject the shell's pinned Qt libraries), else PATH lookup.
++func quickshellBin() string {
++	if b := os.Getenv("RYOGAMI_QUICKSHELL_BIN"); b != "" {
++		return b
++	}
++	return "quickshell"
++}
++
+ // launch starts the resident picker; extraEnv rides on top of the daemon's
+ // environment (RYOGAMI_START_VISIBLE=1 makes a cold instance show itself, the
+ // recovery path when the resident one has died).
+@@ -71,7 +81,7 @@ func (m *managedProcess) launch(extraEnv ...string) {
+ 	}
+ 	// A leftover instance from a previous daemon holds the surface; clear it.
+ 	_ = exec.Command("pkill", "-f", "quickshell .*"+m.qml).Run()
+-	cmd := exec.Command("quickshell", "-p", m.qml)
++	cmd := exec.Command(quickshellBin(), "-p", m.qml)
+ 	cmd.Env = append(append(os.Environ(), m.envK+"="+filepath.Dir(m.qml)), extraEnv...)
+ 	cmd.Stdin = nil
+ 	if log := managedLogPath("wall-ui"); log != "" {
+diff --git a/daemon/rpc.go b/daemon/rpc.go
+index 1dd00c5..9f3b80f 100644
+--- a/daemon/rpc.go
++++ b/daemon/rpc.go
+@@ -42,10 +42,16 @@ func (d *daemon) dispatchRequest(req *request) response {
+ 
+ 	case "wall.apply":
+ 		wpType := strParam(p, "type", "static")
+-		if wpType != "static" && wpType != "video" {
++		if wpType != "static" && wpType != "video" && wpType != "we" && wpType != "engine" {
+ 			return errResp(req.ID, 1, fmt.Sprintf("unsupported type: %s", wpType))
+ 		}
+-		if err := d.applyWallpaper(wpType, strParam(p, "path", ""), "set", strsParam(p, "outputs"), muteParam(p), volumeParam(p)); err != nil {
++		path := strParam(p, "path", "")
++		if (wpType == "we" || wpType == "engine") && path == "" {
++			// wall-ui applies Workshop scenes by we_id (DaemomClient.applyWE).
++			path = d.resolveWeID(strParam(p, "we_id", ""))
++			wpType = "we"
++		}
++		if err := d.applyWallpaper(wpType, path, "set", strsParam(p, "outputs"), muteParam(p), volumeParam(p)); err != nil {
+ 			return errResp(req.ID, 4, err.Error())
+ 		}
+ 		return ok(req.ID, map[string]interface{}{"applied": d.currentName()})
+diff --git a/daemon/scan.go b/daemon/scan.go
+index 7ba98ce..b808303 100644
+--- a/daemon/scan.go
++++ b/daemon/scan.go
+@@ -67,12 +67,20 @@ func ScanDirs(wallDir, videoDir, cacheDir string, prior map[string]Entry, onItem
+ 
+ 	// Mirror cache.rs rebuild(): statics from wallDir, videos from videoDir when
+ 	// it differs, then videos from wallDir too (a mixed wallDir is supported).
++	// Engine scenes come from the Workshop library roots (plus any scene dir
++	// dropped straight into the wallpaper roots).
+ 	var items []scanned
+ 	collectMedia(wallDir, thumbsDir, thumbsSmDir, "static", imageExts, "", cacheDir, &items)
+ 	if videoDir != wallDir {
+ 		collectMedia(videoDir, videoThumbsDir, thumbsSmDir, "video", videoExts, "vid-", cacheDir, &items)
+ 	}
+ 	collectMedia(wallDir, videoThumbsDir, thumbsSmDir, "video", videoExts, "vid-", cacheDir, &items)
++	collectEngines(wallDir, thumbsDir, thumbsSmDir, cacheDir, &items)
++	for _, root := range weDirs() {
++		if root != wallDir {
++			collectEngines(root, thumbsDir, thumbsSmDir, cacheDir, &items)
++		}
++	}
+ 
+ 	result := make(map[string]Entry, len(items))
+ 	for _, it := range items {
+@@ -144,11 +152,71 @@ func collectMedia(root, thumbDir, thumbSmDir, wpType string, exts map[string]boo
+ 	})
+ }
+ 
++// collectEngines finds Workshop scene directories (a dir containing
++// scene.pkg) under root, one level or recursive, skipping dotfiles. Each
++// becomes a "we" entry whose preview still doubles as its thumbnail.
++func collectEngines(root, thumbDir, thumbSmDir, cacheDir string, out *[]scanned) {
++	absCache, _ := filepath.Abs(cacheDir)
++	seen := map[string]bool{}
++	for _, hit := range *out {
++		seen[hit.key] = true
++	}
++	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
++		if err != nil {
++			return nil
++		}
++		absPath, _ := filepath.Abs(path)
++		if d.IsDir() {
++			if absPath == absCache {
++				return filepath.SkipDir
++			}
++			if path != root && strings.HasPrefix(d.Name(), ".") {
++				return filepath.SkipDir
++			}
++			if path != root && fileExists(filepath.Join(path, "scene.pkg")) {
++				rel, err := filepath.Rel(root, path)
++				if err != nil {
++					return nil
++				}
++				rel = filepath.ToSlash(rel)
++				key := "we--" + strings.ReplaceAll(rel, "/", "--")
++				if seen[key] {
++					return filepath.SkipDir
++				}
++				seen[key] = true
++				st, err := os.Stat(path)
++				if err != nil {
++					return filepath.SkipDir
++				}
++				thumbName := key + ".webp"
++				*out = append(*out, scanned{
++					key:         key,
++					name:        rel,
++					wpType:      "we",
++					src:         absPath,
++					videoFile:   absPath,
++					mtime:       st.ModTime().Unix(),
++					filesize:    0,
++					thumbPath:   filepath.Join(thumbDir, thumbName),
++					thumbSmPath: filepath.Join(thumbSmDir, thumbName),
++				})
++				return filepath.SkipDir
++			}
++			return nil
++		}
++		return nil
++	})
++}
++
+ // processItem resolves one scanned file against prior state: an unchanged mtime
+ // returns the prior entry untouched; otherwise thumbs and colors are (re)built
+ // while favourites and apply counts carry over.
+ func processItem(it scanned, prior map[string]Entry, onItem func(Entry)) Entry {
+ 	if p, ok := prior[it.key]; ok && p.Mtime == it.mtime {
++		// One-time migration: pre-"we" builds catalogued scenes as "engine".
++		if p.Type == "engine" {
++			p.Type = "we"
++		}
+ 		// A warm entry may predate preview clips: backfill without a rescan.
+ 		if it.wpType == "video" && (p.VideoPrev == "" || !fileExists(p.VideoPrev)) {
+ 			p.VideoPrev = ensureVideoPreview(it)
+@@ -164,6 +232,9 @@ func processItem(it scanned, prior map[string]Entry, onItem func(Entry)) Entry {
+ 		Mtime:     it.mtime,
+ 		Filesize:  it.filesize,
+ 	}
++	if it.wpType == "we" {
++		e.WeID = sceneID(it.src)
++	}
+ 	if p, ok := prior[it.key]; ok {
+ 		e.Favourite = p.Favourite
+ 		e.ApplyCount = p.ApplyCount
+@@ -224,6 +295,17 @@ func fileMtime(path string) int64 {
+ 	return fi.ModTime().Unix()
+ }
+ 
++// enginePreviewFile is the scene's preview still: jpg preferred, else the
++// first gif/png frame. "" when the scene ships none.
++func enginePreviewFile(dir string) string {
++	for _, n := range []string{"preview.jpg", "preview.jpeg", "preview.png", "preview.gif"} {
++		if p := filepath.Join(dir, n); fileExists(p) {
++			return p
++		}
++	}
++	return ""
++}
++
+ // tmpPath is the same "<stem>.tmp.<ext>" sibling the Rust tmp_path builds, so a
+ // failed conversion never leaves a half-written thumbnail at the real path.
+ func tmpPath(dest string) string {
+@@ -248,6 +330,19 @@ func genFullThumb(it scanned) error {
+ 			"-gravity", "center",
+ 			"-extent", fmt.Sprintf("%dx%d", thumbW, thumbH),
+ 			"-quality", "85", tmp)
++	case "we":
++		// A scene's thumbnail is its preview still (same source the
++		// published frame and the matugen pipeline read).
++		prev := enginePreviewFile(it.src)
++		if prev == "" {
++			return fmt.Errorf("scene has no preview: %s", it.src)
++		}
++		cmd = exec.CommandContext(ctx, "magick",
++			fmt.Sprintf("%s[0]", prev),
++			"-resize", fmt.Sprintf("%dx%d^", thumbW, thumbH),
++			"-gravity", "center",
++			"-extent", fmt.Sprintf("%dx%d", thumbW, thumbH),
++			"-quality", "85", tmp)
+ 	case "video":
+ 		// Mirrors thumb::generate_video with cache.rs's seek of 0; the brief's
+ 		// -q:v flag is absent from the reference so it is omitted here too.
+diff --git a/daemon/verbs.go b/daemon/verbs.go
+index b1a5473..605a63d 100644
+--- a/daemon/verbs.go
++++ b/daemon/verbs.go
+@@ -86,9 +86,9 @@ func (d *daemon) wallpaperVerb(line string) string {
+ 		persistResourceTier(f[1])
+ 		return "ok"
+ 	case "live-reload":
+-		// Relaunch the current clip after a settings change; a still just
+-		// republishes so nothing reveals.
+-		if d.video.Playing() {
++		// Relaunch the current clip/scene after a settings change; a still
++		// just republishes so nothing reveals.
++		if d.video.Playing() || d.eng().Playing() {
+ 			d.restoreOutputs()
+ 		} else {
+ 			d.surface.republish()
+@@ -144,6 +144,9 @@ func extractScreen(rest string) (string, string) {
+ }
+ 
+ func typeOf(path string) string {
++	if isSceneDir(path) {
++		return "we"
++	}
+ 	switch strings.ToLower(filepath.Ext(path)) {
+ 	case ".mp4", ".webm", ".mkv", ".avi", ".mov", ".gif":
+ 		return "video"
+diff --git a/daemon/watch.go b/daemon/watch.go
+index 21c5409..298d43e 100644
+--- a/daemon/watch.go
++++ b/daemon/watch.go
+@@ -9,9 +9,10 @@ import (
+ 	"time"
+ )
+ 
+-// watchLibrary triggers a rescan when the wallpaper or video directory's media
+-// set changes, so files dropped into the folders by hand appear without a
+-// daemon restart. The module takes no external deps, so this polls rather than
++// watchLibrary triggers a rescan when the wallpaper, video, or Workshop
++// library directory's media set changes, so files dropped into the folders
++// by hand (including new Workshop scenes) appear without a daemon restart.
++// The module takes no external deps, so this polls rather than
+ // using inotify: a signature of every catalogued file's path, mtime and size,
+ // compared every few seconds. A no-op tick only stats the media files already
+ // there; a real change reuses the mtime-gated rescan, whose per-item
+@@ -32,16 +33,17 @@ func (d *daemon) watchLibrary() {
+ }
+ 
+ // librarySignature is an order-stable fingerprint of every media file under the
+-// wallpaper and video dirs (path, mtime, size). Any add, remove, or in-place
+-// replace changes it. It mirrors collectMedia's walk filters (skip dotdirs and
+-// the cache subtree, keep only catalogued extensions) so it tracks exactly the
+-// files a rescan would, and never trips on thumbnails the daemon writes.
++// wallpaper, video, and Workshop library dirs (path, mtime, size). Any add,
++// remove, or in-place replace changes it. It mirrors collectMedia's walk
++// filters (skip dotdirs and the cache subtree, keep only catalogued
++// extensions) plus scene.pkg files (a new scene dir), so it tracks exactly
++// the files a rescan would, and never trips on thumbnails the daemon writes.
+ func (d *daemon) librarySignature() uint64 {
+ 	cfg := d.config()
+ 	absCache, _ := filepath.Abs(cfg.cacheDir())
+ 	h := fnv.New64a()
+ 	seen := map[string]bool{}
+-	for _, root := range []string{cfg.wallpaperDir(), cfg.videoDir()} {
++	for _, root := range append([]string{cfg.wallpaperDir(), cfg.videoDir()}, weDirs()...) {
+ 		if root == "" || seen[root] {
+ 			continue
+ 		}
+@@ -60,7 +62,7 @@ func (d *daemon) librarySignature() uint64 {
+ 				return nil
+ 			}
+ 			ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(e.Name()), "."))
+-			if !imageExts[ext] && !videoExts[ext] {
++			if !imageExts[ext] && !videoExts[ext] && e.Name() != "scene.pkg" {
+ 				return nil
+ 			}
+ 			info, ierr := e.Info()

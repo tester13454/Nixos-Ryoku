@@ -1,0 +1,3 @@
+{
+  ryoku.host.username = "mst";
+}
