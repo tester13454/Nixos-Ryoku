@@ -49,6 +49,30 @@
   programs.fzf.enable = true;
   programs.eza.enable = true;
 
+  # MangoHud — FPS / frametime / CPU-GPU overlay. Opt-in per game
+  # (Steam Launch Options: `mangohud %command%`, or combined
+  # `gamemoderun mangohud %command%`), so browsers etc. stay unhooked.
+  # Config lives at ~/.config/MangoHud/MangoHud.conf; tweak live with Goverlay.
+  programs.mangohud = {
+    enable = true;
+    enableSessionWide = false;
+    settings = {
+      fps = true;
+      frametime = true;
+      frame_timing = 1;
+      cpu_stats = true;
+      gpu_stats = true;
+      gpu_core_clock = true;
+      gpu_mem_clock = true;
+      vram = true;
+      ram = true;
+      vulkan_driver = true;
+      gamemode = true;
+      position = "top-right";
+      font_size = 20;
+    };
+  };
+
   # Fixed: WantedBy now matches PartOf/After (graphical-session), adds PATH for node/curl,
   # journal logging, and proper network-online ordering. Previously WantedBy default.target
   # conflicted with PartOf graphical-session.target and manual symlink caused
@@ -76,6 +100,25 @@
       # start-lan.sh backgrounds node+vite and then `wait`; mixed ensures children are killed on stop
       KillMode = "mixed";
       TimeoutStopSec = "20";
+      # Runtime hardening (Study OS holds live session cookies at runtime):
+      # no privilege escalation, private /tmp, read-only system view, narrow
+      # syscall + address families. Study dir stays writable (db/uploads).
+      # If the service ever fails to start after this, comment this block out
+      # first when diagnosing — then tell the Study OS agent which directive
+      # broke it. Apply with: home-manager switch --flake ~/nixos
+      NoNewPrivileges = true;
+      PrivateTmp = true;
+      ProtectSystem = "strict";
+      # Study dir (db/uploads) + user runtime dir (%t = /run/user/$UID:
+      # D-Bus user bus lives here — headless render browsers need it for
+      # keyring cookie decryption; without %t, render-verify goes blind).
+      ReadWritePaths = [ "${config.home.homeDirectory}/Study" "%t" ];
+      # AF_NETLINK is required: Node's os.networkInterfaces() (libuv
+      # getifaddrs) uses a netlink socket; without it it fails errno 97
+      # (EAFNOSUPPORT) and vite's dev server dies at startup while printing
+      # its banner. Verified via systemd-run.
+      RestrictAddressFamilies = [ "AF_UNIX" "AF_INET" "AF_INET6" "AF_NETLINK" ];
+      SystemCallFilter = "@system-service";
     };
     Install = {
       WantedBy = [ "graphical-session.target" ];

@@ -13,15 +13,21 @@
       url = "github:nix-community/home-manager";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    bedrock-on-linux = {
+      url = "github:Wyze3306/BedrockOnLinux";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
-  outputs = { self, nixpkgs, ryoku, hermes-agent, nur, home-manager, llm-agents, ... }@inputs:
+  outputs = { self, nixpkgs, ryoku, hermes-agent, nur, home-manager, llm-agents, bedrock-on-linux, ... }@inputs:
     {
       # `nix build .#tt-offline` — standalone package (also exposed as pkgs.tt-offline)
       packages.x86_64-linux.tt-offline =
         nixpkgs.legacyPackages.x86_64-linux.callPackage ./pkgs/tt-offline { };
       packages.x86_64-linux.nixified =
         nixpkgs.legacyPackages.x86_64-linux.callPackage ./pkgs/nixified { };
+      packages.x86_64-linux.opencode =
+        nixpkgs.legacyPackages.x86_64-linux.callPackage ./pkgs/opencode { };
       nixosConfigurations.nixos = nixpkgs.lib.nixosSystem {
         system = "x86_64-linux";
 
@@ -44,6 +50,7 @@
                 tiktok-desktop = final.callPackage ./pkgs/tiktok-desktop {};
                 tt-offline = final.callPackage ./pkgs/tt-offline {};
                 nixified = final.callPackage ./pkgs/nixified {};
+                opencode = final.callPackage ./pkgs/opencode {};
                 freebuff = inputs.llm-agents.packages.${prev.stdenv.hostPlatform.system}.freebuff;
                 # Fix genymotion 3.8.0 URL 403 — use local 3.10.0 derivation (upstream .bin removed)
                 genymotion = final.callPackage ./pkgs/genymotion/genymotion.nix {};

@@ -24,10 +24,16 @@
       options = [ "fmask=0022" "dmask=0022" ];
     };
 
-  fileSystems."/mnt/ryoku" =
-    { device = "/dev/disk/by-uuid/93a6d802-7c99-4bbc-ae17-8d5a6af3f9a2";
-      fsType = "btrfs";
-      options = [ "noatime" "compress=zstd" "x-gvfs-show" ];
+  fileSystems."/home" =
+    { device = "/dev/disk/by-label/home";
+      fsType = "f2fs";
+      options = [ "noatime" "lazytime" "compress_algorithm=zstd:6" "compress_chksum" "compress_extension=*" "atgc" "gc_merge" "x-gvfs-show" ];
+    };
+
+  fileSystems."/mnt/data" =
+    { device = "/dev/disk/by-label/data";
+      fsType = "f2fs";
+      options = [ "noatime" "lazytime" "compress_algorithm=zstd:6" "compress_chksum" "compress_extension=*" "atgc" "gc_merge" "x-gvfs-show" "nofail" ];
     };
 
   swapDevices = [ ];

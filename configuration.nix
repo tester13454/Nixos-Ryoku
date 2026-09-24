@@ -4,6 +4,9 @@
 
   imports = [
     ./hardware-configuration.nix
+    ./modules/vader3-pro.nix
+    ./modules/bedrock.nix
+    ./modules/gaming.nix
   ];
 
   # F2FS is our root filesystem.
@@ -17,9 +20,34 @@
     "compress_chksum"
   ];
 
-  # UEFI bootloader
-  boot.loader.systemd-boot.enable = true;
+  # Bootloader — Limine (ESP on /boot is left in place, never reformatted).
+  # Old Arch Limine entries (root=UUID=93a6… subvol=@) die with the btrfs wipe by design.
+  # Ryoku theming copied from /boot/limine.conf (backed up to files/limine-ryoku-backup.conf).
+  boot.loader.systemd-boot.enable = false;
+  boot.loader.grub.enable = false;
   boot.loader.efi.canTouchEfiVariables = true;
+  boot.loader.efi.efiSysMountPoint = "/boot";
+  boot.loader.timeout = 3;
+  boot.loader.limine = {
+    enable = true;
+    efiSupport = true;
+    biosSupport = false;
+    maxGenerations = 10;
+    extraConfig = ''
+      remember_last_entry: yes
+      interface_branding: Ryoku Bootloader
+      interface_branding_color: C75D2B
+      interface_help_color: C75D2B
+      hash_mismatch_panic: no
+      term_background: 060607
+      backdrop: 060607
+      term_palette: 060607;EAE2D5;C75D2B;3A3630;88A57D;C75D2B;8C857A;EAE2D5
+      term_palette_bright: 141210;EAE2D5;C75D2B;3A3630;88A57D;C75D2B;8C857A;EAE2D5
+      term_foreground: EAE2D5
+      term_foreground_bright: EAE2D5
+      term_background_bright: 141210
+    '';
+  };
 
   # Networking
   networking.networkmanager.enable = true;
@@ -54,7 +82,16 @@
   };
 
   # Printing (CUPS)
-  services.printing.enable = true;
+  services.printing = {
+  enable = true;
+  drivers = [ pkgs.gutenprint pkgs.hplip pkgs.brlaser ]; # add drivers for your printer brand
+};
+
+services.avahi = {
+  enable = true;
+  nssmdns4 = true;
+  openFirewall = true;
+};
 
   # Polkit — provides the SUID pkexec wrapper (security.wrappers.pkexec)
   # required for applications to request administrative privileges.
@@ -70,29 +107,44 @@
     pulse.enable = true;
   };
 
-  # Zswap compresses swap pages in RAM and evicts cold pages to disk swap.
-  services.zram-generator.enable = false;
+  # Memory: zram (fast, in-RAM) + disk swapfile (fallback). Wiki: use one of zram/zswap, not both.
+  # Ports the old Arch recipe: zram ram/2 pri 100 + swapfile + swappiness 180.
+  # NOTE: zramSwap.enable=true already pulls in services.zram-generator — do NOT set it here (conflicts).
+  boot.zswap.enable = false;
 
-  boot.zswap = {
+  zramSwap = {
     enable = true;
-    compressor = "zstd";
-    maxPoolPercent = 25;
-    shrinkerEnabled = true;
-    acceptThresholdPercent = 90;
+    algorithm = "zstd";
+    memoryPercent = 50;
+    priority = 100;
   };
 
   swapDevices = [
     {
       device = "/var/lib/swapfile";
       size = 16 * 1024;
+      priority = 10;
     }
   ];
 
-  boot.kernel.sysctl."vm.swappiness" = 100;
+  # ArchWiki Zram tuning: swap early to compressed RAM, reclaim promptly.
+  boot.kernel.sysctl = {
+    "vm.swappiness" = 180;
+    "vm.vfs_cache_pressure" = 50;
+    "vm.watermark_boost_factor" = 0;
+    "vm.watermark_scale_factor" = 125;
+    "vm.page-cluster" = 0;
+  };
 
-  # systemd-oomd handles pressure-aware kills for user workloads.
+  # Pressure-aware kills on all slices (was user-slices only). /tmp stays on disk:
+  # tmpfs /tmp would steal RAM during Nix builds and worsen OOM.
+  boot.tmp.useTmpfs = false;
+  boot.tmp.cleanOnBoot = true;
+  services.journald.settings.Journal.SystemMaxUse = "1G";
   systemd.oomd = {
     enable = true;
+    enableRootSlice = true;
+    enableSystemSlice = true;
     enableUserSlices = true;
   };
   services.earlyoom.enable = false;
@@ -110,6 +162,9 @@
       "hermes"
       "vboxusers"
       "kvm"
+      "gamemode" # GameMode renice/ioprio optimisations (see modules/gaming.nix)
+      "input"
+      "lp"
     ];
   };
 
@@ -263,6 +318,10 @@
     # localNetworkGameTransfers.openFirewall = true; # Uncomment for LAN game transfers
   };
 
+  # Minecraft Bedrock on Linux — Windows Bedrock via launcher (flake input).
+  # See ./modules/bedrock.nix. After rebuild: `bedrock-on-linux` or app menu -> Minecraft Bedrock.
+  programs.bedrock-on-linux.enable = true;
+
   #Unfreepackages
   nixpkgs.config.allowUnfree = true;
 
@@ -283,3 +342,4 @@
   # the compatibility implications.
   system.stateVersion = "26.05";
 }
+                                                                                                                                                                                                                                                                                                                                                                

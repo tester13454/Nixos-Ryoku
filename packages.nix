@@ -33,6 +33,7 @@
     unzip
     pear-desktop
     protonplus
+    system-config-printer
     # zoom removed — nixpkgs zoom-1.1.5 is marked broken and fails evaluation.
     # Use Flatpak instead: `flatpak run us.zoom.Zoom`
     # (auto-installed via systemd.services.flatpak-manage in configuration.nix)
