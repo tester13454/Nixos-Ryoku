@@ -1,0 +1,38 @@
+{
+  "name": "lt-rephrase",
+  "displayName": "LanguageTool Rephrase",
+  "description": "Send the active VS Code selection to the local LanguageTool rephrase proxy.",
+  "version": "0.0.1",
+  "publisher": "local",
+  "license": "UNLICENSED",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "onCommand:ltRephrase.rephrase"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "ltRephrase.rephrase",
+        "title": "LanguageTool: Rephrase Selection"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "ltRephrase.rephrase",
+        "key": "ctrl+alt+r",
+        "mac": "cmd+alt+r"
+      }
+    ]
+  },
+  "scripts": {
+    "compile": "tsc -p .",
+    "watch": "tsc -watch -p ."
+  },
+  "devDependencies": {
+    "@types/vscode": "^1.85.0",
+    "typescript": "^5.4.0"
+  }
+}

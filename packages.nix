@@ -57,7 +57,6 @@
     nodejs
     go
     rustup
-    antigravity-ide
 
     # TT-Offline Python env — replaces Arch `pip install -r requirements.txt` venv.
     # Provides click/rich/httpx/pytest/playwright directly; yt-dlp/spotdl are

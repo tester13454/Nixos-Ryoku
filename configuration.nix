@@ -9,6 +9,7 @@
     ./modules/gaming.nix
     ./modules/wallpaper-engine.nix
     ./modules/host-identity.nix
+    ./modules/languagetool.nix
   ];
 
   # Wallpaper Engine scenes via ryogami's native provider.
@@ -100,8 +101,33 @@ services.avahi = {
 
   # Polkit — provides the SUID pkexec wrapper (security.wrappers.pkexec)
   # required for applications to request administrative privileges.
+  # The graphical prompt is Ryoku shell's own bar popdown: the ryoku-shell
+  # daemon is the PolicyKit1 agent (RYOKU_POLKIT_AGENT=1) and streams prompts
+  # to the shell island. Do NOT install a second agent (hyprpolkitagent etc.):
+  # polkit allows a single agent per session and a second one steals the slot.
+  # NOTE: every `nixos-rebuild switch` restarts polkit.service, which wipes
+  # in-memory agent registrations. ryoku-polkit-watchdog (below) re-registers
+  # the shell agent automatically after each restart. Fixed 2026-09-24.
   security.polkit.enable = true;
   security.polkit.enablePkexecWrapper = true;
+
+  # Watchdog: re-register Ryoku's bar-popdown polkit agent after polkitd
+  # restarts (every nixos-rebuild switch wipes the in-memory registration).
+  # Single source: files/ryoku-polkit-watchdog.sh (also used pre-rebuild via
+  # ~/.config/systemd/user unit until this lands).
+  systemd.user.services.ryoku-polkit-watchdog = {
+    description = "Re-register Ryoku shell polkit agent after polkitd restarts";
+    wantedBy = [ "graphical-session.target" ];
+    wants = [ "graphical-session.target" ];
+    after = [ "graphical-session.target" "ryoku-shell.service" ];
+    path = [ pkgs.systemd ];
+    serviceConfig = {
+      Type = "simple";
+      ExecStart = "${pkgs.writeShellScript "ryoku-polkit-watchdog" (builtins.readFile ./files/ryoku-polkit-watchdog.sh)}";
+      Restart = "on-failure";
+      RestartSec = 5;
+    };
+  };
 
   # Audio (PipeWire)
   security.rtkit.enable = true;

@@ -187,10 +187,10 @@ index 04475d3..2cf8b92 100644
  	d.rescan(true)
 diff --git a/daemon/engine.go b/daemon/engine.go
 new file mode 100644
-index 0000000..633b627
+index 0000000..214b04e
 --- /dev/null
 +++ b/daemon/engine.go
-@@ -0,0 +1,858 @@
+@@ -0,0 +1,860 @@
 +package main
 +
 +// The Wallpaper Engine scene provider: scene (and detected web) Workshop
@@ -1000,7 +1000,9 @@ index 0000000..633b627
 +// picker's audio toggle applies without re-picking the wallpaper.
 +func (p *enginePlayer) SetAudio(muted *bool, volume *int) {
 +	p.mu.Lock()
-+	if !p.Playing() {
++	// NOTE: inline len check, not p.Playing() — Playing() takes p.mu and
++	// Go mutexes are not reentrant, so calling it here would self-deadlock.
++	if len(p.procs) == 0 {
 +		p.mu.Unlock()
 +		return
 +	}
@@ -1051,10 +1053,10 @@ index 0000000..633b627
 +}
 diff --git a/daemon/engine_test.go b/daemon/engine_test.go
 new file mode 100644
-index 0000000..ce72651
+index 0000000..b5a65cf
 --- /dev/null
 +++ b/daemon/engine_test.go
-@@ -0,0 +1,415 @@
+@@ -0,0 +1,463 @@
 +package main
 +
 +import (
@@ -1468,6 +1470,54 @@ index 0000000..ce72651
 +	resp := readJSONLine(t, bufio.NewReader(conn))
 +	if errObj, has := resp["error"]; has {
 +		t.Fatalf("wall.apply we_id rejected: %v", errObj)
++	}
++}
++
++// SetAudio on a playing player must return (regression: calling Playing()
++// under the held lock self-deadlocked, hanging forever).
++func TestSetAudioDoesNotDeadlock(t *testing.T) {
++	stub := filepath.Join(t.TempDir(), "we-stub.sh")
++	if err := os.WriteFile(stub, []byte("#!/bin/sh\nsleep 30\n"), 0o755); err != nil {
++		t.Fatal(err)
++	}
++	t.Setenv("RYOGAMI_WE_BIN", stub)
++	p := newEnginePlayer()
++	p.Play(nil, t.TempDir(), "fill", true, 100, nil)
++	defer p.Stop()
++	deadline := time.Now().Add(10 * time.Second)
++	for !p.Playing() {
++		if time.Now().After(deadline) {
++			t.Fatal("player never started")
++		}
++		time.Sleep(50 * time.Millisecond)
++	}
++	m := true
++	done := make(chan struct{})
++	go func() {
++		defer close(done)
++		p.SetAudio(&m, nil)
++	}()
++	select {
++	case <-done:
++	case <-time.After(10 * time.Second):
++		t.Fatal("SetAudio hung (mutex self-deadlock)")
++	}
++}
++
++// SetAudio on an idle player is a fast no-op.
++func TestSetAudioIdleNoop(t *testing.T) {
++	p := newEnginePlayer()
++	m := true
++	v := 50
++	done := make(chan struct{})
++	go func() {
++		defer close(done)
++		p.SetAudio(&m, &v)
++	}()
++	select {
++	case <-done:
++	case <-time.After(5 * time.Second):
++		t.Fatal("SetAudio hung on idle player")
 +	}
 +}
 diff --git a/daemon/process.go b/daemon/process.go
