@@ -185,6 +185,7 @@ func (s *Server) routes() {
 		s.mux.Handle("POST /api/me/coins/linkvertise/start", s.throttleAPI(s.authed(s.handleLinkvertiseStart)))
 		s.mux.Handle("POST /api/me/coins/linkvertise/verify", s.throttleAPI(s.authed(s.handleLinkvertiseVerify)))
 		s.mux.Handle("GET /api/linkvertise/callback", http.HandlerFunc(s.handleLinkvertiseCallback))
+		s.mux.Handle("POST /api/linkvertise/complete", s.throttleAPI(http.HandlerFunc(s.handleLinkvertiseComplete)))
 		// Validator-friendly aliases: link shorteners and destination-URL
 		// checkers sometimes probe the parent path. Both return the same
 		// informational 200 as a bare callback hit, with no side effects

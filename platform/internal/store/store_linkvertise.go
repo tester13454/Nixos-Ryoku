@@ -42,6 +42,8 @@ type LinkvertiseSession struct {
 	IPAddress      string
 	UserAgent      string
 	AnubisVerified bool
+	PowNonce       string
+	PowIssuedAt    *time.Time
 }
 
 func (s *Store) CreateLVSession(ctx context.Context, userID, packID, lvLinkID, ip, ua, anubisToken string, cfg *config.LinkvertiseConfig) (*LinkvertiseSession, error) {
@@ -106,15 +108,17 @@ func (s *Store) CreateLVSession(ctx context.Context, userID, packID, lvLinkID, i
 func (s *Store) GetLVSession(ctx context.Context, token string) (*LinkvertiseSession, error) {
 	var sess LinkvertiseSession
 	var completedAt *time.Time
+	var powIssuedAt *time.Time
 	var ip net.IP
 	err := s.pool.QueryRow(ctx,
 		`SELECT id::text, user_id::text, coin_amount, coin_pack_id, lv_link_id,
 		        session_token, hmac_signature, created_at, expires_at, completed_at,
-		        ip_address, user_agent, anubis_verified
+		        ip_address, user_agent, anubis_verified, COALESCE(pow_nonce, ''), pow_issued_at
 		 FROM linkvertise_sessions WHERE session_token = $1`, token).
 		Scan(&sess.ID, &sess.UserID, &sess.CoinAmount, &sess.CoinPackID, &sess.LVLinkID,
 			&sess.SessionToken, &sess.HMACSignature, &sess.CreatedAt, &sess.ExpiresAt,
-			&completedAt, &ip, &sess.UserAgent, &sess.AnubisVerified)
+			&completedAt, &ip, &sess.UserAgent, &sess.AnubisVerified,
+			&sess.PowNonce, &powIssuedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrLVSessionNotFound
 	}
@@ -124,10 +128,38 @@ func (s *Store) GetLVSession(ctx context.Context, token string) (*LinkvertiseSes
 	if completedAt != nil {
 		sess.CompletedAt = completedAt
 	}
+	if powIssuedAt != nil {
+		sess.PowIssuedAt = powIssuedAt
+	}
 	if ip != nil {
 		sess.IPAddress = ip.String()
 	}
 	return &sess, nil
+}
+
+// SetLVPowChallenge issues the proof-of-work nonce for a session, once: a
+// second call returns the existing nonce rather than minting a fresh one, so
+// reloading the challenge page cannot farm nonces.
+func (s *Store) SetLVPowChallenge(ctx context.Context, token string) (nonce string, issued time.Time, err error) {
+	raw := make([]byte, 16)
+	if _, err := rand.Read(raw); err != nil {
+		return "", time.Time{}, fmt.Errorf("pow nonce: %w", err)
+	}
+	nonce = hex.EncodeToString(raw)
+	err = s.pool.QueryRow(ctx,
+		`UPDATE linkvertise_sessions
+		    SET pow_nonce = COALESCE(pow_nonce, $2),
+		        pow_issued_at = COALESCE(pow_issued_at, now())
+		  WHERE session_token = $1 AND completed_at IS NULL AND expires_at > now()
+		  RETURNING pow_nonce, pow_issued_at`,
+		token, nonce).Scan(&nonce, &issued)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", time.Time{}, ErrLVSessionCompleted
+	}
+	if err != nil {
+		return "", time.Time{}, fmt.Errorf("set pow challenge: %w", err)
+	}
+	return nonce, issued, nil
 }
 
 func (s *Store) CompleteLVSession(ctx context.Context, token string) (*LinkvertiseSession, error) {

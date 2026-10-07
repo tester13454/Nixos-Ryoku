@@ -68,6 +68,19 @@ func (s *Server) handleLinkvertiseStart(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
+	// Same-site fallback identity: if Linkvertise strips query parameters
+	// on the way to our destination URL, the browser still carries this
+	// cookie back on the top-level return navigation.
+	http.SetCookie(w, &http.Cookie{
+		Name:     "lv_session",
+		Value:    sessionToken,
+		Path:     "/",
+		MaxAge:   int(s.cfg.Linkvertise.SessionTTL.Seconds()),
+		HttpOnly: true,
+		Secure:   true,
+		SameSite: http.SameSiteLaxMode,
+	})
+
 	s.trackLVEvent(r.Context(), u.ID, "linkvertise_started", map[string]any{
 		"pack": req.PackID, "ip": ip, "anubis": req.AnubisToken != "",
 	})
@@ -132,47 +145,133 @@ func (s *Server) handleLinkvertiseCallback(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	// Session identity comes from the query string when Linkvertise
+	// forwards it, and from our own cookie otherwise: the start endpoint
+	// sets it, and the browser sends it back on this top-level navigation
+	// even if Linkvertise strips every query parameter.
 	sessionToken := r.URL.Query().Get("session")
+	if sessionToken == "" {
+		if c, err := r.Cookie("lv_session"); err == nil {
+			sessionToken = strings.TrimSpace(c.Value)
+		}
+	}
 	userID := r.URL.Query().Get("user_id")
 	lvHash := r.URL.Query().Get("hash")
 
-	if sessionToken == "" || userID == "" {
+	if sessionToken == "" {
 		s.trackLVEvent(r.Context(), userID, "linkvertise_failed", map[string]any{"reason": "missing_params"})
-		writeLinkvertiseLanding(w, "Linkvertise callback endpoint. Complete a valid Linkvertise flow first: this URL needs session and user_id parameters.")
+		writeLinkvertiseLanding(w, "Linkvertise callback endpoint. Complete a valid Linkvertise flow first: this URL needs a session.")
+		return
+	}
+
+	// Without a user_id in the query we resolve the owner from the
+	// session itself: the token is the credential, and ownership is
+	// re-checked server-side before anything moves.
+	if userID == "" {
+		if sess, err := s.store.GetLVSession(r.Context(), sessionToken); err == nil {
+			userID = sess.UserID
+		}
+	}
+	if userID == "" {
+		writeLinkvertiseLanding(w, "Linkvertise callback endpoint. Complete a valid Linkvertise flow first: this URL needs a session.")
 		return
 	}
 
 	ver, coins, err := s.lvAds.Verify(r.Context(), userID, sessionToken, lvHash)
-	if err != nil || !ver.Valid {
-		s.trackLVEvent(r.Context(), userID, "linkvertise_failed", map[string]any{"reason": ver.Reason, "err": err})
-		writeLinkvertiseLanding(w, "Linkvertise callback endpoint: verification failed. Reason: "+ver.Reason)
+	if err == nil && ver.Valid {
+		payout, _, cerr := s.creditLVReward(r, userID, sessionToken, coins)
+		if cerr != nil {
+			s.log.Error("lv credit coins", "err", cerr)
+			http.Redirect(w, r, "/?error=credit_failed", http.StatusFound)
+			return
+		}
+		http.Redirect(w, r, "/?lv_success=1&coins="+strconv.FormatInt(payout, 10), http.StatusFound)
 		return
 	}
 
-	// Price the payout from the peer IP resolved right now, not from any
-	// stored or self-declared country: the multiplier must reflect the
-	// market the view actually came from.
+	// Anything that is not an immediately-creditable session falls through
+	// to the proof-of-work challenge: already-completed, expired, unknown
+	// and too-early sessions get an explanatory page, live sessions get a
+	// challenge that burns real CPU time in the browser before coins move.
+	if errors.Is(err, store.ErrLVSessionNotFound) ||
+		errors.Is(err, store.ErrLVSessionCompleted) ||
+		errors.Is(err, store.ErrLVSessionExpired) {
+		s.trackLVEvent(r.Context(), userID, "linkvertise_failed", map[string]any{"reason": ver.Reason})
+		writeLinkvertiseLanding(w, "Linkvertise callback endpoint: "+ver.Reason+". Start a new reward from the app to try again.")
+		return
+	}
+	nonce, bits, cerr := s.lvAds.Challenge(r.Context(), userID, sessionToken)
+	if cerr != nil {
+		s.trackLVEvent(r.Context(), userID, "linkvertise_failed", map[string]any{"reason": ver.Reason})
+		writeLinkvertiseLanding(w, "Linkvertise callback endpoint: "+ver.Reason+". Start a new reward from the app to try again.")
+		return
+	}
+	writeLinkvertiseChallenge(w, sessionToken, nonce, bits, coins)
+}
+
+type linkvertiseCompleteRequest struct {
+	SessionToken string `json:"session_token"`
+	Counter      uint64 `json:"counter"`
+}
+
+// handleLinkvertiseComplete accepts a solved proof-of-work for a live
+// session. Public and unauthenticated by design: the session token plus the
+// burned CPU time IS the credential. Throttled like the rest of the API.
+func (s *Server) handleLinkvertiseComplete(w http.ResponseWriter, r *http.Request) {
+	if !s.cfg.Linkvertise.Enabled {
+		openAIErr(w, http.StatusNotImplemented, "linkvertise not enabled", "not_implemented")
+		return
+	}
+	var req linkvertiseCompleteRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		openAIErr(w, http.StatusBadRequest, "invalid json", "invalid_request_error")
+		return
+	}
+	req.SessionToken = strings.TrimSpace(req.SessionToken)
+	if req.SessionToken == "" {
+		openAIErr(w, http.StatusBadRequest, "session required", "invalid_request_error")
+		return
+	}
+	sess, err := s.store.GetLVSession(r.Context(), req.SessionToken)
+	if err != nil {
+		openAIErr(w, http.StatusBadRequest, "unknown session", "invalid_request_error")
+		return
+	}
+	ver, coins, err := s.lvAds.VerifyProof(r.Context(), sess.UserID, req.SessionToken, req.Counter)
+	if err != nil || !ver.Valid {
+		openAIErr(w, http.StatusBadRequest, "proof rejected: "+ver.Reason, "invalid_request_error")
+		return
+	}
+	_, bal, err := s.creditLVReward(r, sess.UserID, req.SessionToken, coins)
+	if err != nil {
+		s.log.Error("lv credit coins", "err", err)
+		openAIErr(w, http.StatusInternalServerError, "could not credit reward", "server_error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": "completed", "balance": bal, "awarded": coins,
+	})
+}
+
+// creditLVReward prices the payout from the live peer IP and writes the
+// ledger row. The atomic single-use completion already happened inside the
+// Verify* call that authorized this; this only moves the money.
+func (s *Server) creditLVReward(r *http.Request, userID, sessionToken string, coins int64) (payout, balance int64, err error) {
 	gt := s.gate.GeoTier(r.Context(), &domain.User{ID: userID}, peerIP(r))
-	payout := int64(float64(coins) * gt.Multiplier)
+	payout = int64(float64(coins) * gt.Multiplier)
 	if payout < 1 {
 		payout = 1
 	}
-
 	refID := sessionToken
-	bal, err := s.store.CreditCoins(r.Context(), userID, payout,
+	balance, err = s.store.CreditCoins(r.Context(), userID, payout,
 		domain.LedgerAdReward, "linkvertise", gt.Tier, gt.Multiplier, &refID)
 	if err != nil {
-		s.log.Error("lv credit coins", "err", err)
-		s.trackLVEvent(r.Context(), userID, "linkvertise_failed", map[string]any{"reason": "credit_failed"})
-		http.Redirect(w, r, "/?error=credit_failed", http.StatusFound)
-		return
+		return 0, 0, err
 	}
-
 	s.trackLVEvent(r.Context(), userID, "linkvertise_completed", map[string]any{
-		"coins": payout, "pack": "unknown", "balance": bal,
+		"coins": payout, "balance": balance,
 	})
-
-	http.Redirect(w, r, "/?lv_success=1&coins="+strconv.FormatInt(payout, 10), http.StatusFound)
+	return payout, balance, nil
 }
 
 // handleLinkvertiseInfo serves the validator-friendly landing page for the
@@ -194,6 +293,48 @@ func writeLinkvertiseLanding(w http.ResponseWriter, message string) {
 		`<meta name="viewport" content="width=device-width,initial-scale=1">` +
 		`<title>Linkvertise rewards</title></head><body><main>` +
 		`<h1>Linkvertise rewards</h1><p>` + html.EscapeString(message) + `</p>` +
+		`</main></body></html>`))
+}
+
+// writeLinkvertiseChallenge renders the proof-of-work page. The embedded
+// script grinds SHA-256(nonce || counterBE) until it carries `bits` leading
+// zero bits, then POSTs the counter. No external resources, no cookies read
+// by script, session token embedded as JSON (Go escapes <>& in Marshal).
+func writeLinkvertiseChallenge(w http.ResponseWriter, sessionToken, nonce string, bits int, coins int64) {
+	data, _ := json.Marshal(map[string]any{
+		"session_token": sessionToken,
+		"nonce":         nonce,
+		"bits":          bits,
+		"coins":         coins,
+		"complete_url":  "/api/linkvertise/complete",
+	})
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(`<!doctype html><html lang="en"><head><meta charset="utf-8">` +
+		`<meta name="viewport" content="width=device-width,initial-scale=1">` +
+		`<title>Claim your coins</title></head><body><main>` +
+		`<h1>Almost there</h1>` +
+		`<p id="lv-status">Verifying your visit&hellip; keep this tab open.</p>` +
+		`<script type="application/json" id="lv-data">` + string(data) + `</script>` +
+		`<script>(async()=>{const el=document.getElementById('lv-status');` +
+		`try{const d=JSON.parse(document.getElementById('lv-data').textContent);` +
+		`if(!crypto.subtle){el.textContent='This step needs a modern secure browser. Please reopen the link and try again.';return;}` +
+		`const nBytes=d.nonce.match(/../g).map(h=>parseInt(h,16));` +
+		`let c=0,found=false;const t0=Date.now();` +
+		`while(!found){for(let b=0;b<20000;b++){c++;` +
+		`const buf=new Uint8Array(nBytes.length+8);buf.set(nBytes,0);` +
+		`const dv=new DataView(buf.buffer);dv.setUint32(nBytes.length,Math.floor(c/4294967296));dv.setUint32(nBytes.length+4,c>>>0);` +
+		`const h=new Uint8Array(await crypto.subtle.digest('SHA-256',buf));` +
+		`let ok=true,need=d.bits;for(let i=0;i<h.length&&need>0;i++){for(let k=7;k>=0&&need>0;k--){if(h[i]&(1<<k)){ok=false;break;}need--;}if(!ok)break;}` +
+		`if(ok&&need<=0){found=true;break;}}` +
+		`el.textContent='Verifying your visit… ('+Math.round((Date.now()-t0)/1000)+'s)';` +
+		`await new Promise(r=>setTimeout(r,0));}` +
+		`const r=await fetch(d.complete_url,{method:'POST',headers:{'Content-Type':'application/json'},` +
+		`body:JSON.stringify({session_token:d.session_token,counter:c})});` +
+		`const j=await r.json();` +
+		`if(j.status==='completed'){el.textContent='Done! '+j.awarded+' coins added. You can close this tab and return to the app.';}` +
+		`else{el.textContent='Verification failed. Please start a new reward from the app.';}` +
+		`}catch(e){el.textContent='Something went wrong. Please start a new reward from the app.';}})();</script>` +
 		`</main></body></html>`))
 }
 

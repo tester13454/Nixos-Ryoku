@@ -312,6 +312,7 @@ in
       };
       baseUrl = lib.mkOption { type = lib.types.str; default = "https://link-target.net"; description = "Linkvertise link host (links live on link-target.net)"; };
       minDwellSeconds = lib.mkOption { type = lib.types.int; default = 30; description = "Minimum seconds on Linkvertise page"; };
+      powBits = lib.mkOption { type = lib.types.int; default = 20; description = "Proof-of-work difficulty (leading zero bits) for the claim challenge page"; };
       sessionTTLMinutes = lib.mkOption { type = lib.types.int; default = 10; description = "Session TTL in minutes"; };
       rateLimitHour = lib.mkOption { type = lib.types.int; default = 3; description = "Max sessions per hour per user"; };
       rateLimitDay = lib.mkOption { type = lib.types.int; default = 10; description = "Max sessions per day per user"; };
@@ -698,6 +699,7 @@ in
           "PLATFORM_LV_CALLBACK_SECRET_FILE=${cfg.linkvertise.callbackSecretFile}"
           "PLATFORM_LV_BASE_URL=${cfg.linkvertise.baseUrl}"
           "PLATFORM_LV_MIN_DWELL=${toString cfg.linkvertise.minDwellSeconds}"
+          "PLATFORM_LV_POW_BITS=${toString cfg.linkvertise.powBits}"
           "PLATFORM_LV_SESSION_TTL_MIN=${toString cfg.linkvertise.sessionTTLMinutes}"
           "PLATFORM_LV_RATE_HOUR=${toString cfg.linkvertise.rateLimitHour}"
           "PLATFORM_LV_RATE_DAY=${toString cfg.linkvertise.rateLimitDay}"

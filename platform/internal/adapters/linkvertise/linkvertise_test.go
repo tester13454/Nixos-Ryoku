@@ -74,3 +74,35 @@ func TestVerifyAntiBypassNoKeyClosed(t *testing.T) {
 		t.Fatalf("missing API token must fail closed, ok=%v err=%v", ok, err)
 	}
 }
+
+func TestCheckProofRoundTrip(t *testing.T) {
+	const nonce = "00112233445566778899aabbccddeeff"
+	const bits = 12
+	var found uint64
+	foundIt := false
+	// 12 bits ≈ 4096 hashes; fast even in a unit test.
+	for c := uint64(0); c < 1<<20; c++ {
+		if CheckProof(nonce, c, bits) {
+			found, foundIt = c, true
+			break
+		}
+	}
+	if !foundIt {
+		t.Fatalf("no solution found in range")
+	}
+	if !CheckProof(nonce, found, bits) {
+		t.Fatalf("valid solution rejected")
+	}
+	// A different counter is overwhelmingly likely invalid; find one that is.
+	for c := found + 1; ; c++ {
+		if !CheckProof(nonce, c, bits) {
+			break
+		}
+		if c-found > 1<<20 {
+			t.Fatalf("could not find an invalid counter")
+		}
+	}
+	if CheckProof("", 0, bits) || CheckProof(nonce, 0, 0) || CheckProof(nonce, 0, 999) {
+		t.Fatalf("malformed inputs must be rejected")
+	}
+}
