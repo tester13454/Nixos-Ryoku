@@ -190,7 +190,7 @@ func (s *Store) Migrate(ctx context.Context) error {
 // with no name for the character to call anybody.
 const userColumns = `id, email, username, display_name, password_hash, tier, coins, geo_tier,
 	store_country, consent_training, consent_version, consent_at, region,
-	age_verified, created_at`
+	age_verified, coin_earning_blocked, risk_score, attestation_flags::text, COALESCE(registration_ip_hash, ''), created_at`
 
 // prefixed qualifies a column list with a table alias, for a join.
 func prefixed(cols string) string {
@@ -209,22 +209,34 @@ func prefixed(cols string) string {
 func scanUser(row pgx.Row, u *domain.User) error {
 	return row.Scan(&u.ID, &u.Email, &u.Username, &u.DisplayName, &u.PasswordHash, &u.Tier, &u.Coins,
 		&u.GeoTier, &u.StoreCountry, &u.ConsentTraining, &u.ConsentVersion, &u.ConsentAt,
-		&u.Region, &u.AgeVerified, &u.CreatedAt)
+		&u.Region, &u.AgeVerified, &u.CoinEarningBlocked, &u.RiskScore, &u.AttestationFlags,
+		&u.RegistrationIPHash, &u.CreatedAt)
 }
 
 // CreateUser inserts a new account.
 func (s *Store) CreateUser(ctx context.Context, u *domain.User) error {
 	err := s.pool.QueryRow(ctx,
 		`INSERT INTO users (id, email, username, display_name, password_hash, tier, coins, geo_tier, store_country,
-		                    consent_training, consent_version, consent_at, region, age_verified)
-		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING created_at`,
+		                    consent_training, consent_version, consent_at, region, age_verified,
+		                    coin_earning_blocked, risk_score, attestation_flags, registration_ip_hash)
+		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17::jsonb,$18) RETURNING created_at`,
 		u.ID, u.Email, u.Username, u.DisplayName, u.PasswordHash, u.Tier, u.Coins, u.GeoTier, u.StoreCountry,
 		u.ConsentTraining, u.ConsentVersion, u.ConsentAt, u.Region, u.AgeVerified,
+		u.CoinEarningBlocked, u.RiskScore, attestationJSON(u.AttestationFlags), u.RegistrationIPHash,
 	).Scan(&u.CreatedAt)
 	if err != nil {
 		return fmt.Errorf("create user: %w", err)
 	}
 	return nil
+}
+
+// attestationJSON normalizes the flags payload for the JSONB column: empty
+// means '{}', anything else must already be an object.
+func attestationJSON(s string) string {
+	if strings.TrimSpace(s) == "" {
+		return "{}"
+	}
+	return s
 }
 
 // UserByEmail looks up an account by email.

@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+	"time"
 
+	"github.com/mst/charplatform/internal/attest"
 	"github.com/mst/charplatform/internal/auth"
 	"github.com/mst/charplatform/internal/domain"
 )
@@ -47,6 +49,11 @@ func (f *Facade) handleAccountCreate(w http.ResponseWriter, r *http.Request) {
 	u := &domain.User{
 		ID: newPlatformID(), Email: email, DisplayName: name,
 		PasswordHash: hash, Tier: domain.TierFree, GeoTier: "B",
+		// Blocked until a clean onboarding attestation clears it. The
+		// IP hash is empty when no secret is configured (tooling), in
+		// which case velocity attribution is skipped server-side.
+		CoinEarningBlocked: true,
+		RegistrationIPHash: attest.IPHashOrEmpty(tokenSecret, peerIP(r), time.Now()),
 	}
 	if err := f.store.CreateUser(r.Context(), u); err != nil {
 		f.fail(w, "create user", err)

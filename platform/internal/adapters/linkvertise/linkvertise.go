@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/mst/charplatform/internal/adapters"
+	"github.com/mst/charplatform/internal/attest"
 	"github.com/mst/charplatform/internal/config"
 	"github.com/mst/charplatform/internal/store"
 )
@@ -139,6 +140,17 @@ func (l *LinkvertiseAds) Challenge(ctx context.Context, userID, sessionToken str
 		return "", 0, err
 	}
 	bits = powBitsForLanding(l.cfg, sess.CreatedAt, sess.LandedAt)
+	// Monitored tier (attestation risk 35-59): always the expensive
+	// proof, regardless of landing speed. Watchlisted accounts do the
+	// same work as instant-pass attackers.
+	if u, uerr := l.store.UserByID(ctx, userID); uerr == nil && u != nil {
+		if u.RiskScore >= attest.RiskMonitored && u.RiskScore < attest.RiskBlockCoins && l.cfg.PowBitsFast > bits {
+			bits = l.cfg.PowBitsFast
+			if bits > 26 {
+				bits = 26
+			}
+		}
+	}
 	nonce, _, keptBits, err := l.store.SetLVPowChallenge(ctx, sessionToken, bits)
 	if err != nil {
 		return "", 0, err

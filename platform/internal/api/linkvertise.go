@@ -33,6 +33,13 @@ func (s *Server) handleLinkvertiseStart(w http.ResponseWriter, r *http.Request, 
 		openAIErr(w, http.StatusNotImplemented, "linkvertise not enabled", "not_implemented")
 		return
 	}
+	// Farming gate: flagged accounts cannot mint sessions at all. The
+	// account row is read per request by auth, so a fresh flag applies
+	// without waiting for any token to expire.
+	if u.CoinEarningBlocked {
+		openAIErr(w, http.StatusForbidden, "Suspicious activity was found. Coins can no longer be earned on this account.", "earn_blocked")
+		return
+	}
 
 	var req linkvertiseStartRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -178,6 +185,14 @@ func (s *Server) handleLinkvertiseCallback(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	// Farming gate on the unauthenticated path too: the session token
+	// identifies the account, and a flagged account gets the same answer
+	// here as at session creation.
+	if blocked, _ := s.lvEarningBlocked(r.Context(), userID); blocked {
+		writeLinkvertiseLanding(w, "Suspicious activity was found. Coins can no longer be earned on this account.")
+		return
+	}
+
 	ver, coins, err := s.lvAds.Verify(r.Context(), userID, sessionToken, lvHash)
 	if err == nil && ver.Valid {
 		payout, _, cerr := s.creditLVReward(r, userID, sessionToken, coins)
@@ -261,6 +276,10 @@ func (s *Server) handleLinkvertiseComplete(w http.ResponseWriter, r *http.Reques
 		openAIErr(w, http.StatusBadRequest, "unknown session", "invalid_request_error")
 		return
 	}
+	if blocked, _ := s.lvEarningBlocked(r.Context(), sess.UserID); blocked {
+		openAIErr(w, http.StatusForbidden, "Suspicious activity was found. Coins can no longer be earned on this account.", "earn_blocked")
+		return
+	}
 	ver, coins, err := s.lvAds.VerifyProof(r.Context(), sess.UserID, req.SessionToken, req.Counter)
 	if err != nil || !ver.Valid {
 		openAIErr(w, http.StatusBadRequest, "proof rejected: "+ver.Reason, "invalid_request_error")
@@ -308,13 +327,23 @@ func (s *Server) handleLinkvertiseInfo(w http.ResponseWriter, r *http.Request) {
 	writeLinkvertiseLanding(w, "Linkvertise callback endpoint. Complete a valid Linkvertise flow first: this URL needs session and user_id parameters.")
 }
 
-// lvReferrerAllowed screens the return navigation before any timer starts.
+// lvEarningBlocked reports whether an account is flagged out of coin
+// earning. Lookup failures fail open (the session gates still apply);
+// a positively-flagged account fails closed.
+func (s *Server) lvEarningBlocked(ctx context.Context, userID string) (bool, error) {
+	u, err := s.store.UserByID(ctx, userID)
+	if err != nil {
+		return false, err
+	}
+	return u.CoinEarningBlocked, nil
+}
 // Empty referrer passes: privacy modes and direct typists send none, and
 // blocking them would punish legitimate users for their browser settings.
 // A present referrer must belong to the Linkvertise flow; bypass services
 // and forged hits arrive with some other host and get no timer, no nonce,
 // no path to coins. Heuristic, not proof — the PoW and the clocks behind it
 // are the proof.
+// lvReferrerAllowed screens the return navigation before any timer starts.
 func lvReferrerAllowed(r *http.Request) bool {
 	ref := strings.TrimSpace(r.Referer())
 	if ref == "" {

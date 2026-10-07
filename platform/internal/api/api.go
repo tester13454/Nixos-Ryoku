@@ -19,6 +19,7 @@ import (
 
 	"github.com/mst/charplatform/internal/adapters"
 	"github.com/mst/charplatform/internal/adapters/linkvertise"
+	"github.com/mst/charplatform/internal/attest"
 	"github.com/mst/charplatform/internal/api/stoatcompat"
 	"github.com/mst/charplatform/internal/auth"
 	"github.com/mst/charplatform/internal/config"
@@ -195,6 +196,7 @@ func (s *Server) routes() {
 		s.mux.Handle("GET /api/linkvertise", http.HandlerFunc(s.handleLinkvertiseInfo))
 	}
 	s.mux.Handle("GET /api/me/linkvertise-packs", s.authed(s.handleLVPacks))
+	s.mux.Handle("POST /api/me/attest", s.throttleAPI(s.authed(s.handleAttest)))
 	s.mux.Handle("GET /api/me/usage", s.authed(s.handleUsage))
 	s.mux.Handle("GET /api/me/ledger", s.authed(s.handleLedger))
 	// Watch-an-ad-to-earn and the mid-session ad checkpoint both require a
@@ -258,6 +260,7 @@ func (s *Server) routes() {
 	// The server itself backs channel sends so replies bill and remember
 	// exactly like completion turns.
 	compatFacade := stoatcompat.New(s.store, s.auth, s.log)
+	stoatcompat.SetTokenSecret(s.cfg.TokenSecret)
 	compatFacade.SetGenerator(s)
 	compatFacade.Mount(s.mux, s.throttleAuth)
 
@@ -471,6 +474,9 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		ID: newID(), Email: req.Email, Username: &username, DisplayName: req.DisplayName,
 		PasswordHash: hash, Tier: domain.TierFree, Coins: 0,
 		GeoTier: gt.Tier, StoreCountry: country,
+		// Blocked until a clean onboarding attestation clears it.
+		CoinEarningBlocked: true,
+		RegistrationIPHash: attest.IPHashOrEmpty(s.cfg.TokenSecret, peerIP(r), time.Now()),
 	}
 
 	// Do not create a second account for an address that already has one, and do

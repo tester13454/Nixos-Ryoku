@@ -44,6 +44,14 @@ type User struct {
 	// excludes unverified accounts from model training data entirely.
 	AgeVerified bool `json:"age_verified"`
 
+	// Onboarding attestation (account-farming defense). New accounts start
+	// with CoinEarningBlocked set by the registration handlers until a
+	// clean attestation clears it; established rows default open.
+	CoinEarningBlocked bool   `json:"coin_earning_blocked"`
+	RiskScore          int    `json:"risk_score"`
+	AttestationFlags   string `json:"attestation_flags"`
+	RegistrationIPHash string `json:"-"`
+
 	CreatedAt time.Time `json:"created_at"`
 }
 

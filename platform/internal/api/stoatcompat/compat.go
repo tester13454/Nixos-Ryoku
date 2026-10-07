@@ -169,6 +169,14 @@ type portraitEntry struct {
 	at    time.Time
 }
 
+// tokenSecret salts registration IP hashes. Set once at startup by the
+// service that owns configuration; the refresh tool never registers, so
+// it leaves this unset and registration IP attribution is skipped there.
+var tokenSecret []byte
+
+// SetTokenSecret wires configuration that lives outside the facade.
+func SetTokenSecret(b []byte) { tokenSecret = b }
+
 // New builds a Facade over the platform's store and session manager.
 func New(st CompatStore, am *auth.Manager, log *slog.Logger) *Facade {
 	return &Facade{store: st, auth: am, log: log, now: time.Now, hub: newHub(),
