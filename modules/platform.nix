@@ -327,7 +327,7 @@ in
       coinPacks = lib.mkOption {
         type = lib.types.listOf (lib.types.attrsOf lib.types.str);
         default = [
-          { id = "pack_20"; coins = "20"; lvLinkId = "9959415/hIU8NBYlLqCq"; label = "Complete the link to earn 20 coins"; minAds = "1"; }
+          { id = "pack_5"; coins = "5"; lvLinkId = "9959415/hIU8NBYlLqCq"; label = "Complete the link to earn 5 coins"; minAds = "1"; }
         ];
       };
     };
@@ -716,7 +716,7 @@ in
           "PLATFORM_LV_ALLOWED_COUNTRIES=${lib.concatStringsSep "," cfg.linkvertise.allowedCountries}"
           "PLATFORM_LV_ANUBIS_ENABLED=${if cfg.linkvertise.anubisEnabled then "1" else "0"}"
           "PLATFORM_LV_ANUBIS_ENDPOINT=${cfg.linkvertise.anubisEndpoint}"
-          "PLATFORM_LV_PACK_20_LINK=${(lib.findFirst (p: p.id == "pack_20") { lvLinkId = "9959415/hIU8NBYlLqCq"; } cfg.linkvertise.coinPacks).lvLinkId}"
+          "PLATFORM_LV_PACK_5_LINK=${(lib.findFirst (p: p.id == "pack_5") { lvLinkId = "9959415/hIU8NBYlLqCq"; } cfg.linkvertise.coinPacks).lvLinkId}"
           # Paid tier upgrades. Off, and refused outright while the payment
           # adapter is mock: with no real adapter the handler could be made to
           # grant Temporal Memory -- unlimited turns and heavy models at no coin

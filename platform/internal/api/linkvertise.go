@@ -277,18 +277,21 @@ func (s *Server) handleLinkvertiseComplete(w http.ResponseWriter, r *http.Reques
 	})
 }
 
-// creditLVReward prices the payout from the live peer IP and writes the
-// ledger row. The atomic single-use completion already happened inside the
-// Verify* call that authorized this; this only moves the money.
+// creditLVReward writes the ledger row for exactly the pack amount: what
+// the tile promises is what lands. No geo multiplier is applied here — a
+// "5 coins" reward that credits 3 is a broken promise, and the earn flow
+// already carries its own anti-abuse gates. The atomic single-use
+// completion already happened inside the Verify* call that authorized
+// this; this only moves the money.
 func (s *Server) creditLVReward(r *http.Request, userID, sessionToken string, coins int64) (payout, balance int64, err error) {
-	gt := s.gate.GeoTier(r.Context(), &domain.User{ID: userID}, peerIP(r))
-	payout = int64(float64(coins) * gt.Multiplier)
+	payout = coins
 	if payout < 1 {
 		payout = 1
 	}
+	gt := s.gate.GeoTier(r.Context(), &domain.User{ID: userID}, peerIP(r))
 	refID := sessionToken
 	balance, err = s.store.CreditCoins(r.Context(), userID, payout,
-		domain.LedgerAdReward, "linkvertise", gt.Tier, gt.Multiplier, &refID)
+		domain.LedgerAdReward, "linkvertise", gt.Tier, 1.0, &refID)
 	if err != nil {
 		return 0, 0, err
 	}

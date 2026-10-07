@@ -39,7 +39,7 @@ type LinkvertiseCoinPack struct {
 
 func loadLinkvertiseConfig() LinkvertiseConfig {
 	packs := []LinkvertiseCoinPack{
-		{ID: "pack_20", Coins: 20, LVLinkID: getEnv("PLATFORM_LV_PACK_20_LINK", "9959415/hIU8NBYlLqCq"), Label: "Complete the link to earn 20 coins", MinAds: 1},
+		{ID: "pack_5", Coins: 5, LVLinkID: getEnv("PLATFORM_LV_PACK_5_LINK", "9959415/hIU8NBYlLqCq"), Label: "Complete the link to earn 5 coins", MinAds: 1},
 	}
 
 	allowedCountries := []string{}
