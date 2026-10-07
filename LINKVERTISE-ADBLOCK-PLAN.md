@@ -34,11 +34,16 @@ services landed identically to real viewers.
 ## 3. Client adblock detection (3 checkpoints)
 
 New dependency-free module `client/src/interface/adblock.ts`:
-- **Probe battery**: LV reachability (`HEAD no-cors` to link-target.net +
-  linkvertise.com favicons, 4s timeout), generic bait fetch
-  (googlesyndication), bait DOM (`div.adsbox`, layout read after paint).
-- **Verdict rule**: earn flow requires LV-reachable; generic signals are
-  informational only (avoids false positives from Google-blockers).
+- **Probe battery**: required set (ALL must pass) = LV hosts
+  (`HEAD no-cors` to link-target.net + linkvertise.com favicons) plus LV's
+  ad/captcha dependencies (`googletagmanager.com`, `gstatic.com`,
+  `hcaptcha.com`, `inmobi.com`, `cloudflareinsights.com` — the exact hosts
+  seen blocked on the live Linkvertise page, each verified
+  network-reachable). `*.cloudfront.net` (rotating per-deploy hashes, no
+  root endpoint), Stripe/Chargebee appear as static copy, not probes.
+  Generic bait fetch + bait DOM are informational only.
+- **Verdict rule**: earn flow requires LV-reachable AND all ad-dep hosts
+  reachable; the whitelist card names the exact failing hosts.
 - **Checkpoint A** (modal mount + 5s interval): tiles hidden until clean
   verdict; whitelist card names `link-target.net` + Recheck button.
 - **Checkpoint B** (pre-redirect): re-probe synchronously inside `onSuccess`

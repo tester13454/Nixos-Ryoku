@@ -358,7 +358,13 @@ func writeLinkvertiseChallenge(w http.ResponseWriter, sessionToken, nonce string
 		"coins":          coins,
 		"complete_url":   "/api/linkvertise/complete",
 		"complete_after": completeAfterUnix,
-		"lv_probes":      []string{"https://link-target.net/favicon.ico", "https://linkvertise.com/favicon.ico"},
+		"lv_probes": []string{
+			"https://link-target.net/favicon.ico",
+			"https://linkvertise.com/favicon.ico",
+			"https://hcaptcha.com/",
+			"https://googletagmanager.com/",
+			"https://gstatic.com/",
+		},
 	})
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
@@ -374,10 +380,11 @@ func writeLinkvertiseChallenge(w http.ResponseWriter, sessionToken, nonce string
 		`if(ref&&!/link-target\.net|linkvertise\.com/.test(ref)){el.textContent='Please reach this page through the sponsor link in the app.';return;}` +
 		`if(!crypto.subtle){el.textContent='This step needs a modern secure browser. Please reopen the link and try again.';return;}` +
 		`let lastClean=0,blocked=false;` +
-		`async function probe(){try{await Promise.race([fetch(d.lv_probes[0],{method:'HEAD',mode:'no-cors',cache:'no-store'}),new Promise((_,rj)=>setTimeout(()=>rj(new Error('t')),4000))]);lastClean=Date.now();blocked=false;}catch(e){try{await Promise.race([fetch(d.lv_probes[1],{method:'HEAD',mode:'no-cors',cache:'no-store'}),new Promise((_,rj)=>setTimeout(()=>rj(new Error('t')),4000))]);lastClean=Date.now();blocked=false;}catch(e2){blocked=true;}}}` +
+		`async function probeOne(u){await Promise.race([fetch(u,{method:'HEAD',mode:'no-cors',cache:'no-store'}),new Promise((_,rj)=>setTimeout(()=>rj(new Error('t')),4000))]);}` +
+		`async function probe(){for(const u of d.lv_probes){try{await probeOne(u);}catch(e){blocked=true;return;}}lastClean=Date.now();blocked=false;}` +
 		`await probe();` +
-		`if(blocked){el.textContent='An adblocker is blocking the sponsor link. Whitelist link-target.net, keep it whitelisted, then reload this page.';return;}` +
-		`setInterval(async()=>{await probe();if(blocked){el.textContent='Blocked again — whitelist link-target.net through the whole process, then reload.';}},2000);` +
+		`if(blocked){el.textContent='An adblocker is blocking the sponsor flow. Whitelist link-target.net, linkvertise.com and their ad partners, keep them whitelisted, then reload this page.';return;}` +
+		`setInterval(async()=>{await probe();if(blocked){el.textContent='Blocked again — keep link-target.net, linkvertise.com and ad partners whitelisted through the whole process, then reload.';}},2000);` +
 		`const nBytes=d.nonce.match(/../g).map(h=>parseInt(h,16));` +
 		`let c=0,found=false;const t0=Date.now();` +
 		`while(!found){if(blocked){await new Promise(r=>setTimeout(r,2000));continue;}` +
@@ -389,7 +396,7 @@ func writeLinkvertiseChallenge(w http.ResponseWriter, sessionToken, nonce string
 		`if(ok&&need<=0){found=true;break;}}` +
 		`el.textContent='Verifying your visit… ('+Math.round((Date.now()-t0)/1000)+'s)';` +
 		`await new Promise(r=>setTimeout(r,0));}` +
-		`if(Date.now()-lastClean>10000){el.textContent='Connection to the sponsor link was lost. Whitelist link-target.net and reload.';return;}` +
+		`if(Date.now()-lastClean>10000){el.textContent='Connection to the sponsor flow was lost. Whitelist link-target.net, linkvertise.com and ad partners, then reload.';return;}` +
 		`const waitMs=Math.max(0,(d.complete_after*1000)-Date.now());` +
 		`if(waitMs>0){el.textContent='Almost done… finalizing ('+Math.ceil(waitMs/1000)+'s)';await new Promise(r=>setTimeout(r,waitMs));}` +
 		`const r=await fetch(d.complete_url,{method:'POST',headers:{'Content-Type':'application/json'},` +
