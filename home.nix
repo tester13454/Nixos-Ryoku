@@ -1,4 +1,32 @@
-{ config, lib, pkgs, inputs, ... }: {
+{ config, lib, pkgs, inputs, ... }:
+
+let
+  bedrockPkg = inputs.bedrock-on-linux.packages.${pkgs.stdenv.hostPlatform.system}.default;
+
+  # The packaged bedrock-on-linux binary is a steam-run wrapper, and steam-run
+  # hands bubblewrap `--chdir "$(pwd)"` while mounting a fresh `--tmpfs /tmp`
+  # inside the sandbox. A working directory under /tmp therefore does not exist
+  # by the time bwrap chdirs, so the launch dies instantly with
+  #   bwrap: Can't chdir to <cwd>: No such file or directory
+  # A shell always starts in $HOME, which is bind-mounted, which is why the
+  # terminal works while an app launcher spawning with a /tmp cwd does nothing
+  # at all (the .desktop sets Terminal=false, so the error is discarded).
+  # Pin the cwd to $HOME, and tee stderr to a log when it is not a terminal so
+  # the next silent failure is readable. coreutils is referenced by store path
+  # and ${var%/*} used in place of dirname, because a launcher can hand us a
+  # minimal PATH with neither on it.
+  bedrockLauncher = pkgs.writeShellScriptBin "bedrock-on-linux-launcher" ''
+    set -u
+    cd "$HOME" || exit 1
+    if [ -t 2 ]; then
+      exec ${lib.getExe bedrockPkg} "$@"
+    fi
+    log="$HOME/.local/share/bedrock-on-linux/launcher.log"
+    ${lib.getExe' pkgs.coreutils "mkdir"} -p "''${log%/*}"
+    exec ${lib.getExe bedrockPkg} "$@" >>"$log" 2>&1
+  '';
+in
+{
   home.stateVersion = "26.05";
 
   imports = [ ./packages.nix ./aria2.nix ];
@@ -25,6 +53,40 @@
   };
 
   home.file.".local/share/icons/hicolor/512x512/apps/fightplanner.png".source = ./files/fightplanner.png;
+
+  # BedrockOnLinux — replaces the desktop entry shipped in the package, which
+  # runs `bedrock-on-linux` directly and so breaks under an app launcher; see
+  # bedrockLauncher above.
+  #
+  # Written as a home.file rather than xdg.desktopEntries because that option
+  # installs into the Home Manager profile's share/applications, and on this
+  # system neither the profile's share dir nor ~/.local/share/applications is
+  # symlinked from it, so entries declared that way never reach the launcher
+  # (fightplanner.desktop here is a hand-placed file from before HM was set up,
+  # for the same reason). ~/.local/share is XDG_DATA_HOME, so it is always
+  # scanned and takes precedence over the package's copy in the system profile
+  # — one entry in the menu, and it is the fixed one.
+  home.file.".local/share/applications/bedrock-on-linux.desktop" = {
+    text = ''
+      [Desktop Entry]
+      Type=Application
+      Name=BedrockOnLinux
+      GenericName=Minecraft Bedrock Launcher
+      Comment=Run Minecraft Bedrock (Windows GDK) on Linux, multiplayer included
+      Exec=${lib.getExe bedrockLauncher} gui
+      Icon=bedrock-on-linux
+      Terminal=false
+      Categories=Game;ActionGame;
+      Keywords=minecraft;bedrock;gdk;wine;proton;mcbe;
+      StartupNotify=true
+      StartupWMClass=BedrockOnLinux
+      Actions=Play;
+
+      [Desktop Action Play]
+      Name=Play without the launcher
+      Exec=${lib.getExe bedrockLauncher} play
+    '';
+  };
 
   # NOTE: `tt` used to be a handwritten home.file wrapper here; it is now the
   # `tt-offline` package (pkgs/tt-offline, in packages.nix) — same overlay

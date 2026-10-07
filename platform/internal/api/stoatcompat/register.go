@@ -1,0 +1,56 @@
+package stoatcompat
+
+import (
+	"encoding/json"
+	"net/http"
+	"strings"
+
+	"github.com/mst/charplatform/internal/auth"
+	"github.com/mst/charplatform/internal/domain"
+)
+
+// handleAccountCreate registers a platform account from the fork's sign-up
+// form. It enforces the same rules as the first-party registration (email
+// shape, minimum password length, unique email) so both doors issue
+// equivalent accounts. The fork logs in immediately afterwards because the
+// discovery document advertises email verification as disabled — this
+// backend has no mailer, so there is no verification step to complete.
+func (f *Facade) handleAccountCreate(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Email    string `json:"email"`
+		Password string `json:"password"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<20))
+	defer r.Body.Close()
+	if err := dec.Decode(&req); err != nil {
+		compatErr(w, http.StatusBadRequest, "InvalidCredentials")
+		return
+	}
+	email := strings.TrimSpace(strings.ToLower(req.Email))
+	if !strings.Contains(email, "@") || len(req.Password) < 10 {
+		compatErr(w, http.StatusBadRequest, "InvalidCredentials")
+		return
+	}
+	if _, err := f.store.UserByEmail(r.Context(), email); err == nil {
+		compatErr(w, http.StatusConflict, "EmailInUse")
+		return
+	}
+	hash, err := auth.HashPassword(req.Password)
+	if err != nil {
+		f.fail(w, "hash password", err)
+		return
+	}
+	name := email
+	if i := strings.Index(name, "@"); i > 0 {
+		name = name[:i]
+	}
+	u := &domain.User{
+		ID: newPlatformID(), Email: email, DisplayName: name,
+		PasswordHash: hash, Tier: domain.TierFree, GeoTier: "B",
+	}
+	if err := f.store.CreateUser(r.Context(), u); err != nil {
+		f.fail(w, "create user", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{})
+}

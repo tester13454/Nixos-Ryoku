@@ -34,6 +34,13 @@
     pear-desktop
     protonplus
     system-config-printer
+    # gparted — GUI partition editor. Needs root/polkit to touch real disks:
+    # it ships its own polkit action, and polkit is already enabled in
+    # configuration.nix, so the prompt comes from the Ryoku bar popdown.
+    # NOTE: /mnt/data (label=data) is mounted `nofail`, but the root F2FS
+    # filesystem CANNOT be unmounted while booted — unmount / and GParted
+    # will refuse to touch it. Resize root from a live ISO, not from here.
+    gparted
     # zoom removed — nixpkgs zoom-1.1.5 is marked broken and fails evaluation.
     # Use Flatpak instead: `flatpak run us.zoom.Zoom`
     # (auto-installed via systemd.services.flatpak-manage in configuration.nix)

@@ -10,7 +10,108 @@
     ./modules/wallpaper-engine.nix
     ./modules/host-identity.nix
     ./modules/languagetool.nix
+    ./modules/obs.nix
+    ./modules/moonlight-sunshine.nix
+    ./modules/remote-access.nix
+    ./modules/inference-load.nix
+    ./modules/platform.nix
+    ./modules/dramatis-web.nix
+    ./modules/platform-anubis.nix
+    ./modules/inference.nix
   ];
+
+  # Remote access over Tailscale, serving the web app at https://<magicDNS>.
+  # See ./modules/remote-access.nix. SillyTavern used to own this; it now owns
+  # only inference, so the tailnet survives the frontend's removal.
+  myRemoteAccess.enable = true;
+
+  # AI Character Platform backend (Go + Postgres + Ollama), proprietary.
+  # See ./modules/platform.nix. After rebuild: curl localhost:8088/healthz
+  myPlatform.enable = true;
+  myDramatisWeb.enable = true;
+  myPlatform.linkvertise.enable = true;
+  myPlatform.anubis.enable = true;
+
+  # Ollama and the model aliases, owned independently of any client so that
+  # removing SillyTavern cannot take the inference stack with it.
+  myInference.enable = true;
+
+  # Roleplay models. `rp-8b` (Ministral 3 8B, Nymphaea roleplay fine-tune) is the
+  # default for character chats; `rp-14b` is the same family one size up, which
+  # is what the per-chat model picker offers for a scene that deserves more. Both
+  # run on the RX 9060 XT through Ollama's Vulkan backend.
+  #
+  # The allowlist is configuration, never whatever Ollama advertises: the backend
+  # will serve the base tag behind a paid alias, so deriving the list from it
+  # would let a caller pick heavy inference and be billed as if they had not.
+  myPlatform.modelDefault = "rp-8b";
+  myPlatform.modelAllow = [ "rp-8b" "rp-14b" ];
+  myPlatform.modelHeavy = [ "rp-14b" ];
+
+  # A GPU box or a hosted uncensored provider, for the larger model:
+  #
+  #   myPlatform.modelBackend = "openai";
+  #   myPlatform.remoteModel.url = "http://gpu-box:8080";
+  #   myPlatform.remoteModel.model = "rp-14b";
+  #   myPlatform.remoteModel.apiKeyFile = "/run/secrets/...";
+  #
+  # Left off: the local card already serves both models at a usable speed (~40 and
+  # ~28 tok/s). Worth turning on only for a model larger than 14B. Nothing in the
+  # app needs changing to turn it on.
+
+  # Two llama.cpp sidecars on loopback, alongside Ollama:
+  #   :8090 embeddings (Qwen3-Embedding-0.6B, 1024-dim)
+  #   :8091 reranking   (bge-reranker-v2-m3)
+  # Measured together with the 7B chat model: 6674 of 16304 MiB.
+  myInference.sidecar.enable = true;
+
+  # Laya relation classifier: BUILT, MEASURED, AND DELIBERATELY OFF.
+  #
+  # The plumbing works -- llama.cpp master's /v1/systemone serves Laya and
+  # returns calibrated probabilities. The classifier is not good enough yet.
+  # Measured on six canonical facts against the same labels relations.py uses:
+  #
+  #   prompt shape                          score
+  #   bare instructions + separate prompt      1/6
+  #   fact inside instructions                4/6
+  #   role + contrastive labels               4/6
+  #
+  # Every failure is a location ("alex lives in Lisbon", "alex moved to
+  # Berlin"), both classified "occupation" with low confidence -- it appears to
+  # key on any prepositional phrase. relations.py gets 6/6 deterministically,
+  # in-process, with no model call and no 450MB resident.
+  #
+  # Laya needs fine-tuning on predicate->slot pairs before it beats a lookup
+  # table, which is what the original plan assumed. Enabling it today would be a
+  # regression, so it stays off. The unit, the model pin and the fetch are all in
+  # place for when a fine-tuned checkpoint exists.
+  myInference.sidecar.decision.enable = false;
+
+  # Load detection: hysteresis across invocations, so the verdict cannot flap.
+  myInference.loadDetect.enable = true;
+  # Kept in step with PLATFORM_MODEL_URL in modules/platform.nix.
+  myInference.loadDetect.ollamaUrl = "http://127.0.0.1:11434";
+
+  # `lightweight` (OpenHermes 2.5 Mistral 7B) is the default for both
+  # roleplay and light chat. `empath` (13B) stays available but is not the
+  # default and is not kept resident: the card also hosts the embedding
+  # sidecar and a reranker, and 13B resident starves both.
+
+  # The ST panel and the web app run in a browser on the MagicDNS origin and
+  # send `Authorization`, so those calls are preflighted. The allowlist is
+  # explicit rather than a wildcard: any site in the user's browser must not be
+  # able to drive the platform. Loopback needs no TLS here because Chrome and
+  # Firefox treat http://127.0.0.1 as a secure context.
+  #
+  # Add this host's MagicDNS name when the tailnet is renamed.
+  myPlatform.corsOrigins = [ "https://nixos.unicorn-mixolydian.ts.net" ];
+
+  # Credential requests are throttled per peer address because /api/auth/login
+  # runs 120k-iteration PBKDF2 unauthenticated. The Go default of 10 per 5 min
+  # locks a single human out during normal use (and starves the local test
+  # scripts, which all share loopback); 25 keeps a real ceiling while leaving
+  # plenty of headroom.
+  myPlatform.authRateLimit = 25;
 
   # Wallpaper Engine scenes via ryogami's native provider.
   programs.wallpaper-engine.enable = true;
@@ -200,6 +301,15 @@ services.avahi = {
   };
   # Note: do NOT add `virtualbox` to environment.systemPackages when host.enable is true — it breaks driver access
 
+  # Keep vboxnet0, but make the generated address unit depend on the service that
+  # creates it instead of the device unit directly. During switch the device unit
+  # can be skipped/inactive, which makes network-addresses-vboxnet0 fail with a
+  # BindsTo dependency error and fails the whole switch (status 4).
+  systemd.services."network-addresses-vboxnet0" = {
+    bindsTo = lib.mkForce [ "vboxnet0.service" ];
+    after = lib.mkForce [ "network-pre.target" "vboxnet0.service" ];
+  };
+
   # Containers — Cobalt backend for TT-Offline (was: manual `podman run` on Arch).
   # Podman backend (NixOS default since 22.05): daemonless, each container is
   # its own systemd service (`podman-cobalt.service`), smaller attack surface
@@ -265,7 +375,7 @@ services.avahi = {
     wants = [ "network-online.target" ];
     path = [ pkgs.flatpak ];
     script = ''
-      flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+         flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo || true
       flatpak install -y --noninteractive flathub us.zoom.Zoom || true
       flatpak install -y --noninteractive flathub org.vinegarhq.Sober || true
       flatpak install -y --noninteractive flathub io.github.hmlendea.geforcenow-electron || true
@@ -273,7 +383,9 @@ services.avahi = {
     serviceConfig = {
       Type = "oneshot";
       RemainAfterExit = true;
+      TimeoutStartSec = "10min";
     };
+
   };
 
   # AppImage support (needed for raw AppImages; provides FHS wrappers via appimageTools)
@@ -318,6 +430,11 @@ services.avahi = {
   hardware.graphics = {
     enable = true;
     enable32Bit = true; # Crucial for 32-bit Steam UI/OpenGL/Vulkan
+    # TEMPORARY PIN (2026-10-03, see flake.nix nixpkgs-gl-good): Sep-19 mesa
+    # needs at most GLIBC_2.38, loadable under the session's 2.42-pinned
+    # Hyprland/quickshell. New mesa needs GLIBC_2.43 -> GBM fails -> no login.
+    package = inputs.nixpkgs-gl-good.legacyPackages.${pkgs.stdenv.hostPlatform.system}.mesa;
+    package32 = inputs.nixpkgs-gl-good.legacyPackages.${pkgs.stdenv.hostPlatform.system}.pkgsi686Linux.mesa;
   };
 
   programs.steam = {

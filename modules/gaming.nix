@@ -48,5 +48,6 @@
     winetricks # base winetricks data/scripts protontricks relies on
     steam-run # `steam-run ./game-binary` for unpackaged Linux binaries
     lutris # non-Steam wine/game manager (uses system gamemode/mangohud)
+    bottles # GUI Wine prefix manager for Windows apps (non-Steam executables)
   ];
 }

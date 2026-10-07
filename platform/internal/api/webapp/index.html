@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Offline-only: no CDN, no webfont, no external favicon. Everything the app
+     needs is the three files served next to this one. -->
+<title>AI Character Platform</title>
+<link rel="stylesheet" href="./style.css">
+</head>
+<body>
+
+<!-- ------------------------------------------------------------------ auth -->
+<section id="auth-view" class="auth">
+  <div class="auth-card">
+    <h1 class="brand brand-lg">AI Character Platform</h1>
+    <p class="muted" id="auth-blurb">Sign in to talk to your characters.</p>
+    <form id="auth-form" novalidate>
+      <label for="auth-email">Email</label>
+      <input id="auth-email" name="email" type="email" autocomplete="username" required>
+      <label for="auth-password">Password <span class="hint" id="auth-pw-hint">(10 characters minimum)</span></label>
+      <input id="auth-password" name="password" type="password" autocomplete="current-password" required>
+      <div id="auth-register-only" hidden>
+        <label for="auth-display-name">Display name</label>
+        <input id="auth-display-name" name="display_name" type="text" autocomplete="nickname">
+        <label for="auth-country">Country <span class="hint">(two-letter code, used for geo payout tier)</span></label>
+        <input id="auth-country" name="country" type="text" autocomplete="country" maxlength="2" placeholder="US">
+      </div>
+      <div class="row">
+        <button type="submit" id="auth-submit" class="primary">Sign in</button>
+        <button type="button" id="auth-toggle" class="linkish">Create an account</button>
+      </div>
+    </form>
+    <p id="auth-error" class="error" role="alert" hidden></p>
+  </div>
+</section>
+
+<!-- ------------------------------------------------------------------- app -->
+<div id="app" hidden>
+
+  <header class="topbar">
+    <span class="brand">AI Character Platform</span>
+    <input id="char-search" class="search" type="search" placeholder="Search characters&hellip;"
+           aria-label="Search characters" autocomplete="off">
+    <span id="quiet-indicator" class="badge badge-quiet" hidden>Quiet hours</span>
+    <span class="coins" title="Coin balance"><span aria-hidden="true">&#9679;</span> <span id="coin-balance">&mdash;</span></span>
+    <details class="profile">
+      <summary id="profile-summary">Account</summary>
+      <div class="profile-pop">
+        <p class="profile-name" id="profile-name"></p>
+        <p class="muted" id="profile-email"></p>
+        <p class="muted" id="profile-tier"></p>
+        <button type="button" id="logout-btn" class="danger">Sign out</button>
+      </div>
+    </details>
+  </header>
+
+  <div class="layout">
+
+    <aside class="sidebar">
+      <ul id="search-results" class="list" hidden></ul>
+
+      <h2>Active Chats</h2>
+      <ul id="chat-list" class="list"></ul>
+      <div class="sidebar-actions">
+        <button type="button" id="new-chat-btn">+ New chat</button>
+      </div>
+
+      <h2>Tools</h2>
+      <nav class="toolnav">
+        <button type="button" data-view="import" class="tool">Import</button>
+        <button type="button" data-view="memory" class="tool">Memory Cards</button>
+        <button type="button" data-view="usage" class="tool">Subscription</button>
+      </nav>
+      <p class="muted tiny" id="model-note"></p>
+    </aside>
+
+    <main class="canvas">
+
+      <!-- chat -->
+      <section id="view-chat" class="view">
+        <div class="view-head">
+          <h2 id="chat-title">New chat</h2>
+          <select id="model-select" aria-label="Model"></select>
+        </div>
+
+        <ol id="messages" class="messages"></ol>
+
+        <form id="composer" class="composer">
+          <textarea id="composer-input" rows="3" placeholder="Say something&hellip;  (Enter to send, Shift+Enter for a new line)"
+                    aria-label="Message" autocomplete="off"></textarea>
+          <button type="submit" id="send-btn" class="primary">Send</button>
+        </form>
+
+        <div class="strip" id="usage-strip">
+          <span>balance <b id="strip-balance">&mdash;</b></span>
+          <span>coins spent <b id="strip-spent">&mdash;</b></span>
+          <span>turns <b id="strip-turns">&mdash;</b></span>
+          <span>daily cap <b id="strip-cap">&mdash;</b></span>
+          <span>heavy turns <b id="strip-heavy">&mdash;</b></span>
+          <span>session budget <b id="strip-budget">&mdash;</b></span>
+          <button type="button" id="strip-ad" class="strip-ad" hidden>ad checkpoint due &mdash; watch to earn coins</button>
+        </div>
+      </section>
+
+      <!-- memory -->
+      <section id="view-memory" class="view" hidden>
+        <div class="view-head">
+          <h2>Memory Cards</h2>
+          <button type="button" id="memory-refresh">Refresh</button>
+        </div>
+        <p class="note">
+          Active facts the memory worker extracted, grouped by slot. At most one card is
+          active per slot; a new fact about a slot retires the old one.
+        </p>
+        <p class="note warn">
+          Superseding is <b>predicate-keyed</b>: retiring matches on
+          (subject, predicate). A paraphrase with a different predicate is not seen as a
+          contradiction, so a stale fact can sit beside a newer one. Cards are retained
+          after deletion for audit; <span id="superseded-count">0</span> superseded card(s)
+          currently on file.
+        </p>
+        <div id="memory-body"></div>
+      </section>
+
+      <!-- usage / subscription -->
+      <section id="view-usage" class="view" hidden>
+        <div class="view-head">
+          <h2>Usage &amp; Subscription</h2>
+          <button type="button" id="usage-refresh">Refresh</button>
+        </div>
+
+        <div id="usage-snapshot" class="tiles"></div>
+
+        <h3>Subscription</h3>
+        <p class="muted tiny" id="tier-note"></p>
+        <div class="row">
+          <button type="button" id="sub-temporal" class="primary">Upgrade: Temporal</button>
+          <button type="button" id="sub-power" class="primary">Upgrade: Power</button>
+        </div>
+
+        <h3>Coin ledger <span class="hint">append-only; corrections are new rows</span></h3>
+        <div class="tablewrap"><table id="ledger-table">
+          <thead><tr><th>when</th><th>delta</th><th>balance</th><th>reason</th><th>source</th><th>geo</th><th>x</th></tr></thead>
+          <tbody></tbody>
+        </table></div>
+
+        <h3>Ad rewards</h3>
+        <div class="tablewrap"><table id="ad-rewards-table">
+          <thead><tr><th>reward</th><th>completed</th><th>viewable ratio</th><th>viewable secs</th><th>network</th><th>creative</th></tr></thead>
+          <tbody></tbody>
+        </table></div>
+      </section>
+
+      <!-- import -->
+      <section id="view-import" class="view" hidden>
+        <div class="view-head">
+          <h2>Import</h2>
+        </div>
+
+        <p class="note">
+          Two supported paths, both from a file you already have or an official export
+          from the source service. There is deliberately no "paste a URL" box: the app
+          never signs in to, or scrapes, another service on your behalf.
+        </p>
+        <ol class="note">
+          <li>
+            Browser-side extraction is done by the SillyTavern <b>st-importer</b>
+            extension running in your own browser. It produces the JSON payload; save it
+            to disk and load it below.
+          </li>
+          <li>
+            A character card PNG you already have on disk, or a JSON transcript you
+            exported, can be picked directly.
+          </li>
+        </ol>
+
+        <h3>(a) File from your disk</h3>
+        <p class="muted tiny">Accepts a character card PNG (reads its embedded card metadata) or a JSON transcript / export.</p>
+        <input type="file" id="import-file" accept=".json,.png,image/png,application/json">
+        <div id="import-file-result" class="result" hidden></div>
+
+        <h3>(b) Paste the import payload</h3>
+        <p class="muted tiny">
+          Must match <code>POST /api/characters/import</code>: a
+          <code>character_card</code> object (name required), optional
+          <code>imported_history</code> array of <code>{role, content}</code>, plus
+          <code>source</code>, <code>title</code>, <code>model</code>.
+        </p>
+        <textarea id="import-json" rows="12" spellcheck="false"
+                  aria-label="Import payload JSON"
+                  placeholder='{"character_card":{"name":"...","description":"...","personality":"...","scenario":"...","first_mes":"..."},"source":"st-importer"}'></textarea>
+        <div class="row">
+          <button type="button" id="import-preview">Check JSON</button>
+          <button type="button" id="import-submit" class="primary">Import</button>
+        </div>
+        <div id="import-result" class="result" hidden></div>
+      </section>
+
+    </main>
+  </div>
+</div>
+
+<!-- ------------------------------------------------------------ ad modal -->
+<!-- The slot below is a PLACEHOLDER. A real rewarded-video SDK replaces it and
+     supplies the creative, the MRC viewability measurement and the single
+     impression. This app never fabricates engagement to inflate eCPM. -->
+<div id="ad-modal" class="modal" hidden role="dialog" aria-modal="true" aria-labelledby="ad-modal-title">
+  <div class="modal-card">
+    <h2 id="ad-modal-title">Advertisement <span class="hint">(placeholder slot)</span></h2>
+    <div class="ad-slot" aria-label="Advertisement placeholder">
+      <p class="ad-slot-mark">AD PLACEHOLDER &mdash; no creative is loaded</p>
+      <p class="tiny muted">A real rewarded-video SDK renders the creative here and reports
+        one impression. Until then, watch the clock: the reward is for genuinely watching.</p>
+    </div>
+    <dl class="kv">
+      <dt>Elapsed</dt><dd id="ad-elapsed">0.0s</dd>
+      <dt>In foreground</dt><dd id="ad-focus">0.0s (0%)</dd>
+      <dt>Tab</dt><dd id="ad-tab">&mdash;</dd>
+    </dl>
+    <p class="muted tiny">
+      Presence is measured locally and reported as-is: elapsed time, the share of it the tab
+      spent focused (<code>visibilitychange</code>), and whether the tab is visible right now.
+      No quiz, no score, no extra interaction events.
+    </p>
+    <div class="row">
+      <button type="button" id="ad-watched" class="primary" disabled>I've been watching</button>
+      <button type="button" id="ad-later">Later</button>
+    </div>
+    <p id="ad-error" class="error" hidden></p>
+  </div>
+</div>
+
+<div id="toast" class="toast" hidden></div>
+
+<script type="module" src="./app.js"></script>
+</body>
+</html>

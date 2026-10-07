@@ -1,1 +1,5 @@
 result
+
+# Python bytecode from running the worker and its tests directly
+__pycache__/
+*.pyc

@@ -1,0 +1,773 @@
+# ~/nixos/modules/platform.nix — AI Character Platform backend (proprietary).
+#
+# Runs the Go service from ~/platform against a local Postgres, wired to the
+# existing Ollama instance for inference. External vendors (ads, payments,
+# geo-IP) run through mock adapters during development; the seam lives in
+# ~/platform/internal/adapters.
+#
+# Architecture: the backend is fully proprietary and the first-party web app is
+# talks to it over the OpenAI-compatible endpoint /v1/chat/completions, so all
+# usage gating, coins and memory stay server-side and no platform logic is
+# published. Tailscale is dev-only; a public launch puts TLS in front of
+# this service rather than exposing the raw port.
+#
+# After rebuild:
+#   systemctl status platform postgresql
+#   curl -s localhost:8088/healthz
+#   journalctl -u platform -f
+{ config, lib, pkgs, ... }:
+
+let
+  cfg = config.myPlatform;
+
+  platformPkg = pkgs.buildGoModule {
+    pname = "charplatform";
+    version = "0.1.0";
+    src = lib.cleanSource ../platform;
+    # Dependencies are vendored, so no network fetch is needed at build time.
+    vendorHash = null;
+  };
+
+  dbName = "platform";
+  dbUser = "platform";
+  # The training store (WS13 §4) is a *separate database*, not a schema on the
+  # account one. The plan asks for no join keys to the account database, and that
+  # is only enforceable if the two are not reachable from each other: a schema in
+  # the same database shares its connections, its backup and its roles, so any
+  # query that can read a training row can reach the join that re-identifies it.
+  #
+  # Provisioning is not done here. Capture is off by default, and creating a
+  # database nobody writes to is speculative -- it also needs its own role and a
+  # revocation of that role's access to the account database, which is
+  # activation-time work rather than something to leave half-done.
+  trainingDbName = "platform_training";
+  trainingDbUser = "platform_training";
+  port = 8088;
+
+  # Memory worker runtime: psycopg3 + httpx, nothing else. The script is
+  # wrapped rather than installed as a package so the source stays readable.
+  memoryPython = pkgs.python3.withPackages (ps: [
+    ps.psycopg
+    ps.httpx
+  ]);
+  # The worker and its relation module must land in the SAME store directory
+  # under their plain names: worker.py does `from relations import ...`, and
+  # sys.path[0] is the script's own directory. Interpolating worker.py alone
+  # would copy it in as <hash>-worker.py and leave relations.py behind, so the
+  # import would fail at runtime.
+  memoryWorkerFiles = pkgs.runCommand "memory-worker-files" { } ''
+    mkdir -p $out
+    cp ${../memory-worker/worker.py} $out/worker.py
+    cp ${../memory-worker/relations.py} $out/relations.py
+  '';
+
+  memoryWorker = pkgs.writeShellScript "memory-worker" ''
+    exec ${memoryPython}/bin/python3 ${memoryWorkerFiles}/worker.py "$@"
+  '';
+in
+{
+  options.myPlatform = {
+    enable = lib.mkEnableOption "AI Character Platform backend (Go + Postgres + Ollama)";
+
+    bindAddress = lib.mkOption {
+      type = lib.types.str;
+      default = "127.0.0.1";
+      description = "Interface to bind. Loopback by default; a TLS proxy should front this for public use.";
+    };
+
+    port = lib.mkOption {
+      type = lib.types.port;
+      default = port;
+      description = "Platform API port. Loopback by default; the browser reaches it through tailscale serve.";
+    };
+
+    openFirewall = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = "Open the platform port in the firewall. Off by default (Tailnet only).";
+    };
+
+    tokenSecretFile = lib.mkOption {
+      type = lib.types.path;
+      default = "/etc/secrets/platform.env";
+      description = ''
+        Environment file holding PLATFORM_TOKEN_SECRET (0400 root:root).
+        Auto-generated on first activation; never present in the nix store.
+      '';
+    };
+
+    trainingPepperFile = lib.mkOption {
+      type = lib.types.path;
+      default = "/etc/secrets/platform-training-pepper";
+      description = ''
+        Key for the training store's rotating pseudonymous subject HMAC
+        (WS13 §4). Auto-generated on first activation; never present in the nix
+        store, and never overwritten, because replacing it unlinks every subject
+        across the change.
+      '';
+    };
+
+    training = lib.mkOption {
+      type = lib.types.attrs;
+      default = { enable = false; };
+      description = ''
+        Model-training capture (WS13). Off by default. Enabling creates a separate
+        training database and turns on thumbs up/down capture for eligible free
+        accounts; it never affects chat serving.
+      '';
+    };
+
+    dailyTurnCap = lib.mkOption {
+      type = lib.types.int;
+      default = 60;
+      description = "Free-tier daily soft cap in turns (WS4 §2).";
+    };
+
+    checkpointEvery = lib.mkOption {
+      type = lib.types.int;
+      default = 15;
+      description = "Ad checkpoint interval in turns (WS4 §2).";
+    };
+
+    heavyTurnCost = lib.mkOption {
+      type = lib.types.int;
+      default = 2;
+      description = "Coin cost of a heavy-model turn (WS4 §3.1).";
+    };
+
+    groupTurnCost = lib.mkOption {
+      type = lib.types.int;
+      default = 5;
+      description = "Coin cost of a group-chat turn. Was hardcoded in the gate.";
+    };
+
+    checkpointRewardCoins = lib.mkOption {
+      type = lib.types.int;
+      default = 10;
+      description = ''
+        Coins granted for completing a verified ad checkpoint. Kept separate from
+        the ad payout so the reward for watching stays under our control rather
+        than tracking whatever a network pays this week.
+      '';
+    };
+
+    checkpointRewardTurns = lib.mkOption {
+      type = lib.types.int;
+      default = 0;
+      description = "Session-budget turns granted per completed checkpoint. 0 means coins only.";
+    };
+
+    streakBonus = lib.mkOption {
+      type = lib.types.int;
+      default = 5;
+      description = "Coins for the daily streak claim (once per day).";
+    };
+
+    shareBonus = lib.mkOption {
+      type = lib.types.int;
+      default = 15;
+      description = "Coins per share bonus claim.";
+    };
+
+    shareEarnLimit = lib.mkOption {
+      type = lib.types.int;
+      default = 3;
+      description = ''
+        Share claims allowed per day. Without a cap the earn endpoint was an
+        unlimited mint button, since coins buy the heavy-model bypass.
+      '';
+    };
+
+    adEarnLimit = lib.mkOption {
+      type = lib.types.int;
+      default = 3;
+      description = ''
+        Verified rewarded ad views allowed per day. Token single-use is not a
+        rate limit: ad tokens are cheap to mint and each redeems once, so an
+        uncapped ad path is a coin faucet, and coins buy the heavy-model bypass.
+      '';
+    };
+
+    quietHoursVerdictFile = lib.mkOption {
+      type = lib.types.str;
+      default = "/var/lib/inference-load/verdict.json";
+      description = ''
+        Load verdict published by myInference.loadDetect. Empty disables
+        load-based detection and leaves the quiet window on the flag alone.
+      '';
+    };
+
+    quietHoursMaxAgeSeconds = lib.mkOption {
+      type = lib.types.int;
+      default = 300;
+      description = ''
+        How stale the load verdict may be before the quiet window closes. A
+        detector that stops running must not leave the raised cap in place.
+      '';
+    };
+
+    modelKeepAlive = lib.mkOption {
+      type = lib.types.str;
+      default = "10m";
+      description = ''
+        How long the model backend holds a model resident after a request.
+        Unloading discards the cached prompt prefix, so a short window makes
+        every turn re-pay prefill for the static card and system prompt.
+      '';
+    };
+
+    importDailyLimit = lib.mkOption {
+      type = lib.types.int;
+      default = 50;
+      description = ''
+        Card imports allowed per user per day. Imports are authenticated but
+        otherwise unthrottled, which is a cost, a way to fill the catalog with
+        copies, and a way to pull provider APIs hard enough to get the whole
+        deployment blocked. Zero disables the cap.
+      '';
+    };
+
+    adEarnEnabled = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        Enable watch-an-ad-to-earn. Requires a rewarded-video network that
+        reports a completed view and can have it verified server-side. A display
+        network (AdSense) cannot, and rewarding views of one violates the
+        network's incentivised-traffic policy.
+      '';
+    };
+
+    adCheckpointsEnabled = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        Enable the mid-session ad checkpoint. Depends on the same completable
+        rewarded format; without one it can only lock a user's input for nothing.
+      '';
+    };
+
+    adsTxt = lib.mkOption {
+      type = lib.types.str;
+      default = "";
+      description = ''
+        Contents of /ads.txt. Copy the line from the AdSense dashboard verbatim;
+        an incorrect seller declaration blocks monetisation. Empty means 404.
+      '';
+    };
+
+    roleplaySampling = lib.mkOption {
+      type = lib.types.attrs;
+      default = {
+        temperature = 0.9;
+        topP = 0.92;
+        topK = 40;
+        minP = 0.05;
+        repeatPenalty = 1.12;
+        repeatLastN = 160;
+        maxTokens = 1024;
+      };
+      description = ''
+        Generation parameters for roleplay models. Lowering the temperature makes
+        replies *less* varied, not more -- these run hot on purpose, and the
+        repetition penalty is what stops a turn looping or drifting into lists.
+      '';
+    };
+
+    subscriptionsEnabled = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        Allow paid tier upgrades. Off by default, and refused while the payment
+        adapter is mock regardless of this flag.
+      '';
+    };
+
+    coinsEnabled = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        Enable buying coins. Off until a real payment processor is wired up --
+        the mock adapter takes no money and would hand out coins for free.
+      '';
+    };
+
+    linkvertise = {
+      enable = lib.mkOption { type = lib.types.bool; default = false; description = "Enable Linkvertise free coins"; };
+      apiKey = lib.mkOption { type = lib.types.str; default = ""; description = "Linkvertise API key"; };
+      callbackSecret = lib.mkOption { type = lib.types.str; default = ""; description = "HMAC secret for callback verification"; };
+      minDwellSeconds = lib.mkOption { type = lib.types.int; default = 30; description = "Minimum seconds on Linkvertise page"; };
+      sessionTTLMinutes = lib.mkOption { type = lib.types.int; default = 10; description = "Session TTL in minutes"; };
+      rateLimitHour = lib.mkOption { type = lib.types.int; default = 3; description = "Max sessions per hour per user"; };
+      rateLimitDay = lib.mkOption { type = lib.types.int; default = 10; description = "Max sessions per day per user"; };
+      allowedCountries = lib.mkOption { type = lib.types.listOf lib.types.str; default = [ ]; description = "ISO alpha-2 allowed countries; empty = all"; };
+      anubisEnabled = lib.mkOption { type = lib.types.bool; default = true; description = "Require Anubis challenge before session creation"; };
+      anubisEndpoint = lib.mkOption { type = lib.types.str; default = "http://127.0.0.1:8092"; description = "Anubis internal endpoint"; };
+      coinPacks = lib.mkOption {
+        type = lib.types.listOf (lib.types.attrsOf lib.types.str);
+        default = [
+          { id = "pack_100"; coins = "100"; lvLinkId = "lv_pack_100"; label = "Watch 2 ads for 100 coins"; minAds = "2"; }
+          { id = "pack_550"; coins = "550"; lvLinkId = "lv_pack_550"; label = "Watch 5 ads for 550 coins"; minAds = "5"; }
+          { id = "pack_1500"; coins = "1500"; lvLinkId = "lv_pack_1500"; label = "Watch 10 ads for 1500 coins"; minAds = "10"; }
+        ];
+      };
+    };
+
+    authRateLimit = lib.mkOption {
+      type = lib.types.int;
+      default = 10;
+      description = ''
+        Credential requests (register/login) allowed per peer address per
+        window. These run PBKDF2, so unthrottled they are a CPU-exhaustion
+        vector. 0 disables limiting.
+      '';
+    };
+
+    apiRateLimit = lib.mkOption {
+      type = lib.types.int;
+      default = 120;
+      description = "Authenticated requests allowed per session per window. 0 disables limiting.";
+    };
+
+    enforceModelAllowlist = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = ''
+        Reject models the backend does not advertise. Required for the coin
+        gate to mean anything: without it a caller can name the base Ollama tag
+        behind a paid alias and get identical heavy inference for free.
+      '';
+    };
+
+    corsOrigins = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      description = ''
+        Browser origins allowed to call the API (CORS). Empty by default, which
+        is correct for loopback-only: curl and any server-side fetch
+        send no Origin header. Add e.g. "https://<host>.ts.net" when a
+        browser-side client is in use.
+      '';
+    };
+
+    quietHours = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = "Enable the quiet-hours fair-use window (WS9). Load-based detection lands later.";
+    };
+
+    modelBackend = lib.mkOption {
+      type = lib.types.str;
+      default = "ollama";
+      description = ''
+        Model adapter: "ollama" (local), "openai" (an OpenAI-compatible endpoint
+        such as a GPU box or a hosted provider), or "mock".
+      '';
+    };
+
+    remoteModel = {
+      url = lib.mkOption {
+        type = lib.types.str;
+        default = "";
+        description = ''
+          Base URL of an OpenAI-compatible model server, used when
+          `modelBackend` is "openai". Point this at a GPU box running
+          `llama serve` or vLLM, or at a hosted provider.
+        '';
+      };
+      apiKeyFile = lib.mkOption {
+        type = lib.types.nullOr lib.types.path;
+        default = null;
+        description = "File holding the API key for a hosted model server (0400 root:root).";
+      };
+      model = lib.mkOption {
+        type = lib.types.str;
+        default = "";
+        description = ''
+          Model id to request from the remote server. Leave empty to pass the
+          caller's own choice through, which is what a self-hosted llama.cpp
+          server wants.
+        '';
+      };
+    };
+
+    modelDefault = lib.mkOption {
+      type = lib.types.str;
+      default = "rp-8b";
+      description = ''
+        Model a chat uses until someone pins another one.
+
+        This must be a roleplay-tuned model. A general assistant model reaches
+        the same prompt and answers it like an assistant, which is the failure
+        this option exists to prevent.
+      '';
+    };
+
+    modelAllow = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ "rp-8b" "rp-14b" ];
+      description = ''
+        Models a chat may be pinned to. This is deliberately configuration and
+        not whatever the backend advertises: the backend will happily serve the
+        base tag behind a paid alias, so deriving the list from it would let a
+        caller pick heavy inference and be billed as if they had not.
+
+        The second entry is the one to point at a GPU box when one is available.
+      '';
+    };
+
+    modelHeavy = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ "rp-14b" ];
+      description = "Models billed as the pricier tier, and labelled as such in the picker.";
+    };
+
+    modelContextTokens = lib.mkOption {
+      type = lib.types.int;
+      default = 8192;
+      description = ''
+        Context window the prompt budget assumes when trimming a transcript.
+
+        Undershooting costs a little history; overshooting overflows the window
+        and loses the opening message, which is the one part of a transcript a
+        reader notices missing.
+      '';
+    };
+
+    memoryWorker = {
+      enable = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = "Run the WS2 memory worker (L2 summary + L3 triples) on a timer.";
+      };
+      model = lib.mkOption {
+        type = lib.types.str;
+        default = "memextract";
+        description = ''
+          Local model used for extraction: "memextract" (gemma4:e4b), defined in
+          modules/inference.nix.
+
+          This must not be the roleplay default. Extraction wants a model that
+          follows a structured-output instruction exactly, and the RP slot is
+          deliberately the *worst* model tested at that (it dropped occupation
+          and allergy facts and emitted a time expression as an object).
+          Keeping them separate also stops extraction from contending with live
+          generation: with two Ollama models resident, Ollama silently offloads
+          one to CPU at 52%/48%, which is slow enough to look like a hang.
+        '';
+      };
+      triggerEvery = lib.mkOption {
+        type = lib.types.int;
+        # The plan asks for an extraction pass "every 30 turns", which is 60
+        # messages. At the old 6 the worker ran on almost every exchange, so the
+        # summariser was called far more than the content warranted and each pass
+        # rewrote a summary that barely needed it. 30 new messages keeps a pass
+        # worth its model call while still refreshing a summary within a
+        # conversation of ordinary length.
+        default = 30;
+        description = "New messages in a conversation before an extraction pass runs.";
+      };
+      intervalMinutes = lib.mkOption {
+        type = lib.types.int;
+        default = 15;
+        description = "How often the memory worker scans for due conversations.";
+      };
+    };
+  };
+
+  config = lib.mkIf cfg.enable {
+    # --- Postgres -----------------------------------------------------------
+    # The service connects as its own least-privilege role rather than the
+    # superuser. ensureUsers only ALTERs an existing role, so the role is
+    # created in initialScript (first startup), which runs before
+    # ensureDatabases creates the database; ensureDBOwnership then assigns it.
+    services.postgresql = {
+      enable = true;
+      initialScript = pkgs.writeText "platform-init.sql" ''
+        CREATE ROLE ${dbUser} WITH LOGIN;
+      '';
+      ensureDatabases = [ dbName ];
+      ensureUsers = [
+        {
+          name = dbUser;
+          ensureDBOwnership = true;
+        }
+      ];
+      # pgvector for L3 semantic recall (WS3). It backs retrieval only, never
+      # contradiction detection: cosine similarity separates a contradiction
+      # from a restatement at roughly chance, because a value flip is a
+      # minimal edit. Supersession is deterministic (see memory-worker
+      # relations.py); these vectors are for finding relevant memories.
+      extensions = [ pkgs.postgresql17Packages.pgvector ];
+      authentication = ''
+        # Local unix socket and loopback only. The service reaches Postgres
+        # over the socket, so no network password material is needed.
+        local   all   all                 trust
+        host    all   all   127.0.0.1/32  trust
+        host    all   all   ::1/128       trust
+      '';
+    };
+
+    # pgvector's control file has no `trusted = true`, so only a superuser may
+    # install the extension, and dbUser is deliberately not one. This oneshot
+    # runs as postgres after the cluster is up but before platform.service
+    # applies migrations; the migration's CREATE EXTENSION IF NOT EXISTS then
+    # short-circuits on existence and never reaches the privilege check.
+    systemd.services.platform-pgvector-init = {
+      description = "Install the pgvector extension as the postgres superuser";
+      after = [ "postgresql.service" ];
+      before = [ "platform.service" ];
+      wantedBy = [ "platform.service" ];
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        User = "postgres";
+        ExecStart = "${pkgs.postgresql_17}/bin/psql -d ${dbName} -tAc " +
+          "\"CREATE EXTENSION IF NOT EXISTS vector;\"";
+      };
+    };
+
+    systemd.tmpfiles.rules = [
+      "d /etc/secrets 0750 root root -"
+      "d /var/lib/platform 0750 platform platform -"
+    ];
+
+    # --- Training-subject pepper (WS13 §4) ---------------------------------
+    # Generated once, kept out of the Nix store, and shared with the Go service
+    # and the memory worker. Regenerating it deliberately breaks the ability to
+    # link a subject's rows across the change, which is the behaviour a rotation
+    # is supposed to have -- so it is written only if absent, like the session
+    # token below, and never overwritten on a rebuild.
+    systemd.services."platform-training-pepper-init" = lib.mkIf cfg.training.enable {
+      description = "Create the training subject pepper if missing";
+      before = [ "platform.service" ];
+      wantedBy = [ "multi-user.target" ];
+      unitConfig.ConditionPathExists = "!${cfg.trainingPepperFile}";
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        # openssl rather than a shell pipeline: `sh` does not live in coreutils,
+        # and a pipeline here would also depend on umask surviving the subshell.
+        ExecStart = "${pkgs.openssl}/bin/openssl rand -hex 32 > ${cfg.trainingPepperFile}";
+      };
+    };
+
+    # --- Session-token secret ----------------------------------------------
+    # A real EnvironmentFile (KEY=value) so systemd can source it directly.
+    systemd.services.platform-secret-init = {
+      description = "Create the platform token secret if missing";
+      before = [ "platform.service" ];
+      wantedBy = [ "multi-user.target" ];
+      unitConfig.ConditionPathExists = "!${cfg.tokenSecretFile}";
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        # `script` is not a valid serviceConfig key; it must be an ExecStart.
+        ExecStart = pkgs.writeShellScript "platform-secret-init" ''
+          set -euo pipefail
+          install -d -m 0750 /etc/secrets
+          umask 0077
+          printf 'PLATFORM_TOKEN_SECRET=%s\n' "$(${pkgs.openssl}/bin/openssl rand -hex 32)" \
+            > ${cfg.tokenSecretFile}
+          chmod 0400 ${cfg.tokenSecretFile}
+        '';
+      };
+    };
+
+    users.users.platform = {
+      isSystemUser = true;
+      group = "platform";
+      description = "AI Character Platform service";
+    };
+    users.groups.platform = { };
+
+    # --- Platform service ---------------------------------------------------
+    systemd.services.platform = {
+      description = "AI Character Platform backend";
+      wantedBy = [ "multi-user.target" ];
+      after = [ "postgresql.service" "platform-secret-init.service" "network.target" ];
+      wants = [ "network-online.target" ];
+      serviceConfig = {
+        Type = "simple";
+        User = "platform";
+        Group = "platform";
+        ExecStart = "${platformPkg}/bin/platform";
+        Restart = "on-failure";
+        RestartSec = 5;
+        WorkingDirectory = "/var/lib/platform";
+        EnvironmentFile = [ cfg.tokenSecretFile ]
+          ++ lib.optional (cfg.remoteModel.apiKeyFile != null) cfg.remoteModel.apiKeyFile;
+        Environment = [
+          "PLATFORM_ADDR=${cfg.bindAddress}:${toString cfg.port}"
+          "PLATFORM_BASE_URL=https://${cfg.bindAddress}:${toString cfg.port}"
+          "PLATFORM_DB_URL=postgres:///${dbName}?host=/run/postgresql&user=${dbUser}"
+          "PLATFORM_ADAPTER_ADS=mock"
+          "PLATFORM_ADAPTER_PAYMENTS=mock"
+          "PLATFORM_ADAPTER_GEO=mock"
+          "PLATFORM_ADAPTER_MODEL=${cfg.modelBackend}"
+          "PLATFORM_MODEL_URL=${if cfg.modelBackend == "openai" then cfg.remoteModel.url else "http://127.0.0.1:11434"}"
+          # Per-request model residency, so the backend keeps the cached prefix
+          # rather than unloading between turns. Only meaningful for a local
+          # Ollama-style backend; a remote OpenAI-compatible endpoint ignores it.
+          "PLATFORM_MODEL_KEEP_ALIVE=${cfg.modelKeepAlive}"
+          "PLATFORM_MODEL_PROVIDER_NAME=${cfg.remoteModel.model}"
+          # llama.cpp and vLLM accept the repetition penalty and min_p that stop a
+          # roleplay turn from looping; OpenAI's own API rejects unknown fields.
+          "PLATFORM_MODEL_EXTENDED_SAMPLER=1"
+          # Memory recall. Both stages now come from the llama.cpp sidecars:
+          # embeddings from Qwen3-Embedding-0.6B (1024 dims) and reranking from
+          # bge-reranker-v2-m3. The embedder must agree with the width stored in
+          # memory_embeddings, which migration 0006 set to 1024 -- so backend and
+          # dimension are switched together, never one without the other.
+          "PLATFORM_EMBED_BACKEND=sidecar"
+          "PLATFORM_EMBED_URL=http://127.0.0.1:8090"
+          "PLATFORM_RERANK_URL=http://127.0.0.1:8091"
+          "PLATFORM_RECALL_CANDIDATES=20"
+          "PLATFORM_RECALL_FINAL=5"
+          "PLATFORM_MODEL_DEFAULT=${cfg.modelDefault}"
+          # What a chat may be pinned to, and what counts as the pricier tier.
+          "PLATFORM_MODEL_ALLOW=${lib.concatStringsSep "," cfg.modelAllow}"
+          "PLATFORM_MODEL_HEAVY=${lib.concatStringsSep "," cfg.modelHeavy}"
+          "PLATFORM_MODEL_CONTEXT=${toString cfg.modelContextTokens}"
+          "PLATFORM_DAILY_TURN_CAP=${toString cfg.dailyTurnCap}"
+          "PLATFORM_CHECKPOINT_EVERY=${toString cfg.checkpointEvery}"
+          "PLATFORM_HEAVY_TURN_COST=${toString cfg.heavyTurnCost}"
+          "PLATFORM_GROUP_TURN_COST=${toString cfg.groupTurnCost}"
+          "PLATFORM_CHECKPOINT_REWARD_COINS=${toString cfg.checkpointRewardCoins}"
+          "PLATFORM_CHECKPOINT_REWARD_TURNS=${toString cfg.checkpointRewardTurns}"
+          "PLATFORM_STREAK_BONUS=${toString cfg.streakBonus}"
+          "PLATFORM_SHARE_BONUS=${toString cfg.shareBonus}"
+          "PLATFORM_SHARE_EARN_LIMIT=${toString cfg.shareEarnLimit}"
+          "PLATFORM_AD_EARN_LIMIT=${toString cfg.adEarnLimit}"
+          "PLATFORM_IMPORT_DAILY_LIMIT=${toString cfg.importDailyLimit}"
+          # Watch-an-ad-to-earn and the mid-session ad checkpoint both need a
+          # rewarded-video network with a verifiable completion event. AdSense is
+          # a display network and has neither, so both stay off: there is no
+          # reward path for coins, and the checkpoint has nothing to play.
+          # Flip these only when a network that can actually verify a completed
+          # view is configured.
+          "PLATFORM_AD_EARN_ENABLED=${if cfg.adEarnEnabled then "1" else "0"}"
+          "PLATFORM_AD_CHECKPOINTS_ENABLED=${if cfg.adCheckpointsEnabled then "1" else "0"}"
+          # Coin purchases stay off until a real payment processor is configured;
+          # the mock adapter would mint coins for free.
+          "PLATFORM_COINS_ENABLED=${if cfg.coinsEnabled then "1" else "0"}"
+          "PLATFORM_LV_ENABLED=${if cfg.linkvertise.enable then "1" else "0"}"
+          "PLATFORM_LV_API_KEY=${cfg.linkvertise.apiKey}"
+          "PLATFORM_LV_CALLBACK_SECRET=${cfg.linkvertise.callbackSecret}"
+          "PLATFORM_LV_MIN_DWELL=${toString cfg.linkvertise.minDwellSeconds}"
+          "PLATFORM_LV_SESSION_TTL_MIN=${toString cfg.linkvertise.sessionTTLMinutes}"
+          "PLATFORM_LV_RATE_HOUR=${toString cfg.linkvertise.rateLimitHour}"
+          "PLATFORM_LV_RATE_DAY=${toString cfg.linkvertise.rateLimitDay}"
+          "PLATFORM_LV_ALLOWED_COUNTRIES=${lib.concatStringsSep "," cfg.linkvertise.allowedCountries}"
+          "PLATFORM_LV_ANUBIS_ENABLED=${if cfg.linkvertise.anubisEnabled then "1" else "0"}"
+          "PLATFORM_LV_ANUBIS_ENDPOINT=${cfg.linkvertise.anubisEndpoint}"
+          "PLATFORM_LV_PACK_100_LINK=${(lib.head cfg.linkvertise.coinPacks).lvLinkId or "lv_pack_100"}"
+          "PLATFORM_LV_PACK_550_LINK=${(lib.elemAt cfg.linkvertise.coinPacks 1).lvLinkId or "lv_pack_550"}"
+          "PLATFORM_LV_PACK_1500_LINK=${(lib.elemAt cfg.linkvertise.coinPacks 2).lvLinkId or "lv_pack_1500"}"
+          # Paid tier upgrades. Off, and refused outright while the payment
+          # adapter is mock: with no real adapter the handler could be made to
+          # grant Temporal Memory -- unlimited turns and heavy models at no coin
+          # cost -- for the price of one POST.
+          "PLATFORM_SUBSCRIPTIONS_ENABLED=${if cfg.subscriptionsEnabled then "1" else "0"}"
+          # Roleplay sampling. Set any of these to retune generation without a code
+          # change; an unset variable leaves the per-model preset in
+          # internal/api/sampling.go alone. Note that a *lower* temperature is less
+          # creative, not more -- the presets run hot (0.9) deliberately, and the
+          # repetition penalty is the lever that actually improves a roleplay turn.
+          "PLATFORM_RP_TEMPERATURE=${toString cfg.roleplaySampling.temperature}"
+          "PLATFORM_RP_TOP_P=${toString cfg.roleplaySampling.topP}"
+          "PLATFORM_RP_TOP_K=${toString cfg.roleplaySampling.topK}"
+          "PLATFORM_RP_MIN_P=${toString cfg.roleplaySampling.minP}"
+          "PLATFORM_RP_REPEAT_PENALTY=${toString cfg.roleplaySampling.repeatPenalty}"
+          "PLATFORM_RP_REPEAT_LAST_N=${toString cfg.roleplaySampling.repeatLastN}"
+          "PLATFORM_RP_MAX_TOKENS=${toString cfg.roleplaySampling.maxTokens}"
+          # ads.txt is fetched by ad networks from the site root. Paste the exact
+          # line from the AdSense dashboard's ads.txt snippet; a wrong value here
+          # makes the site unmonetisable, so it is empty by default.
+          "PLATFORM_ADS_TXT=${cfg.adsTxt}"
+          "PLATFORM_AUTH_RATE_LIMIT=${toString cfg.authRateLimit}"
+          "PLATFORM_API_RATE_LIMIT=${toString cfg.apiRateLimit}"
+          "PLATFORM_MODEL_ALLOW_ENFORCE=${if cfg.enforceModelAllowlist then "1" else "0"}"
+          # Browser origins allowed to call the API. Empty (the default) is the
+          # right posture for loopback-only: the only legitimate clients are
+          # curl and any server-side fetch, neither of which
+          # sends an Origin header. Add the tailnet origin here only if a
+          # browser-side client (the ST panel, the web app) is in use.
+          "PLATFORM_CORS_ORIGINS=${lib.concatStringsSep "," cfg.corsOrigins}"
+          "PLATFORM_QUIET_HOURS=${if cfg.quietHours then "1" else "0"}"
+          # Read the load detector's published verdict so the window is driven
+          # by measured load rather than the flag alone. The flag still forces it
+          # open, which is the manual override.
+          "PLATFORM_QUIET_HOURS_FILE=${cfg.quietHoursVerdictFile}"
+          "PLATFORM_QUIET_HOURS_MAX_AGE_SEC=${toString cfg.quietHoursMaxAgeSeconds}"
+          "PLATFORM_DEV_INSECURE_SECRET=false"
+          "HOME=/var/lib/platform"
+          # Training store (WS13). Both settings are required together: an empty
+          # DSN means capture is off, and the service refuses to open the store
+          # without the pepper rather than writing rows keyed by a guessable
+          # value. The pepper arrives as a file path so the secret never appears
+          # in the process environment.
+        ]
+        ++ lib.optional cfg.training.enable [
+          "PLATFORM_TRAINING_DB_URL=postgres:///${trainingDbName}?host=/run/postgresql&user=${trainingDbUser}"
+          "PLATFORM_TRAINING_PEPPER_FILE=${cfg.trainingPepperFile}"
+          "PLATFORM_TRAINING_ENABLED=1"
+        ];
+        NoNewPrivileges = true;
+        PrivateTmp = true;
+        ProtectSystem = "strict";
+        ProtectHome = true;
+        ReadWritePaths = [ "/var/lib/platform" ];
+      };
+    };
+
+    # --- Memory worker (WS2 L2/L3) -----------------------------------------
+    # Python, because extraction is the ML/offline layer. It runs as a
+    # periodic job rather than a resident daemon: a missed cycle costs
+    # nothing, and there is no long-lived state to supervise.
+    systemd.services.platform-memory-worker = lib.mkIf cfg.memoryWorker.enable {
+      description = "Extract L2 summaries and L3 fact triples (WS2)";
+      after = [ "postgresql.service" "platform.service" ];
+      wants = [ "network-online.target" ];
+      serviceConfig = {
+        Type = "oneshot";
+        User = "platform";
+        Group = "platform";
+        WorkingDirectory = "/var/lib/platform";
+        Environment = [
+          "MEM_DB_URL=postgres:///${dbName}?host=/run/postgresql&user=${dbUser}"
+          "MEM_OLLAMA_URL=http://127.0.0.1:11434"
+          # Embeddings come from the sidecar, matching memory_embeddings' 1024
+          # columns. Unset MEM_EMBED_URL would fall back to Ollama/nomic at 768
+          # and every write would fail the dimension check.
+          "MEM_EMBED_URL=http://127.0.0.1:8090"
+          "MEM_EMBED_DIM=1024"
+          "MEM_MODEL=${cfg.memoryWorker.model}"
+          "MEM_TRIGGER_EVERY=${toString cfg.memoryWorker.triggerEvery}"
+          "MEM_ONCE=1"
+          "HOME=/var/lib/platform"
+        ];
+        ExecStart = "${memoryWorker}";
+        NoNewPrivileges = true;
+        PrivateTmp = true;
+        ProtectSystem = "strict";
+        ProtectHome = true;
+        ReadWritePaths = [ "/var/lib/platform" ];
+      };
+    };
+
+    systemd.timers.platform-memory-worker = lib.mkIf cfg.memoryWorker.enable {
+      description = "Periodic WS2 memory extraction";
+      wantedBy = [ "timers.target" ];
+      timerConfig = {
+        OnBootSec = "10min";
+        OnUnitActiveSec = "${toString cfg.memoryWorker.intervalMinutes}min";
+        Persistent = true;
+      };
+    };
+
+    networking.firewall.allowedTCPPorts = lib.mkIf cfg.openFirewall [ cfg.port ];
+
+    environment.systemPackages = [ platformPkg ];
+  };
+}
