@@ -295,20 +295,27 @@ in
     linkvertise = {
       enable = lib.mkOption { type = lib.types.bool; default = false; description = "Enable Linkvertise free coins"; };
       apiKey = lib.mkOption { type = lib.types.str; default = ""; description = "Linkvertise API key"; };
-      callbackSecret = lib.mkOption { type = lib.types.str; default = ""; description = "HMAC secret for callback verification"; };
+      callbackSecret = lib.mkOption { type = lib.types.str; default = ""; description = "HMAC secret for callback verification (literal fallback; prefer callbackSecretFile)"; };
+      callbackSecretFile = lib.mkOption {
+        type = lib.types.path;
+        default = "/etc/secrets/platform-lv-callback-secret";
+        description = ''
+          HMAC secret for Linkvertise callback verification. Auto-generated on
+          first activation; never present in the nix store.
+        '';
+      };
+      baseUrl = lib.mkOption { type = lib.types.str; default = "https://link-target.net"; description = "Linkvertise link host (links live on link-target.net)"; };
       minDwellSeconds = lib.mkOption { type = lib.types.int; default = 30; description = "Minimum seconds on Linkvertise page"; };
       sessionTTLMinutes = lib.mkOption { type = lib.types.int; default = 10; description = "Session TTL in minutes"; };
       rateLimitHour = lib.mkOption { type = lib.types.int; default = 3; description = "Max sessions per hour per user"; };
       rateLimitDay = lib.mkOption { type = lib.types.int; default = 10; description = "Max sessions per day per user"; };
       allowedCountries = lib.mkOption { type = lib.types.listOf lib.types.str; default = [ ]; description = "ISO alpha-2 allowed countries; empty = all"; };
-      anubisEnabled = lib.mkOption { type = lib.types.bool; default = true; description = "Require Anubis challenge before session creation"; };
+      anubisEnabled = lib.mkOption { type = lib.types.bool; default = false; description = "Require an Anubis challenge token on session creation (off: the Anubis reverse proxy in front is the bot defense; no token issuer exists client-side)"; };
       anubisEndpoint = lib.mkOption { type = lib.types.str; default = "http://127.0.0.1:8092"; description = "Anubis internal endpoint"; };
       coinPacks = lib.mkOption {
         type = lib.types.listOf (lib.types.attrsOf lib.types.str);
         default = [
-          { id = "pack_100"; coins = "100"; lvLinkId = "lv_pack_100"; label = "Watch 2 ads for 100 coins"; minAds = "2"; }
-          { id = "pack_550"; coins = "550"; lvLinkId = "lv_pack_550"; label = "Watch 5 ads for 550 coins"; minAds = "5"; }
-          { id = "pack_1500"; coins = "1500"; lvLinkId = "lv_pack_1500"; label = "Watch 10 ads for 1500 coins"; minAds = "10"; }
+          { id = "pack_20"; coins = "20"; lvLinkId = "9959415/hIU8NBYlLqCq"; label = "Complete the link to earn 20 coins"; minAds = "1"; }
         ];
       };
     };
@@ -552,6 +559,32 @@ in
       };
     };
 
+    # --- Linkvertise callback secret (HMAC) ----------------------------------
+    # Generated once and kept out of the Nix store: anyone holding it can
+    # forge callback signatures, so it must never be world-readable in
+    # /nix/store. Written only if absent, like the training pepper.
+    systemd.services."platform-lv-secret-init" = lib.mkIf cfg.linkvertise.enable {
+      description = "Create the Linkvertise callback secret if missing";
+      before = [ "platform.service" ];
+      wantedBy = [ "multi-user.target" ];
+      unitConfig.ConditionPathExists = "!${cfg.linkvertise.callbackSecretFile}";
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        ExecStart = pkgs.writeShellScript "platform-lv-secret-init" ''
+          set -euo pipefail
+          install -d -m 0750 /etc/secrets
+          umask 0077
+          ${pkgs.openssl}/bin/openssl rand -hex 32 > ${cfg.linkvertise.callbackSecretFile}
+          # The platform process (user `platform`) reads this path directly,
+          # so it must be group-readable, unlike the token secret which
+          # systemd itself consumes via EnvironmentFile.
+          chgrp platform ${cfg.linkvertise.callbackSecretFile}
+          chmod 0440 ${cfg.linkvertise.callbackSecretFile}
+        '';
+      };
+    };
+
     # --- Session-token secret ----------------------------------------------
     # A real EnvironmentFile (KEY=value) so systemd can source it directly.
     systemd.services.platform-secret-init = {
@@ -585,7 +618,7 @@ in
     systemd.services.platform = {
       description = "AI Character Platform backend";
       wantedBy = [ "multi-user.target" ];
-      after = [ "postgresql.service" "platform-secret-init.service" "network.target" ];
+      after = [ "postgresql.service" "platform-secret-init.service" "platform-lv-secret-init.service" "network.target" ];
       wants = [ "network-online.target" ];
       serviceConfig = {
         Type = "simple";
@@ -654,6 +687,8 @@ in
           "PLATFORM_LV_ENABLED=${if cfg.linkvertise.enable then "1" else "0"}"
           "PLATFORM_LV_API_KEY=${cfg.linkvertise.apiKey}"
           "PLATFORM_LV_CALLBACK_SECRET=${cfg.linkvertise.callbackSecret}"
+          "PLATFORM_LV_CALLBACK_SECRET_FILE=${cfg.linkvertise.callbackSecretFile}"
+          "PLATFORM_LV_BASE_URL=${cfg.linkvertise.baseUrl}"
           "PLATFORM_LV_MIN_DWELL=${toString cfg.linkvertise.minDwellSeconds}"
           "PLATFORM_LV_SESSION_TTL_MIN=${toString cfg.linkvertise.sessionTTLMinutes}"
           "PLATFORM_LV_RATE_HOUR=${toString cfg.linkvertise.rateLimitHour}"
@@ -661,9 +696,7 @@ in
           "PLATFORM_LV_ALLOWED_COUNTRIES=${lib.concatStringsSep "," cfg.linkvertise.allowedCountries}"
           "PLATFORM_LV_ANUBIS_ENABLED=${if cfg.linkvertise.anubisEnabled then "1" else "0"}"
           "PLATFORM_LV_ANUBIS_ENDPOINT=${cfg.linkvertise.anubisEndpoint}"
-          "PLATFORM_LV_PACK_100_LINK=${(lib.head cfg.linkvertise.coinPacks).lvLinkId or "lv_pack_100"}"
-          "PLATFORM_LV_PACK_550_LINK=${(lib.elemAt cfg.linkvertise.coinPacks 1).lvLinkId or "lv_pack_550"}"
-          "PLATFORM_LV_PACK_1500_LINK=${(lib.elemAt cfg.linkvertise.coinPacks 2).lvLinkId or "lv_pack_1500"}"
+          "PLATFORM_LV_PACK_20_LINK=${(lib.findFirst (p: p.id == "pack_20") { lvLinkId = "9959415/hIU8NBYlLqCq"; } cfg.linkvertise.coinPacks).lvLinkId}"
           # Paid tier upgrades. Off, and refused outright while the payment
           # adapter is mock: with no real adapter the handler could be made to
           # grant Temporal Memory -- unlimited turns and heavy models at no coin

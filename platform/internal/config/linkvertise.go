@@ -32,9 +32,7 @@ type LinkvertiseCoinPack struct {
 
 func loadLinkvertiseConfig() LinkvertiseConfig {
 	packs := []LinkvertiseCoinPack{
-		{ID: "pack_100", Coins: 100, LVLinkID: getEnv("PLATFORM_LV_PACK_100_LINK", "lv_pack_100"), Label: "Watch 2 ads for 100 coins", MinAds: 2},
-		{ID: "pack_550", Coins: 550, LVLinkID: getEnv("PLATFORM_LV_PACK_550_LINK", "lv_pack_550"), Label: "Watch 5 ads for 550 coins", MinAds: 5},
-		{ID: "pack_1500", Coins: 1500, LVLinkID: getEnv("PLATFORM_LV_PACK_1500_LINK", "lv_pack_1500"), Label: "Watch 10 ads for 1500 coins", MinAds: 10},
+		{ID: "pack_20", Coins: 20, LVLinkID: getEnv("PLATFORM_LV_PACK_20_LINK", "9959415/hIU8NBYlLqCq"), Label: "Complete the link to earn 20 coins", MinAds: 1},
 	}
 
 	allowedCountries := []string{}
@@ -50,7 +48,7 @@ func loadLinkvertiseConfig() LinkvertiseConfig {
 		Enabled:          getEnvBool("PLATFORM_LV_ENABLED", false),
 		APIKey:           getEnv("PLATFORM_LV_API_KEY", ""),
 		BaseURL:          getEnv("PLATFORM_LV_BASE_URL", "https://linkvertise.com"),
-		CallbackSecret:   getEnv("PLATFORM_LV_CALLBACK_SECRET", ""),
+		CallbackSecret:   secretFrom("PLATFORM_LV_CALLBACK_SECRET_FILE", "PLATFORM_LV_CALLBACK_SECRET"),
 		MinDwellSecs:     getEnvInt("PLATFORM_LV_MIN_DWELL", 30),
 		SessionTTL:       time.Duration(getEnvInt("PLATFORM_LV_SESSION_TTL_MIN", 10)) * time.Minute,
 		RateLimitHour:    getEnvInt("PLATFORM_LV_RATE_HOUR", 3),

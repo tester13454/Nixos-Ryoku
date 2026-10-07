@@ -56,8 +56,9 @@ func (l *LinkvertiseAds) IssueToken(ctx context.Context, userID, packID, ip, ua,
 		return "", "", err
 	}
 
-	redirectURL := fmt.Sprintf("%s/%s?session=%s&user_id=%s",
-		l.cfg.BaseURL, sess.LVLinkID, url.QueryEscape(sess.SessionToken), url.QueryEscape(userID))
+	redirectURL := fmt.Sprintf("%s/%s?session=%s&user_id=%s&hmac=%s&status=completed",
+		l.cfg.BaseURL, sess.LVLinkID, url.QueryEscape(sess.SessionToken), url.QueryEscape(userID),
+		url.QueryEscape(sess.HMACSignature))
 	return redirectURL, sess.SessionToken, nil
 }
 
