@@ -16,6 +16,8 @@ type LinkvertiseConfig struct {
 	MinDwellSecs     int
 	SessionTTL       time.Duration
 	PowBits          int
+	LandDwellSecs    int
+	PowAttemptsMax   int
 	RateLimitHour    int
 	RateLimitDay     int
 	AllowedCountries []string
@@ -54,7 +56,9 @@ func loadLinkvertiseConfig() LinkvertiseConfig {
 		CallbackSecret:   secretFrom("PLATFORM_LV_CALLBACK_SECRET_FILE", "PLATFORM_LV_CALLBACK_SECRET"),
 		MinDwellSecs:     getEnvInt("PLATFORM_LV_MIN_DWELL", 30),
 		SessionTTL:       time.Duration(getEnvInt("PLATFORM_LV_SESSION_TTL_MIN", 10)) * time.Minute,
-		PowBits:          getEnvInt("PLATFORM_LV_POW_BITS", 20),
+		PowBits:          getEnvInt("PLATFORM_LV_POW_BITS", 21),
+		LandDwellSecs:    getEnvInt("PLATFORM_LV_LAND_DWELL", 20),
+		PowAttemptsMax:   getEnvInt("PLATFORM_LV_POW_ATTEMPTS", 10),
 		RateLimitHour:    getEnvInt("PLATFORM_LV_RATE_HOUR", 3),
 		RateLimitDay:     getEnvInt("PLATFORM_LV_RATE_DAY", 10),
 		AllowedCountries: allowedCountries,

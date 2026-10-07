@@ -128,7 +128,19 @@ func (l *LinkvertiseAds) VerifyProof(ctx context.Context, userID, sessionToken s
 	if strings.TrimSpace(sess.PowNonce) == "" {
 		return adapters.AdVerification{Valid: false, Reason: "no challenge issued"}, 0, ErrLVBadProof
 	}
+	if sess.LandedAt == nil {
+		return adapters.AdVerification{Valid: false, Reason: "no landing recorded"}, 0, ErrLVDwellEarly
+	}
+	if elapsed := time.Since(*sess.LandedAt); elapsed < time.Duration(l.cfg.LandDwellSecs)*time.Second {
+		return adapters.AdVerification{Valid: false, Reason: fmt.Sprintf("landing too recent (%.0fs)", elapsed.Seconds())}, 0, ErrLVDwellEarly
+	}
+	if sess.PowAttempts >= l.cfg.PowAttemptsMax {
+		return adapters.AdVerification{Valid: false, Reason: "proof attempts exhausted"}, 0, store.ErrLVAttemptsSpent
+	}
 	if !CheckProof(sess.PowNonce, counter, l.cfg.PowBits) {
+		if _, berr := l.store.BumpLVPowAttempts(ctx, sessionToken); berr != nil {
+			return adapters.AdVerification{Valid: false, Reason: berr.Error()}, 0, berr
+		}
 		return adapters.AdVerification{Valid: false, Reason: "invalid proof of work"}, 0, ErrLVBadProof
 	}
 	return l.complete(ctx, sessionToken, sess.CoinAmount)

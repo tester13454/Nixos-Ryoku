@@ -50,6 +50,7 @@
     vlc
     mpv
     ffmpeg      # includes ffprobe; compressor.py + yt-dlp -x need both
+    exodus      # Crypto wallet with Trezor integration and built-in Exchange
     yt-dlp      # music playlists / TikTok fallback (2026.08.19 verified)
     deno        # yt-dlp JS-challenge (EJS) + spotDL "made for kids" fix
     spotdl      # Spotify playlist -> YouTube audio + tags (needs Spotify API keys)

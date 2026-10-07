@@ -6,6 +6,7 @@ import (
 	"errors"
 	"html"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -206,7 +207,25 @@ func (s *Server) handleLinkvertiseCallback(w http.ResponseWriter, r *http.Reques
 		writeLinkvertiseLanding(w, "Linkvertise callback endpoint: "+ver.Reason+". Start a new reward from the app to try again.")
 		return
 	}
-	writeLinkvertiseChallenge(w, sessionToken, nonce, bits, coins)
+	// Referrer screen + landing stamp, in that order: only traffic that
+	// plausibly came through the Linkvertise round-trip starts the
+	// completion clock. Bypass-service and forged hits get the info page
+	// with no timer started and no nonce usable for credit.
+	if !lvReferrerAllowed(r) {
+		s.trackLVEvent(r.Context(), userID, "linkvertise_failed", map[string]any{"reason": "bad_referrer"})
+		writeLinkvertiseLanding(w, "Linkvertise callback endpoint: reach this page through the sponsor link in the app. Start a new reward to try again.")
+		return
+	}
+	landed, merr := s.store.MarkLVLanded(r.Context(), sessionToken)
+	if merr != nil {
+		s.trackLVEvent(r.Context(), userID, "linkvertise_failed", map[string]any{"reason": "land_failed"})
+		writeLinkvertiseLanding(w, "Linkvertise callback endpoint: session is no longer live. Start a new reward from the app to try again.")
+		return
+	}
+	// The page may submit only after the landing dwell has passed; the
+	// server re-checks this on POST, so waiting here is honesty, not trust.
+	completeAfter := landed.Add(time.Duration(s.cfg.Linkvertise.LandDwellSecs) * time.Second).Unix()
+	writeLinkvertiseChallenge(w, sessionToken, nonce, bits, coins, completeAfter)
 }
 
 type linkvertiseCompleteRequest struct {
@@ -281,6 +300,28 @@ func (s *Server) handleLinkvertiseInfo(w http.ResponseWriter, r *http.Request) {
 	writeLinkvertiseLanding(w, "Linkvertise callback endpoint. Complete a valid Linkvertise flow first: this URL needs session and user_id parameters.")
 }
 
+// lvReferrerAllowed screens the return navigation before any timer starts.
+// Empty referrer passes: privacy modes and direct typists send none, and
+// blocking them would punish legitimate users for their browser settings.
+// A present referrer must belong to the Linkvertise flow; bypass services
+// and forged hits arrive with some other host and get no timer, no nonce,
+// no path to coins. Heuristic, not proof — the PoW and the clocks behind it
+// are the proof.
+func lvReferrerAllowed(r *http.Request) bool {
+	ref := strings.TrimSpace(r.Referer())
+	if ref == "" {
+		return true
+	}
+	u, err := url.Parse(ref)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return host == "link-target.net" ||
+		host == "linkvertise.com" ||
+		strings.HasSuffix(host, ".linkvertise.com") ||
+		strings.HasSuffix(host, ".link-target.net")
+}
 // writeLinkvertiseLanding renders a minimal valid HTML page with 200 OK.
 //
 // Destination-URL validators (Linkvertise's "vibes" check included) fetch the
@@ -300,13 +341,24 @@ func writeLinkvertiseLanding(w http.ResponseWriter, message string) {
 // script grinds SHA-256(nonce || counterBE) until it carries `bits` leading
 // zero bits, then POSTs the counter. No external resources, no cookies read
 // by script, session token embedded as JSON (Go escapes <>& in Marshal).
-func writeLinkvertiseChallenge(w http.ResponseWriter, sessionToken, nonce string, bits int, coins int64) {
+//
+// Two client-side gates ride along, both advisory — the server re-checks
+// every clock itself, so a spoofed report shortens nothing:
+//
+//  1. referrer pre-check: a present referrer outside the Linkvertise flow
+//     stops the solver before it burns a cycle;
+//  2. adblock heartbeat: the Linkvertise host is probed on load and every
+//     2s; the solver pauses while blocked and submit requires a clean probe
+//     within the last 10s, so toggling the blocker mid-flow gains nothing.
+func writeLinkvertiseChallenge(w http.ResponseWriter, sessionToken, nonce string, bits int, coins int64, completeAfterUnix int64) {
 	data, _ := json.Marshal(map[string]any{
-		"session_token": sessionToken,
-		"nonce":         nonce,
-		"bits":          bits,
-		"coins":         coins,
-		"complete_url":  "/api/linkvertise/complete",
+		"session_token":  sessionToken,
+		"nonce":          nonce,
+		"bits":           bits,
+		"coins":          coins,
+		"complete_url":   "/api/linkvertise/complete",
+		"complete_after": completeAfterUnix,
+		"lv_probes":      []string{"https://link-target.net/favicon.ico", "https://linkvertise.com/favicon.ico"},
 	})
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
@@ -318,10 +370,18 @@ func writeLinkvertiseChallenge(w http.ResponseWriter, sessionToken, nonce string
 		`<script type="application/json" id="lv-data">` + string(data) + `</script>` +
 		`<script>(async()=>{const el=document.getElementById('lv-status');` +
 		`try{const d=JSON.parse(document.getElementById('lv-data').textContent);` +
+		`const ref=document.referrer||'';` +
+		`if(ref&&!/link-target\.net|linkvertise\.com/.test(ref)){el.textContent='Please reach this page through the sponsor link in the app.';return;}` +
 		`if(!crypto.subtle){el.textContent='This step needs a modern secure browser. Please reopen the link and try again.';return;}` +
+		`let lastClean=0,blocked=false;` +
+		`async function probe(){try{await Promise.race([fetch(d.lv_probes[0],{method:'HEAD',mode:'no-cors',cache:'no-store'}),new Promise((_,rj)=>setTimeout(()=>rj(new Error('t')),4000))]);lastClean=Date.now();blocked=false;}catch(e){try{await Promise.race([fetch(d.lv_probes[1],{method:'HEAD',mode:'no-cors',cache:'no-store'}),new Promise((_,rj)=>setTimeout(()=>rj(new Error('t')),4000))]);lastClean=Date.now();blocked=false;}catch(e2){blocked=true;}}}` +
+		`await probe();` +
+		`if(blocked){el.textContent='An adblocker is blocking the sponsor link. Whitelist link-target.net, keep it whitelisted, then reload this page.';return;}` +
+		`setInterval(async()=>{await probe();if(blocked){el.textContent='Blocked again — whitelist link-target.net through the whole process, then reload.';}},2000);` +
 		`const nBytes=d.nonce.match(/../g).map(h=>parseInt(h,16));` +
 		`let c=0,found=false;const t0=Date.now();` +
-		`while(!found){for(let b=0;b<20000;b++){c++;` +
+		`while(!found){if(blocked){await new Promise(r=>setTimeout(r,2000));continue;}` +
+		`for(let b=0;b<20000;b++){c++;` +
 		`const buf=new Uint8Array(nBytes.length+8);buf.set(nBytes,0);` +
 		`const dv=new DataView(buf.buffer);dv.setUint32(nBytes.length,Math.floor(c/4294967296));dv.setUint32(nBytes.length+4,c>>>0);` +
 		`const h=new Uint8Array(await crypto.subtle.digest('SHA-256',buf));` +
@@ -329,6 +389,9 @@ func writeLinkvertiseChallenge(w http.ResponseWriter, sessionToken, nonce string
 		`if(ok&&need<=0){found=true;break;}}` +
 		`el.textContent='Verifying your visit… ('+Math.round((Date.now()-t0)/1000)+'s)';` +
 		`await new Promise(r=>setTimeout(r,0));}` +
+		`if(Date.now()-lastClean>10000){el.textContent='Connection to the sponsor link was lost. Whitelist link-target.net and reload.';return;}` +
+		`const waitMs=Math.max(0,(d.complete_after*1000)-Date.now());` +
+		`if(waitMs>0){el.textContent='Almost done… finalizing ('+Math.ceil(waitMs/1000)+'s)';await new Promise(r=>setTimeout(r,waitMs));}` +
 		`const r=await fetch(d.complete_url,{method:'POST',headers:{'Content-Type':'application/json'},` +
 		`body:JSON.stringify({session_token:d.session_token,counter:c})});` +
 		`const j=await r.json();` +

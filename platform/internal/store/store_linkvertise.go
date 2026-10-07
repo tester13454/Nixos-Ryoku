@@ -26,6 +26,7 @@ var (
 	ErrLVInvalidHMAC      = errors.New("invalid callback signature")
 	ErrLVGeoBlocked       = errors.New("linkvertise not available in your region")
 	ErrLVAnubisRequired   = errors.New("anubis verification required")
+	ErrLVAttemptsSpent   = errors.New("proof attempts exhausted")
 )
 
 type LinkvertiseSession struct {
@@ -44,6 +45,8 @@ type LinkvertiseSession struct {
 	AnubisVerified bool
 	PowNonce       string
 	PowIssuedAt    *time.Time
+	LandedAt       *time.Time
+	PowAttempts    int
 }
 
 func (s *Store) CreateLVSession(ctx context.Context, userID, packID, lvLinkID, ip, ua, anubisToken string, cfg *config.LinkvertiseConfig) (*LinkvertiseSession, error) {
@@ -109,16 +112,18 @@ func (s *Store) GetLVSession(ctx context.Context, token string) (*LinkvertiseSes
 	var sess LinkvertiseSession
 	var completedAt *time.Time
 	var powIssuedAt *time.Time
+	var landedAt *time.Time
 	var ip net.IP
 	err := s.pool.QueryRow(ctx,
 		`SELECT id::text, user_id::text, coin_amount, coin_pack_id, lv_link_id,
 		        session_token, hmac_signature, created_at, expires_at, completed_at,
-		        ip_address, user_agent, anubis_verified, COALESCE(pow_nonce, ''), pow_issued_at
+		        ip_address, user_agent, anubis_verified, COALESCE(pow_nonce, ''), pow_issued_at,
+		        lv_landed_at, COALESCE(pow_attempts, 0)
 		 FROM linkvertise_sessions WHERE session_token = $1`, token).
 		Scan(&sess.ID, &sess.UserID, &sess.CoinAmount, &sess.CoinPackID, &sess.LVLinkID,
 			&sess.SessionToken, &sess.HMACSignature, &sess.CreatedAt, &sess.ExpiresAt,
 			&completedAt, &ip, &sess.UserAgent, &sess.AnubisVerified,
-			&sess.PowNonce, &powIssuedAt)
+			&sess.PowNonce, &powIssuedAt, &landedAt, &sess.PowAttempts)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrLVSessionNotFound
 	}
@@ -130,6 +135,9 @@ func (s *Store) GetLVSession(ctx context.Context, token string) (*LinkvertiseSes
 	}
 	if powIssuedAt != nil {
 		sess.PowIssuedAt = powIssuedAt
+	}
+	if landedAt != nil {
+		sess.LandedAt = landedAt
 	}
 	if ip != nil {
 		sess.IPAddress = ip.String()
@@ -159,7 +167,47 @@ func (s *Store) SetLVPowChallenge(ctx context.Context, token string) (nonce stri
 	if err != nil {
 		return "", time.Time{}, fmt.Errorf("set pow challenge: %w", err)
 	}
-	return nonce, issued, nil
+	return 	nonce, issued, nil
+}
+
+// MarkLVLanded records the first callback hit carrying a live session token,
+// set-once like the PoW nonce. Completion requires both session age and
+// landing age, so re-clicking "get access" (which mints a fresh session with
+// a NULL landed_at) restarts both clocks instead of shortcutting the wait.
+func (s *Store) MarkLVLanded(ctx context.Context, token string) (time.Time, error) {
+	var landed time.Time
+	err := s.pool.QueryRow(ctx,
+		`UPDATE linkvertise_sessions
+		    SET lv_landed_at = COALESCE(lv_landed_at, now())
+		  WHERE session_token = $1 AND completed_at IS NULL AND expires_at > now()
+		  RETURNING lv_landed_at`,
+		token).Scan(&landed)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return time.Time{}, ErrLVSessionCompleted
+	}
+	if err != nil {
+		return time.Time{}, fmt.Errorf("mark landed: %w", err)
+	}
+	return landed, nil
+}
+
+// BumpLVPowAttempts counts one failed proof attempt. The adapter compares
+// against the configured cap; a session that burns through it is dead.
+func (s *Store) BumpLVPowAttempts(ctx context.Context, token string) (int, error) {
+	var n int
+	err := s.pool.QueryRow(ctx,
+		`UPDATE linkvertise_sessions
+		    SET pow_attempts = COALESCE(pow_attempts, 0) + 1
+		  WHERE session_token = $1 AND completed_at IS NULL
+		  RETURNING pow_attempts`,
+		token).Scan(&n)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, ErrLVSessionCompleted
+	}
+	if err != nil {
+		return 0, fmt.Errorf("bump pow attempts: %w", err)
+	}
+	return n, nil
 }
 
 func (s *Store) CompleteLVSession(ctx context.Context, token string) (*LinkvertiseSession, error) {
