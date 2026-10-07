@@ -10,6 +10,7 @@ package api
 import (
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 )
@@ -102,14 +103,36 @@ func clientKey(r *http.Request, authenticated string) string {
 	return "ip:" + peerIP(r)
 }
 
-// peerIP extracts the client address. X-Forwarded-For is deliberately not
-// trusted: the service is loopback/tailnet-bound and no proxy in front of it
-// is configured to set the header, so honouring it would let a caller forge an
-// identity and reset their own bucket by adding a header.
+// peerIP extracts the client address. X-Forwarded-For / X-Real-IP are trusted
+// only when the direct peer is a loopback proxy (e.g. Anubis). Otherwise a
+// caller could spoof the header and reset their own bucket.
 func peerIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
-		return r.RemoteAddr
+		host = r.RemoteAddr
+	}
+	ip := net.ParseIP(host)
+	if ip != nil && ip.IsLoopback() {
+		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+			for _, part := range splitXFF(xff) {
+				if p := net.ParseIP(part); p != nil {
+					return p.String()
+				}
+			}
+		}
+		if xr := r.Header.Get("X-Real-IP"); xr != "" {
+			if p := net.ParseIP(xr); p != nil {
+				return p.String()
+			}
+		}
 	}
 	return host
+}
+
+func splitXFF(v string) []string {
+	var out []string
+	for _, part := range strings.Split(v, ",") {
+		out = append(out, strings.TrimSpace(part))
+	}
+	return out
 }

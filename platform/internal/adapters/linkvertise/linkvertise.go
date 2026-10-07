@@ -61,7 +61,7 @@ func (l *LinkvertiseAds) IssueToken(ctx context.Context, userID, packID, ip, ua,
 	return redirectURL, sess.SessionToken, nil
 }
 
-func (l *LinkvertiseAds) Verify(ctx context.Context, userID, sessionToken, hmacSig string, dwellSecs int) (adapters.AdVerification, int64, error) {
+func (l *LinkvertiseAds) Verify(ctx context.Context, userID, sessionToken, hmacSig string) (adapters.AdVerification, int64, error) {
 	if !l.cfg.Enabled {
 		return adapters.AdVerification{Valid: false, Reason: ErrLVNotEnabled.Error()}, 0, ErrLVNotEnabled
 	}
@@ -79,8 +79,9 @@ func (l *LinkvertiseAds) Verify(ctx context.Context, userID, sessionToken, hmacS
 		return adapters.AdVerification{Valid: false, Reason: "invalid signature"}, 0, store.ErrLVInvalidHMAC
 	}
 
-	if dwellSecs < l.cfg.MinDwellSecs {
-		return adapters.AdVerification{Valid: false, Reason: fmt.Sprintf("dwell time must be at least %d seconds", l.cfg.MinDwellSecs)}, 0, fmt.Errorf("dwell time too short")
+	elapsed := time.Since(sess.CreatedAt)
+	if elapsed < time.Duration(l.cfg.MinDwellSecs)*time.Second {
+		return adapters.AdVerification{Valid: false, Reason: fmt.Sprintf("dwell time must be at least %d seconds (elapsed %.0fs)", l.cfg.MinDwellSecs, elapsed.Seconds())}, 0, fmt.Errorf("dwell time too short")
 	}
 
 	_, err = l.store.CompleteLVSession(ctx, sessionToken)

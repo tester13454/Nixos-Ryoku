@@ -118,7 +118,6 @@ func (s *Server) handleLinkvertiseCallback(w http.ResponseWriter, r *http.Reques
 	sessionToken := r.URL.Query().Get("session")
 	userID := r.URL.Query().Get("user_id")
 	status := r.URL.Query().Get("status")
-	dwellSecsStr := r.URL.Query().Get("dwell_secs")
 	hmacSig := r.URL.Query().Get("hmac")
 
 	if sessionToken == "" || userID == "" {
@@ -133,12 +132,7 @@ func (s *Server) handleLinkvertiseCallback(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	dwellSecs, _ := strconv.Atoi(dwellSecsStr)
-	if dwellSecs == 0 {
-		dwellSecs = s.cfg.Linkvertise.MinDwellSecs
-	}
-
-	ver, coins, err := s.lvAds.Verify(r.Context(), userID, sessionToken, hmacSig, dwellSecs)
+	ver, coins, err := s.lvAds.Verify(r.Context(), userID, sessionToken, hmacSig)
 	if err != nil || !ver.Valid {
 		s.trackLVEvent(r.Context(), userID, "linkvertise_failed", map[string]any{"reason": ver.Reason, "err": err})
 		http.Redirect(w, r, "/?error=verification_failed", http.StatusFound)
@@ -163,7 +157,7 @@ func (s *Server) handleLinkvertiseCallback(w http.ResponseWriter, r *http.Reques
 	}
 
 	s.trackLVEvent(r.Context(), userID, "linkvertise_completed", map[string]any{
-		"coins": payout, "pack": "unknown", "dwell_secs": dwellSecs, "balance": bal,
+		"coins": payout, "pack": "unknown", "balance": bal,
 	})
 
 	http.Redirect(w, r, "/?lv_success=1&coins="+strconv.FormatInt(payout, 10), http.StatusFound)

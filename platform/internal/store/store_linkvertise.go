@@ -69,6 +69,15 @@ func (s *Store) CreateLVSession(ctx context.Context, userID, packID, lvLinkID, i
 		return nil, fmt.Errorf("generate session token: %w", err)
 	}
 
+	// Invalidate any existing uncompleted session for this user. This prevents
+	// parallel session stacking: a user cannot accumulate multiple live tokens
+	// and then redeem all of them after the same wall-clock wait.
+	if _, err := s.pool.Exec(ctx,
+		`UPDATE linkvertise_sessions SET completed_at = now() WHERE user_id = $1 AND completed_at IS NULL AND expires_at > now()`,
+		userID); err != nil {
+		return nil, fmt.Errorf("invalidate old sessions: %w", err)
+	}
+
 	hmacSig := signLVToken(cfg.CallbackSecret, userID, token, pack.Coins)
 	expiresAt := time.Now().Add(cfg.SessionTTL)
 
