@@ -60,9 +60,11 @@ func TestVerifyAntiBypassTransportFailureClosed(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	// A 500 with a non-FALSE body is NOT a definitive rejection: it must
+	// surface as an error so callers fall through instead of burning.
 	ok, err := testAds(srv.URL, "test-token").verifyAntiBypass(context.Background(), "somehash")
-	if err != nil {
-		t.Fatalf("transport-level 500 should reject without error, got %v", err)
+	if err == nil {
+		t.Fatalf("garbage body must error")
 	}
 	if ok {
 		t.Fatalf("500 body must not verify")

@@ -111,6 +111,21 @@ rules, so this is closed server-side:
   flow to prove the hash fast-path end-to-end, then decide on strict
   `requireHash` mode ("no hash, no coins", PoW fallback off).
 
+## 8. Single-strike burn on verification failure (2026-10-07)
+
+**Report:** "if verification fails the user can just reopen the link and
+have it work." True — failed sessions stayed live indefinitely.
+**Fix:** definitive failures now consume the session with no credit:
+- bad PoW counter, premature submit (>5s grace for clock skew), missing
+  challenge/landing on a direct POST, and Linkvertise `FALSE` attestations
+  all call `burnSession` (atomic completion, no ledger row);
+- reopening shows "session is no longer live" and only a fresh start
+  (fresh clocks, fresh work) can proceed;
+- transport/config errors and owner mismatches never burn (our fault or
+  someone else's session — no griefing vector);
+- verified live: bad proof → burned → reopen dead → balance 0 → fresh
+  start works.
+
 ## 6. Verification performed
 
 - Early GET → "too early" landing, no timer started

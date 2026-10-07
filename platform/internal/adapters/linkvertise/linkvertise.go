@@ -30,6 +30,19 @@ var (
 	ErrLVBadProof     = errors.New("invalid proof of work")
 )
 
+// lvEarlyGrace absorbs clock skew between the challenge page's wait and the
+// server's landed_at clock. A POST earlier than this is not skew, it is a
+// script skipping the page — and it burns the session like any bad proof.
+const lvEarlyGrace = 5 * time.Second
+
+// burnSession consumes a session without credit after a definitive
+// verification failure: forged hash, bad proof, premature submit. The user
+// must start over (new session, new clocks, new work). Already-dead
+// sessions stay dead; there is nothing to double-burn.
+func (l *LinkvertiseAds) burnSession(ctx context.Context, sessionToken string) {
+	_, _ = l.store.CompleteLVSession(ctx, sessionToken)
+}
+
 type LinkvertiseAds struct {
 	cfg        *config.LinkvertiseConfig
 	store      *store.Store
@@ -87,12 +100,20 @@ func (l *LinkvertiseAds) Verify(ctx context.Context, userID, sessionToken, lvHas
 	}
 
 	if strings.TrimSpace(l.cfg.APIKey) != "" && strings.TrimSpace(lvHash) != "" {
-		if ok, _ := l.verifyAntiBypass(ctx, lvHash); ok {
+		ok, verr := l.verifyAntiBypass(ctx, lvHash)
+		if ok {
 			return l.complete(ctx, sessionToken, sess.CoinAmount)
 		}
-		// A bad or unverifiable Linkvertise hash is not terminal UNLESS
-		// strict mode is on: then only LV attestation credits, and the
-		// self-contained challenge is disabled entirely.
+		if verr == nil {
+			// Definitive FALSE: Linkvertise disowned this hash (forgery
+			// or stale replay). Burn the session so it cannot be
+			// retried into the fallback path below.
+			l.burnSession(ctx, sessionToken)
+			return adapters.AdVerification{Valid: false, Reason: "linkvertise verification rejected"}, 0, ErrLVAttestFailed
+		}
+		// Transport/config errors are NOT definitive (could be our side
+		// or theirs): fall through to the PoW path, unless strict mode
+		// is on, in which case only LV attestation credits.
 		if l.cfg.RequireHash {
 			return adapters.AdVerification{Valid: false, Reason: "linkvertise verification required"}, 0, ErrLVAttestFailed
 		}
@@ -154,6 +175,12 @@ func powBitsForLanding(cfg *config.LinkvertiseConfig, created time.Time, landed 
 // completes the session. The PoW binds CPU time on the landing page to this
 // exact session: a script that skips the browser must still burn the work,
 // one live session at a time, inside the rate limits.
+//
+// Single-strike rule: a definitive failure (premature submit beyond clock
+// skew, wrong counter) burns the session immediately. There is no retrying
+// a dead session — reopening the link shows "no longer live" and the user
+// must start over with fresh clocks and fresh work. Transport and config
+// errors never burn: those are our fault, not the user's.
 func (l *LinkvertiseAds) VerifyProof(ctx context.Context, userID, sessionToken string, counter uint64) (adapters.AdVerification, int64, error) {
 	if !l.cfg.Enabled {
 		return adapters.AdVerification{Valid: false, Reason: ErrLVNotEnabled.Error()}, 0, ErrLVNotEnabled
@@ -168,13 +195,18 @@ func (l *LinkvertiseAds) VerifyProof(ctx context.Context, userID, sessionToken s
 		return adapters.AdVerification{Valid: false, Reason: err.Error()}, 0, err
 	}
 	if strings.TrimSpace(sess.PowNonce) == "" {
+		// No challenge was ever issued: this POST did not come from the
+		// challenge page at all. Burn it like any other bad proof.
+		l.burnSession(ctx, sessionToken)
 		return adapters.AdVerification{Valid: false, Reason: "no challenge issued"}, 0, ErrLVBadProof
 	}
 	if sess.LandedAt == nil {
+		l.burnSession(ctx, sessionToken)
 		return adapters.AdVerification{Valid: false, Reason: "no landing recorded"}, 0, ErrLVDwellEarly
 	}
-	if elapsed := time.Since(*sess.LandedAt); elapsed < time.Duration(l.cfg.LandDwellSecs)*time.Second {
-		return adapters.AdVerification{Valid: false, Reason: fmt.Sprintf("landing too recent (%.0fs)", elapsed.Seconds())}, 0, ErrLVDwellEarly
+	if elapsed := time.Since(*sess.LandedAt); elapsed < time.Duration(l.cfg.LandDwellSecs)*time.Second-lvEarlyGrace {
+		l.burnSession(ctx, sessionToken)
+		return adapters.AdVerification{Valid: false, Reason: fmt.Sprintf("submitted too early (%.0fs)", elapsed.Seconds())}, 0, ErrLVDwellEarly
 	}
 	if sess.PowAttempts >= l.cfg.PowAttemptsMax {
 		return adapters.AdVerification{Valid: false, Reason: "proof attempts exhausted"}, 0, store.ErrLVAttemptsSpent
@@ -190,6 +222,7 @@ func (l *LinkvertiseAds) VerifyProof(ctx context.Context, userID, sessionToken s
 		if _, berr := l.store.BumpLVPowAttempts(ctx, sessionToken); berr != nil {
 			return adapters.AdVerification{Valid: false, Reason: berr.Error()}, 0, berr
 		}
+		l.burnSession(ctx, sessionToken)
 		return adapters.AdVerification{Valid: false, Reason: "invalid proof of work"}, 0, ErrLVBadProof
 	}
 	return l.complete(ctx, sessionToken, sess.CoinAmount)
@@ -280,10 +313,14 @@ func (l *LinkvertiseAds) verifyAntiBypass(ctx context.Context, hash string) (boo
 	if err != nil {
 		return false, fmt.Errorf("anti-bypass read: %w", err)
 	}
-	if strings.TrimSpace(string(body)) != "TRUE" {
+	switch strings.TrimSpace(string(body)) {
+	case "TRUE":
+		return true, nil
+	case "FALSE":
 		return false, nil
+	default:
+		return false, fmt.Errorf("anti-bypass unexpected response: %q", strings.TrimSpace(string(body)))
 	}
-	return true, nil
 }
 
 func (l *LinkvertiseAds) getLVLinkID(packID string) string {
