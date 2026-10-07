@@ -358,12 +358,16 @@ func writeLinkvertiseChallenge(w http.ResponseWriter, sessionToken, nonce string
 		"coins":          coins,
 		"complete_url":   "/api/linkvertise/complete",
 		"complete_after": completeAfterUnix,
-		"lv_probes": []string{
+		"lv_pair": []string{
 			"https://link-target.net/favicon.ico",
 			"https://linkvertise.com/favicon.ico",
+		},
+		"lv_dep": []string{
 			"https://hcaptcha.com/",
 			"https://googletagmanager.com/",
 			"https://gstatic.com/",
+			"https://inmobi.com/",
+			"https://cloudflareinsights.com/",
 		},
 	})
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -380,8 +384,8 @@ func writeLinkvertiseChallenge(w http.ResponseWriter, sessionToken, nonce string
 		`if(ref&&!/link-target\.net|linkvertise\.com/.test(ref)){el.textContent='Please reach this page through the sponsor link in the app.';return;}` +
 		`if(!crypto.subtle){el.textContent='This step needs a modern secure browser. Please reopen the link and try again.';return;}` +
 		`let lastClean=0,blocked=false;` +
-		`async function probeOne(u){await Promise.race([fetch(u,{method:'HEAD',mode:'no-cors',cache:'no-store'}),new Promise((_,rj)=>setTimeout(()=>rj(new Error('t')),4000))]);}` +
-		`async function probe(){for(const u of d.lv_probes){try{await probeOne(u);}catch(e){blocked=true;return;}}lastClean=Date.now();blocked=false;}` +
+		`async function probeOne(u){for(let a=0;a<2;a++){try{await Promise.race([fetch(u,{method:'HEAD',mode:'no-cors',cache:'no-store'}),new Promise((_,rj)=>setTimeout(()=>rj(new Error('t')),4000))]);return true;}catch(e){await new Promise(r=>setTimeout(r,600));}}return false;}` +
+		`async function probe(){let lv=false;for(const u of d.lv_pair){if(await probeOne(u)){lv=true;break;}}let depFail=0;for(const u of d.lv_dep){if(!(await probeOne(u)))depFail++;}blocked=!lv||depFail>2;if(!blocked)lastClean=Date.now();}` +
 		`await probe();` +
 		`if(blocked){el.textContent='An adblocker is blocking the sponsor flow. Whitelist link-target.net, linkvertise.com and their ad partners, keep them whitelisted, then reload this page.';return;}` +
 		`setInterval(async()=>{await probe();if(blocked){el.textContent='Blocked again — keep link-target.net, linkvertise.com and ad partners whitelisted through the whole process, then reload.';}},2000);` +
