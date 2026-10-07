@@ -185,6 +185,13 @@ func (s *Server) routes() {
 		s.mux.Handle("POST /api/me/coins/linkvertise/start", s.throttleAPI(s.authed(s.handleLinkvertiseStart)))
 		s.mux.Handle("POST /api/me/coins/linkvertise/verify", s.throttleAPI(s.authed(s.handleLinkvertiseVerify)))
 		s.mux.Handle("GET /api/linkvertise/callback", http.HandlerFunc(s.handleLinkvertiseCallback))
+		// Validator-friendly aliases: link shorteners and destination-URL
+		// checkers sometimes probe the parent path. Both return the same
+		// informational 200 as a bare callback hit, with no side effects
+		// and no coin movement. (GET patterns also answer HEAD; net/http
+		// strips the body automatically, so no separate HEAD routes.)
+		s.mux.Handle("GET /api/linkvertise/", http.HandlerFunc(s.handleLinkvertiseInfo))
+		s.mux.Handle("GET /api/linkvertise", http.HandlerFunc(s.handleLinkvertiseInfo))
 	}
 	s.mux.Handle("GET /api/me/linkvertise-packs", s.authed(s.handleLVPacks))
 	s.mux.Handle("GET /api/me/usage", s.authed(s.handleUsage))

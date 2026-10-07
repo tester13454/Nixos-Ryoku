@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"html"
 	"net/http"
 	"strconv"
 	"time"
@@ -111,7 +112,7 @@ func (s *Server) handleLinkvertiseVerify(w http.ResponseWriter, r *http.Request,
 
 func (s *Server) handleLinkvertiseCallback(w http.ResponseWriter, r *http.Request) {
 	if !s.cfg.Linkvertise.Enabled {
-		http.Redirect(w, r, "/", http.StatusFound)
+		writeLinkvertiseLanding(w, "Linkvertise rewards are not enabled on this instance.")
 		return
 	}
 
@@ -122,20 +123,20 @@ func (s *Server) handleLinkvertiseCallback(w http.ResponseWriter, r *http.Reques
 
 	if sessionToken == "" || userID == "" {
 		s.trackLVEvent(r.Context(), userID, "linkvertise_failed", map[string]any{"reason": "missing_params"})
-		http.Redirect(w, r, "/?error=invalid_callback", http.StatusFound)
+		writeLinkvertiseLanding(w, "Linkvertise callback endpoint. Complete a valid Linkvertise flow first: this URL needs session and user_id parameters.")
 		return
 	}
 
 	if status != "completed" {
 		s.trackLVEvent(r.Context(), userID, "linkvertise_failed", map[string]any{"reason": "status_" + status})
-		http.Redirect(w, r, "/?error=incomplete", http.StatusFound)
+		writeLinkvertiseLanding(w, "Linkvertise callback endpoint: session not marked completed. Finish the Linkvertise flow first.")
 		return
 	}
 
 	ver, coins, err := s.lvAds.Verify(r.Context(), userID, sessionToken, hmacSig)
 	if err != nil || !ver.Valid {
 		s.trackLVEvent(r.Context(), userID, "linkvertise_failed", map[string]any{"reason": ver.Reason, "err": err})
-		http.Redirect(w, r, "/?error=verification_failed", http.StatusFound)
+		writeLinkvertiseLanding(w, "Linkvertise callback endpoint: verification failed. Reason: "+ver.Reason)
 		return
 	}
 
@@ -161,6 +162,28 @@ func (s *Server) handleLinkvertiseCallback(w http.ResponseWriter, r *http.Reques
 	})
 
 	http.Redirect(w, r, "/?lv_success=1&coins="+strconv.FormatInt(payout, 10), http.StatusFound)
+}
+
+// handleLinkvertiseInfo serves the validator-friendly landing page for the
+// parent paths and for HEAD probes. Purely informational: no session lookup,
+// no verification, no coin movement.
+func (s *Server) handleLinkvertiseInfo(w http.ResponseWriter, r *http.Request) {
+	writeLinkvertiseLanding(w, "Linkvertise callback endpoint. Complete a valid Linkvertise flow first: this URL needs session and user_id parameters.")
+}
+
+// writeLinkvertiseLanding renders a minimal valid HTML page with 200 OK.
+//
+// Destination-URL validators (Linkvertise's "vibes" check included) fetch the
+// bare target with no query parameters and expect a normal page back. A bare
+// 200 with text/html satisfies that; redirects and API-shaped errors do not.
+func writeLinkvertiseLanding(w http.ResponseWriter, message string) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(`<!doctype html><html lang="en"><head><meta charset="utf-8">` +
+		`<meta name="viewport" content="width=device-width,initial-scale=1">` +
+		`<title>Linkvertise rewards</title></head><body><main>` +
+		`<h1>Linkvertise rewards</h1><p>` + html.EscapeString(message) + `</p>` +
+		`</main></body></html>`))
 }
 
 func (s *Server) findLVPack(packID string) *config.LinkvertiseCoinPack {

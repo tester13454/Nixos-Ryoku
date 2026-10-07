@@ -9,8 +9,11 @@
 # What it provides:
 #   * tailscaled, with its firewall port open (UDP 41641 for WireGuard)
 #   * tailscale0 allowed to reach the platform, and nothing else
-#   * tailscale serve, mounting the platform at https://<magicDNS> so the
-#     browser gets TLS with a real certificate and no port forwarding
+#   * tailscale funnel, mounting the platform at https://<magicDNS> so the
+#     browser gets TLS with a real certificate and no port forwarding.
+#     Funnel (not plain serve) is deliberate: serve is tailnet-only, while
+#     funnel exposes the same hostname on the public internet, which is what
+#     external validators such as Linkvertise require.
 #
 # What it deliberately does NOT do:
 #   * add the platform to networking.firewall.allowedTCPPorts. That is
@@ -63,7 +66,7 @@ in
     # port nothing listens on any more, presenting a working HTTPS URL that only
     # ever returned connection refused.
     systemd.services.tailscale-serve = {
-      description = "Tailscale Serve: expose the web app over HTTPS";
+      description = "Tailscale Funnel: expose the web app on the public internet over HTTPS";
       wantedBy = [ "multi-user.target" ];
       after = [ "tailscaled.service" "platform.service" "network-online.target" ];
       wants = [ "network-online.target" ];
@@ -71,9 +74,9 @@ in
         Type = "oneshot";
         RemainAfterExit = true;
         ExecStart = [
-          "${lib.getExe pkgs.tailscale} serve --https=${toString cfg.servePort} --bg --yes http://127.0.0.1:${toString platformPort}"
+          "${lib.getExe pkgs.tailscale} funnel --https=${toString cfg.servePort} --bg --yes http://127.0.0.1:${toString platformPort}"
         ];
-        ExecStop = "${lib.getExe pkgs.tailscale} serve reset";
+        ExecStop = "${lib.getExe pkgs.tailscale} funnel reset";
       };
     };
 
