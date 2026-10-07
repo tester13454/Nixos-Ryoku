@@ -6,7 +6,9 @@ import (
 	"errors"
 	"html"
 	"net/http"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/mst/charplatform/internal/config"
@@ -45,6 +47,20 @@ func (s *Server) handleLinkvertiseStart(w http.ResponseWriter, r *http.Request, 
 
 	ip := peerIP(r)
 	ua := r.UserAgent()
+
+	// Region gate, resolved server-side from the peer IP through the geo
+	// adapter. Never from a client-supplied country: the geo stub that used
+	// to live in the adapter always returned "" and made this list inert.
+	if allowed := s.cfg.Linkvertise.AllowedCountries; len(allowed) > 0 {
+		country := ""
+		if gt, err := s.geo.Tier(r.Context(), ip); err == nil {
+			country = strings.ToUpper(strings.TrimSpace(gt.Country))
+		}
+		if country == "" || !slices.Contains(allowed, country) {
+			openAIErr(w, http.StatusForbidden, "not available in your region", "geo_blocked")
+			return
+		}
+	}
 
 	redirectURL, sessionToken, err := s.lvAds.IssueToken(r.Context(), u.ID, req.PackID, ip, ua, req.AnubisToken)
 	if err != nil {
@@ -118,8 +134,7 @@ func (s *Server) handleLinkvertiseCallback(w http.ResponseWriter, r *http.Reques
 
 	sessionToken := r.URL.Query().Get("session")
 	userID := r.URL.Query().Get("user_id")
-	status := r.URL.Query().Get("status")
-	hmacSig := r.URL.Query().Get("hmac")
+	lvHash := r.URL.Query().Get("hash")
 
 	if sessionToken == "" || userID == "" {
 		s.trackLVEvent(r.Context(), userID, "linkvertise_failed", map[string]any{"reason": "missing_params"})
@@ -127,21 +142,17 @@ func (s *Server) handleLinkvertiseCallback(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	if status != "completed" {
-		s.trackLVEvent(r.Context(), userID, "linkvertise_failed", map[string]any{"reason": "status_" + status})
-		writeLinkvertiseLanding(w, "Linkvertise callback endpoint: session not marked completed. Finish the Linkvertise flow first.")
-		return
-	}
-
-	ver, coins, err := s.lvAds.Verify(r.Context(), userID, sessionToken, hmacSig)
+	ver, coins, err := s.lvAds.Verify(r.Context(), userID, sessionToken, lvHash)
 	if err != nil || !ver.Valid {
 		s.trackLVEvent(r.Context(), userID, "linkvertise_failed", map[string]any{"reason": ver.Reason, "err": err})
 		writeLinkvertiseLanding(w, "Linkvertise callback endpoint: verification failed. Reason: "+ver.Reason)
 		return
 	}
 
-	// Credit coins
-	gt := s.gate.GeoTier(r.Context(), &domain.User{ID: userID}, "")
+	// Price the payout from the peer IP resolved right now, not from any
+	// stored or self-declared country: the multiplier must reflect the
+	// market the view actually came from.
+	gt := s.gate.GeoTier(r.Context(), &domain.User{ID: userID}, peerIP(r))
 	payout := int64(float64(coins) * gt.Multiplier)
 	if payout < 1 {
 		payout = 1

@@ -2,14 +2,12 @@ package linkvertise
 
 import (
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
-	"strconv"
+	"strings"
 	"time"
 
 	"github.com/mst/charplatform/internal/adapters"
@@ -22,6 +20,9 @@ var (
 	ErrLVInvalidPack  = errors.New("invalid coin pack")
 	ErrLVCallbackFail = errors.New("callback verification failed")
 	ErrLVGeoBlocked   = errors.New("linkvertise not available in your region")
+	ErrLVNoAttest     = errors.New("missing linkvertise completion proof")
+	ErrLVAttestFailed = errors.New("linkvertise completion proof rejected")
+	ErrLVNoAPIToken   = errors.New("linkvertise API token not configured")
 )
 
 type LinkvertiseAds struct {
@@ -43,26 +44,32 @@ func (l *LinkvertiseAds) IssueToken(ctx context.Context, userID, packID, ip, ua,
 		return "", "", ErrLVNotEnabled
 	}
 
-	// Geo check: compare user's IP-derived country against AllowedCountries if configured
-	if len(l.cfg.AllowedCountries) > 0 {
-		country := l.getCountryFromIP(ctx, ip)
-		if country != "" && !contains(l.cfg.AllowedCountries, country) {
-			return "", "", ErrLVGeoBlocked
-		}
-	}
-
+	// Geo gating lives in the API handler, which owns the geo adapter.
+	// This adapter only mints and verifies sessions.
 	sess, err := l.store.CreateLVSession(ctx, userID, packID, l.getLVLinkID(packID), ip, ua, anubisToken, l.cfg)
 	if err != nil {
 		return "", "", err
 	}
 
-	redirectURL := fmt.Sprintf("%s/%s?session=%s&user_id=%s&hmac=%s&status=completed",
-		l.cfg.BaseURL, sess.LVLinkID, url.QueryEscape(sess.SessionToken), url.QueryEscape(userID),
-		url.QueryEscape(sess.HMACSignature))
+	// Identifiers only. No secret travels to the browser: Linkvertise
+	// forwards the query string to our destination URL, and anything in it
+	// is attacker-visible. Proof of ad completion comes from Linkvertise
+	// itself (the ?hash it appends when anti-bypass is enabled on the
+	// Target-Link), verified server-to-server in Verify.
+	redirectURL := fmt.Sprintf("%s/%s?session=%s&user_id=%s",
+		l.cfg.BaseURL, sess.LVLinkID, url.QueryEscape(sess.SessionToken), url.QueryEscape(userID))
 	return redirectURL, sess.SessionToken, nil
 }
 
-func (l *LinkvertiseAds) Verify(ctx context.Context, userID, sessionToken, hmacSig string) (adapters.AdVerification, int64, error) {
+// Verify credits nothing itself; it only establishes that the callback
+// represents a real completed ad flow. Checks run cheap-first so a forged or
+// premature callback is rejected without spending a Linkvertise API call:
+//
+//  1. session exists, belongs to userID, not expired
+//  2. server-side dwell (now - created_at) meets the minimum
+//  3. Linkvertise anti-bypass hash verifies against their API (fail closed)
+//  4. atomic single-use completion
+func (l *LinkvertiseAds) Verify(ctx context.Context, userID, sessionToken, lvHash string) (adapters.AdVerification, int64, error) {
 	if !l.cfg.Enabled {
 		return adapters.AdVerification{Valid: false, Reason: ErrLVNotEnabled.Error()}, 0, ErrLVNotEnabled
 	}
@@ -76,13 +83,25 @@ func (l *LinkvertiseAds) Verify(ctx context.Context, userID, sessionToken, hmacS
 		return adapters.AdVerification{Valid: false, Reason: "session owner mismatch"}, 0, errors.New("owner mismatch")
 	}
 
-	if !verifyLVToken(l.cfg.CallbackSecret, userID, sessionToken, sess.CoinAmount, hmacSig) {
-		return adapters.AdVerification{Valid: false, Reason: "invalid signature"}, 0, store.ErrLVInvalidHMAC
+	if time.Now().After(sess.ExpiresAt) {
+		return adapters.AdVerification{Valid: false, Reason: "session expired"}, 0, store.ErrLVSessionExpired
 	}
 
 	elapsed := time.Since(sess.CreatedAt)
 	if elapsed < time.Duration(l.cfg.MinDwellSecs)*time.Second {
 		return adapters.AdVerification{Valid: false, Reason: fmt.Sprintf("dwell time must be at least %d seconds (elapsed %.0fs)", l.cfg.MinDwellSecs, elapsed.Seconds())}, 0, fmt.Errorf("dwell time too short")
+	}
+
+	if strings.TrimSpace(lvHash) == "" {
+		return adapters.AdVerification{Valid: false, Reason: "missing completion proof"}, 0, ErrLVNoAttest
+	}
+
+	if ok, verr := l.verifyAntiBypass(ctx, lvHash); verr != nil || !ok {
+		reason := "completion proof rejected"
+		if verr != nil {
+			reason = verr.Error()
+		}
+		return adapters.AdVerification{Valid: false, Reason: reason}, 0, ErrLVAttestFailed
 	}
 
 	_, err = l.store.CompleteLVSession(ctx, sessionToken)
@@ -93,33 +112,40 @@ func (l *LinkvertiseAds) Verify(ctx context.Context, userID, sessionToken, hmacS
 	return adapters.AdVerification{Valid: true, Network: "linkvertise"}, sess.CoinAmount, nil
 }
 
+// verifyAntiBypass checks the ?hash Linkvertise appended to our destination
+// URL against their verification API. TRUE (consumed server-side, valid ~10s)
+// is the only accept; every other outcome, including transport failure,
+// rejects. Fail closed: an unverifiable proof must never mint coins.
+func (l *LinkvertiseAds) verifyAntiBypass(ctx context.Context, hash string) (bool, error) {
+	if strings.TrimSpace(l.cfg.APIKey) == "" {
+		return false, ErrLVNoAPIToken
+	}
+	endpoint := strings.TrimRight(l.cfg.VerifyURL, "/")
+	reqURL := endpoint + "?token=" + url.QueryEscape(l.cfg.APIKey) + "&hash=" + url.QueryEscape(hash)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, reqURL, nil)
+	if err != nil {
+		return false, fmt.Errorf("anti-bypass request: %w", err)
+	}
+	resp, err := l.httpClient.Do(req)
+	if err != nil {
+		return false, fmt.Errorf("anti-bypass call: %w", err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64))
+	if err != nil {
+		return false, fmt.Errorf("anti-bypass read: %w", err)
+	}
+	if strings.TrimSpace(string(body)) != "TRUE" {
+		return false, nil
+	}
+	return true, nil
+}
+
 func (l *LinkvertiseAds) getLVLinkID(packID string) string {
 	for _, p := range l.cfg.CoinPacks {
 		if p.ID == packID {
 			return p.LVLinkID
 		}
 	}
-	return ""
-}
-
-func verifyLVToken(secret, userID, token string, coins int64, providedSig string) bool {
-	mac := hmac.New(sha256.New, []byte(secret))
-	mac.Write([]byte(userID + "|" + token + "|" + strconv.FormatInt(coins, 10)))
-	expected := hex.EncodeToString(mac.Sum(nil))
-	return hmac.Equal([]byte(expected), []byte(providedSig))
-}
-
-func contains(list []string, item string) bool {
-	for _, s := range list {
-		if s == item {
-			return true
-		}
-	}
-	return false
-}
-
-func (l *LinkvertiseAds) getCountryFromIP(ctx context.Context, ip string) string {
-	// Simplified: in production, wire to an actual GeoPort (e.g. ip2location, MaxMind)
-	// For now, return empty string (allow all)
 	return ""
 }

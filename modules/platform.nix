@@ -294,7 +294,13 @@ in
 
     linkvertise = {
       enable = lib.mkOption { type = lib.types.bool; default = false; description = "Enable Linkvertise free coins"; };
-      apiKey = lib.mkOption { type = lib.types.str; default = ""; description = "Linkvertise API key"; };
+      apiKey = lib.mkOption { type = lib.types.str; default = ""; description = "Linkvertise anti-bypass auth token from the publisher dashboard (literal fallback; prefer apiKeyFile)"; };
+      apiKeyFile = lib.mkOption {
+        type = lib.types.nullOr lib.types.path;
+        default = null;
+        description = "File holding the Linkvertise anti-bypass auth token. Not auto-generated: paste the token from the Linkvertise dashboard.";
+      };
+      verifyUrl = lib.mkOption { type = lib.types.str; default = "https://publisher.linkvertise.com/api/v1/anti_bypassing"; description = "Linkvertise anti-bypass verification endpoint"; };
       callbackSecret = lib.mkOption { type = lib.types.str; default = ""; description = "HMAC secret for callback verification (literal fallback; prefer callbackSecretFile)"; };
       callbackSecretFile = lib.mkOption {
         type = lib.types.path;
@@ -686,6 +692,8 @@ in
           "PLATFORM_COINS_ENABLED=${if cfg.coinsEnabled then "1" else "0"}"
           "PLATFORM_LV_ENABLED=${if cfg.linkvertise.enable then "1" else "0"}"
           "PLATFORM_LV_API_KEY=${cfg.linkvertise.apiKey}"
+          "PLATFORM_LV_VERIFY_URL=${cfg.linkvertise.verifyUrl}"
+        ] ++ lib.optional (cfg.linkvertise.apiKeyFile != null) "PLATFORM_LV_API_KEY_FILE=${cfg.linkvertise.apiKeyFile}" ++ [
           "PLATFORM_LV_CALLBACK_SECRET=${cfg.linkvertise.callbackSecret}"
           "PLATFORM_LV_CALLBACK_SECRET_FILE=${cfg.linkvertise.callbackSecretFile}"
           "PLATFORM_LV_BASE_URL=${cfg.linkvertise.baseUrl}"

@@ -10,6 +10,7 @@ import (
 type LinkvertiseConfig struct {
 	Enabled          bool
 	APIKey           string
+	VerifyURL        string
 	BaseURL          string
 	CallbackSecret   string
 	MinDwellSecs     int
@@ -46,7 +47,8 @@ func loadLinkvertiseConfig() LinkvertiseConfig {
 
 	return LinkvertiseConfig{
 		Enabled:          getEnvBool("PLATFORM_LV_ENABLED", false),
-		APIKey:           getEnv("PLATFORM_LV_API_KEY", ""),
+		APIKey:           secretFrom("PLATFORM_LV_API_KEY_FILE", "PLATFORM_LV_API_KEY"),
+		VerifyURL:        getEnv("PLATFORM_LV_VERIFY_URL", "https://publisher.linkvertise.com/api/v1/anti_bypassing"),
 		BaseURL:          getEnv("PLATFORM_LV_BASE_URL", "https://linkvertise.com"),
 		CallbackSecret:   secretFrom("PLATFORM_LV_CALLBACK_SECRET_FILE", "PLATFORM_LV_CALLBACK_SECRET"),
 		MinDwellSecs:     getEnvInt("PLATFORM_LV_MIN_DWELL", 30),

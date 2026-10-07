@@ -1,6 +1,32 @@
 # Linkvertise Free Coins Integration with Anubis Anti-Bot Protection
 
-## Overview
+## REVISION (2026-10-07): client-HMAC design removed — Linkvertise anti-bypass instead
+
+An earlier revision pre-computed an HMAC, embedded it in the redirect URL,
+and required it back at the callback. That destroyed the security boundary:
+the browser received a valid signature before seeing any ad, so anyone could
+wait out the dwell timer and call the callback directly. The HMAC is gone
+from the client flow. Proof of ad completion now comes from Linkvertise
+itself:
+
+1. `start` returns identifiers only:
+   `https://link-target.net/<id>?session=<token>&user_id=<uid>` — no secrets.
+2. Anti-bypass must be enabled on the LV **Target-Link**. After the ad flow,
+   Linkvertise appends `?hash=<64-char>` (valid ~10s, single-verify) to our
+   destination URL.
+3. The callback verifies that hash server-to-server:
+   `POST https://publisher.linkvertise.com/api/v1/anti_bypassing?token=<auth-token>&hash=<hash>`
+   and only accepts a literal `TRUE`. Transport failure, `FALSE`, or a
+   missing API token all fail **closed** (no coins).
+4. Remaining gates (unchanged): session ownership, expiry, server-side dwell
+   (`now - created_at >= 30s`), atomic single-use completion, one live
+   session per user (older sessions invalidated on `start`), hourly/daily
+   rate limits, IP-derived payout tier, loopback-only proxy header trust.
+5. Reviewer note on session caps was stale: the invalidate-on-create block
+   is present in `store_linkvertise.go`. Registration self-declared-country
+   was already fixed; the callback additionally prices from the live peer IP.
+
+## Overview (original)
 Add a "Earn Free Coins" flow using Linkvertise rewarded links with Anubis challenge for anti-headless-browser/bot protection.
 
 ## Architecture
