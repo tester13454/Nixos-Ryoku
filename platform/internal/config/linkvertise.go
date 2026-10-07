@@ -16,6 +16,8 @@ type LinkvertiseConfig struct {
 	MinDwellSecs     int
 	SessionTTL       time.Duration
 	PowBits          int
+	PowBitsFast      int
+	FastLandingSecs  int
 	LandDwellSecs    int
 	PowAttemptsMax   int
 	RateLimitHour    int
@@ -57,6 +59,8 @@ func loadLinkvertiseConfig() LinkvertiseConfig {
 		MinDwellSecs:     getEnvInt("PLATFORM_LV_MIN_DWELL", 30),
 		SessionTTL:       time.Duration(getEnvInt("PLATFORM_LV_SESSION_TTL_MIN", 10)) * time.Minute,
 		PowBits:          getEnvInt("PLATFORM_LV_POW_BITS", 21),
+		PowBitsFast:      getEnvInt("PLATFORM_LV_POW_BITS_FAST", 24),
+		FastLandingSecs:  getEnvInt("PLATFORM_LV_FAST_LANDING_SECS", 15),
 		LandDwellSecs:    getEnvInt("PLATFORM_LV_LAND_DWELL", 20),
 		PowAttemptsMax:   getEnvInt("PLATFORM_LV_POW_ATTEMPTS", 10),
 		RateLimitHour:    getEnvInt("PLATFORM_LV_RATE_HOUR", 3),

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/mst/charplatform/internal/config"
 )
@@ -75,8 +76,7 @@ func TestVerifyAntiBypassNoKeyClosed(t *testing.T) {
 	}
 }
 
-func TestCheckProofRoundTrip(t *testing.T) {
-	const nonce = "00112233445566778899aabbccddeeff"
+func TestCheckProofRoundTrip(t *testing.T) {	const nonce = "00112233445566778899aabbccddeeff"
 	const bits = 12
 	var found uint64
 	foundIt := false
@@ -104,5 +104,24 @@ func TestCheckProofRoundTrip(t *testing.T) {
 	}
 	if CheckProof("", 0, bits) || CheckProof(nonce, 0, 0) || CheckProof(nonce, 0, 999) {
 		t.Fatalf("malformed inputs must be rejected")
+	}
+}
+
+func TestPowBitsForLanding(t *testing.T) {
+	cfg := &config.LinkvertiseConfig{PowBits: 21, PowBitsFast: 24, FastLandingSecs: 15}
+	created := time.Now()
+	// Instant landing (adblock-pass signature) earns the expensive proof.
+	fast := created.Add(5 * time.Second)
+	if got := powBitsForLanding(cfg, created, &fast); got != 24 {
+		t.Fatalf("fast landing bits = %d, want 24", got)
+	}
+	// Normal landing keeps base cost.
+	slow := created.Add(45 * time.Second)
+	if got := powBitsForLanding(cfg, created, &slow); got != 21 {
+		t.Fatalf("slow landing bits = %d, want 21", got)
+	}
+	// Missing stamp falls back to base, never zero.
+	if got := powBitsForLanding(cfg, created, nil); got != 21 {
+		t.Fatalf("nil landing bits = %d, want 21", got)
 	}
 }

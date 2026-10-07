@@ -84,6 +84,28 @@ New dependency-free module `client/src/interface/adblock.ts`:
 - `store_linkvertise_test.go`: landed set-once, attempt counting,
   single-live-session tests
 
+## 7. Per-site-exception workaround + adaptive difficulty (2026-10-07)
+
+**Attack:** adblocker disabled for OUR site only. Our probes run under our
+site's exception, so they pass; the blocker re-engages on Linkvertise's
+site. Client probes fundamentally cannot observe another site's filter
+rules, so this is closed server-side:
+
+- **Adaptive PoW difficulty** (migration `0022`, `pow_bits` column):
+  `MarkLVLanded` → `Challenge` order guarantees the landing timestamp
+  exists before pricing. Landing within `FastLandingSecs` (15s) of start —
+  the adblock instant-pass signature, since a real funnel takes far
+  longer — earns 24-bit proof (~15–60s CPU); normal landings keep 21 bits
+  (~1–2s). Bits are stored at issuance; reloading can't downgrade.
+  Verified live: instant landing → 24-bit challenge → 16.5s solve → paid.
+- **Fast-landing telemetry**: `linkvertise_fast_landing` events carry
+  elapsed seconds, so prevalence is measurable and thresholds tunable.
+- **LV anti-bypass token (optional fast path)**: dashboard sidebar →
+  Anti-Bypass (or Settings → check Anti-Bypassing), copy the token, hand
+  it over for `/etc/secrets/` — NOT in chat/commit. Code already verifies
+  `?hash` server-to-server when configured; until then the PoW path above
+  is the gate. Anti-bypass only works on Target-Links, never Paste-Links.
+
 ## 6. Verification performed
 
 - Early GET → "too early" landing, no timer started

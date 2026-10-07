@@ -45,6 +45,7 @@ type LinkvertiseSession struct {
 	AnubisVerified bool
 	PowNonce       string
 	PowIssuedAt    *time.Time
+	PowBits        int
 	LandedAt       *time.Time
 	PowAttempts    int
 }
@@ -118,12 +119,12 @@ func (s *Store) GetLVSession(ctx context.Context, token string) (*LinkvertiseSes
 		`SELECT id::text, user_id::text, coin_amount, coin_pack_id, lv_link_id,
 		        session_token, hmac_signature, created_at, expires_at, completed_at,
 		        ip_address, user_agent, anubis_verified, COALESCE(pow_nonce, ''), pow_issued_at,
-		        lv_landed_at, COALESCE(pow_attempts, 0)
+		        lv_landed_at, COALESCE(pow_attempts, 0), COALESCE(pow_bits, 0)
 		 FROM linkvertise_sessions WHERE session_token = $1`, token).
 		Scan(&sess.ID, &sess.UserID, &sess.CoinAmount, &sess.CoinPackID, &sess.LVLinkID,
 			&sess.SessionToken, &sess.HMACSignature, &sess.CreatedAt, &sess.ExpiresAt,
 			&completedAt, &ip, &sess.UserAgent, &sess.AnubisVerified,
-			&sess.PowNonce, &powIssuedAt, &landedAt, &sess.PowAttempts)
+			&sess.PowNonce, &powIssuedAt, &landedAt, &sess.PowAttempts, &sess.PowBits)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrLVSessionNotFound
 	}
@@ -146,28 +147,30 @@ func (s *Store) GetLVSession(ctx context.Context, token string) (*LinkvertiseSes
 }
 
 // SetLVPowChallenge issues the proof-of-work nonce for a session, once: a
-// second call returns the existing nonce rather than minting a fresh one, so
-// reloading the challenge page cannot farm nonces.
-func (s *Store) SetLVPowChallenge(ctx context.Context, token string) (nonce string, issued time.Time, err error) {
+// second call returns the existing nonce AND the stored difficulty rather
+// than minting fresh ones, so reloading the challenge page cannot farm
+// nonces or downgrade difficulty.
+func (s *Store) SetLVPowChallenge(ctx context.Context, token string, bits int) (nonce string, issued time.Time, keptBits int, err error) {
 	raw := make([]byte, 16)
 	if _, err := rand.Read(raw); err != nil {
-		return "", time.Time{}, fmt.Errorf("pow nonce: %w", err)
+		return "", time.Time{}, 0, fmt.Errorf("pow nonce: %w", err)
 	}
 	nonce = hex.EncodeToString(raw)
 	err = s.pool.QueryRow(ctx,
 		`UPDATE linkvertise_sessions
 		    SET pow_nonce = COALESCE(pow_nonce, $2),
-		        pow_issued_at = COALESCE(pow_issued_at, now())
+		        pow_issued_at = COALESCE(pow_issued_at, now()),
+		        pow_bits = CASE WHEN pow_nonce IS NULL THEN $3 ELSE pow_bits END
 		  WHERE session_token = $1 AND completed_at IS NULL AND expires_at > now()
-		  RETURNING pow_nonce, pow_issued_at`,
-		token, nonce).Scan(&nonce, &issued)
+		  RETURNING pow_nonce, pow_issued_at, pow_bits`,
+		token, nonce, bits).Scan(&nonce, &issued, &keptBits)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", time.Time{}, ErrLVSessionCompleted
+		return "", time.Time{}, 0, ErrLVSessionCompleted
 	}
 	if err != nil {
-		return "", time.Time{}, fmt.Errorf("set pow challenge: %w", err)
+		return "", time.Time{}, 0, fmt.Errorf("set pow challenge: %w", err)
 	}
-	return 	nonce, issued, nil
+	return nonce, issued, keptBits, nil
 }
 
 // MarkLVLanded records the first callback hit carrying a live session token,

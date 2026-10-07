@@ -313,6 +313,8 @@ in
       baseUrl = lib.mkOption { type = lib.types.str; default = "https://link-target.net"; description = "Linkvertise link host (links live on link-target.net)"; };
       minDwellSeconds = lib.mkOption { type = lib.types.int; default = 30; description = "Minimum seconds on Linkvertise page"; };
       powBits = lib.mkOption { type = lib.types.int; default = 21; description = "Proof-of-work difficulty (leading zero bits) for the claim challenge page"; };
+      powBitsFast = lib.mkOption { type = lib.types.int; default = 24; description = "PoW difficulty for instant landings (adblock instant-pass signature)"; };
+      fastLandingSecs = lib.mkOption { type = lib.types.int; default = 15; description = "Start-to-landing interval below which the expensive proof applies"; };
       landDwellSeconds = lib.mkOption { type = lib.types.int; default = 20; description = "Minimum seconds between first callback landing and completion"; };
       powAttemptsMax = lib.mkOption { type = lib.types.int; default = 10; description = "Failed proof submissions allowed per session before it dies"; };
       sessionTTLMinutes = lib.mkOption { type = lib.types.int; default = 10; description = "Session TTL in minutes"; };
@@ -702,6 +704,8 @@ in
           "PLATFORM_LV_BASE_URL=${cfg.linkvertise.baseUrl}"
           "PLATFORM_LV_MIN_DWELL=${toString cfg.linkvertise.minDwellSeconds}"
           "PLATFORM_LV_POW_BITS=${toString cfg.linkvertise.powBits}"
+          "PLATFORM_LV_POW_BITS_FAST=${toString cfg.linkvertise.powBitsFast}"
+          "PLATFORM_LV_FAST_LANDING_SECS=${toString cfg.linkvertise.fastLandingSecs}"
           "PLATFORM_LV_LAND_DWELL=${toString cfg.linkvertise.landDwellSeconds}"
           "PLATFORM_LV_POW_ATTEMPTS=${toString cfg.linkvertise.powAttemptsMax}"
           "PLATFORM_LV_SESSION_TTL_MIN=${toString cfg.linkvertise.sessionTTLMinutes}"

@@ -192,25 +192,10 @@ func (s *Server) handleLinkvertiseCallback(w http.ResponseWriter, r *http.Reques
 
 	// Anything that is not an immediately-creditable session falls through
 	// to the proof-of-work challenge: already-completed, expired, unknown
-	// and too-early sessions get an explanatory page, live sessions get a
-	// challenge that burns real CPU time in the browser before coins move.
-	if errors.Is(err, store.ErrLVSessionNotFound) ||
-		errors.Is(err, store.ErrLVSessionCompleted) ||
-		errors.Is(err, store.ErrLVSessionExpired) {
-		s.trackLVEvent(r.Context(), userID, "linkvertise_failed", map[string]any{"reason": ver.Reason})
-		writeLinkvertiseLanding(w, "Linkvertise callback endpoint: "+ver.Reason+". Start a new reward from the app to try again.")
-		return
-	}
-	nonce, bits, cerr := s.lvAds.Challenge(r.Context(), userID, sessionToken)
-	if cerr != nil {
-		s.trackLVEvent(r.Context(), userID, "linkvertise_failed", map[string]any{"reason": ver.Reason})
-		writeLinkvertiseLanding(w, "Linkvertise callback endpoint: "+ver.Reason+". Start a new reward from the app to try again.")
-		return
-	}
-	// Referrer screen + landing stamp, in that order: only traffic that
-	// plausibly came through the Linkvertise round-trip starts the
-	// completion clock. Bypass-service and forged hits get the info page
-	// with no timer started and no nonce usable for credit.
+	// and too-early sessions get an explanatory page. Order matters for
+	// live sessions: referrer screen first (bypass traffic gets no timer),
+	// then the landing stamp, then the challenge (which prices difficulty
+	// off that stamp: instant landings earn the expensive proof).
 	if !lvReferrerAllowed(r) {
 		s.trackLVEvent(r.Context(), userID, "linkvertise_failed", map[string]any{"reason": "bad_referrer"})
 		writeLinkvertiseLanding(w, "Linkvertise callback endpoint: reach this page through the sponsor link in the app. Start a new reward to try again.")
@@ -221,6 +206,19 @@ func (s *Server) handleLinkvertiseCallback(w http.ResponseWriter, r *http.Reques
 		s.trackLVEvent(r.Context(), userID, "linkvertise_failed", map[string]any{"reason": "land_failed"})
 		writeLinkvertiseLanding(w, "Linkvertise callback endpoint: session is no longer live. Start a new reward from the app to try again.")
 		return
+	}
+	nonce, bits, cerr := s.lvAds.Challenge(r.Context(), userID, sessionToken)
+	if cerr != nil {
+		s.trackLVEvent(r.Context(), userID, "linkvertise_failed", map[string]any{"reason": ver.Reason})
+		writeLinkvertiseLanding(w, "Linkvertise callback endpoint: "+ver.Reason+". Start a new reward from the app to try again.")
+		return
+	}
+	if sess, serr := s.store.GetLVSession(r.Context(), sessionToken); serr == nil {
+		if landed.Sub(sess.CreatedAt) < time.Duration(s.cfg.Linkvertise.FastLandingSecs)*time.Second {
+			s.trackLVEvent(r.Context(), userID, "linkvertise_fast_landing", map[string]any{
+				"elapsed_s": landed.Sub(sess.CreatedAt).Seconds(), "bits": bits,
+			})
+		}
 	}
 	// The page may submit only after the landing dwell has passed; the
 	// server re-checks this on POST, so waiting here is honesty, not trust.

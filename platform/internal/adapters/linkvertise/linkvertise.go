@@ -98,19 +98,50 @@ func (l *LinkvertiseAds) Verify(ctx context.Context, userID, sessionToken, lvHas
 }
 
 // Challenge issues (or re-returns) the proof-of-work nonce for a live
-// session. The landing page embeds it and solves it in the browser.
+// session. Difficulty is adaptive: a callback landing seconds after start
+// is the adblock instant-pass signature (a real Linkvertise funnel takes
+// far longer), so it earns the expensive challenge; normal landings keep
+// base cost. The bits are stored on the session at issuance, so reloading
+// cannot downgrade them.
 func (l *LinkvertiseAds) Challenge(ctx context.Context, userID, sessionToken string) (nonce string, bits int, err error) {
 	if !l.cfg.Enabled {
 		return "", 0, ErrLVNotEnabled
 	}
-	if _, err := l.loadLiveSession(ctx, userID, sessionToken); err != nil {
-		return "", 0, err
-	}
-	nonce, _, err = l.store.SetLVPowChallenge(ctx, sessionToken)
+	sess, err := l.loadLiveSession(ctx, userID, sessionToken)
 	if err != nil {
 		return "", 0, err
 	}
-	return nonce, l.cfg.PowBits, nil
+	bits = powBitsForLanding(l.cfg, sess.CreatedAt, sess.LandedAt)
+	nonce, _, keptBits, err := l.store.SetLVPowChallenge(ctx, sessionToken, bits)
+	if err != nil {
+		return "", 0, err
+	}
+	return nonce, keptBits, nil
+}
+
+// powBitsForLanding picks the challenge difficulty. No landing timestamp
+// yet (shouldn't happen on the challenge path, which stamps first) falls
+// back to base cost. Bounds keep a misconfigured deploy from minting an
+// impossible (or trivial) challenge.
+func powBitsForLanding(cfg *config.LinkvertiseConfig, created time.Time, landed *time.Time) int {
+	base := cfg.PowBits
+	if base < 1 {
+		base = 1
+	}
+	if landed == nil {
+		return base
+	}
+	fast := cfg.PowBitsFast
+	if fast < base {
+		fast = base
+	}
+	if fast > 26 {
+		fast = 26
+	}
+	if landed.Sub(created) < time.Duration(cfg.FastLandingSecs)*time.Second {
+		return fast
+	}
+	return base
 }
 
 // VerifyProof validates a solved proof-of-work and, only then, atomically
@@ -137,7 +168,14 @@ func (l *LinkvertiseAds) VerifyProof(ctx context.Context, userID, sessionToken s
 	if sess.PowAttempts >= l.cfg.PowAttemptsMax {
 		return adapters.AdVerification{Valid: false, Reason: "proof attempts exhausted"}, 0, store.ErrLVAttemptsSpent
 	}
-	if !CheckProof(sess.PowNonce, counter, l.cfg.PowBits) {
+	// The difficulty is the one stored at challenge issuance, never the
+	// current config: rotating knobs must not retro-fix or retro-break a
+	// live challenge, and the stored value is what the page was told.
+	bits := sess.PowBits
+	if bits <= 0 {
+		bits = l.cfg.PowBits
+	}
+	if !CheckProof(sess.PowNonce, counter, bits) {
 		if _, berr := l.store.BumpLVPowAttempts(ctx, sessionToken); berr != nil {
 			return adapters.AdVerification{Valid: false, Reason: berr.Error()}, 0, berr
 		}
