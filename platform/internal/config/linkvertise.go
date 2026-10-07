@@ -25,11 +25,11 @@ type LinkvertiseConfig struct {
 }
 
 type LinkvertiseCoinPack struct {
-	ID       string
-	Coins    int64
-	LVLinkID string
-	Label    string
-	MinAds   int
+	ID       string `json:"id"`
+	Coins    int64  `json:"coins"`
+	LVLinkID string `json:"lvLinkId"`
+	Label    string `json:"label"`
+	MinAds   int    `json:"minAds"`
 }
 
 func loadLinkvertiseConfig() LinkvertiseConfig {
