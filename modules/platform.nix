@@ -317,6 +317,7 @@ in
       fastLandingSecs = lib.mkOption { type = lib.types.int; default = 15; description = "Start-to-landing interval below which the expensive proof applies"; };
       landDwellSeconds = lib.mkOption { type = lib.types.int; default = 20; description = "Minimum seconds between first callback landing and completion"; };
       powAttemptsMax = lib.mkOption { type = lib.types.int; default = 10; description = "Failed proof submissions allowed per session before it dies"; };
+      requireHash = lib.mkOption { type = lib.types.bool; default = false; description = "Strict mode: only a verified Linkvertise anti-bypass hash credits (disables the PoW fallback). Enable only with the API token configured."; };
       sessionTTLMinutes = lib.mkOption { type = lib.types.int; default = 10; description = "Session TTL in minutes"; };
       rateLimitHour = lib.mkOption { type = lib.types.int; default = 3; description = "Max sessions per hour per user"; };
       rateLimitDay = lib.mkOption { type = lib.types.int; default = 10; description = "Max sessions per day per user"; };
@@ -708,6 +709,7 @@ in
           "PLATFORM_LV_FAST_LANDING_SECS=${toString cfg.linkvertise.fastLandingSecs}"
           "PLATFORM_LV_LAND_DWELL=${toString cfg.linkvertise.landDwellSeconds}"
           "PLATFORM_LV_POW_ATTEMPTS=${toString cfg.linkvertise.powAttemptsMax}"
+          "PLATFORM_LV_REQUIRE_HASH=${if cfg.linkvertise.requireHash then "1" else "0"}"
           "PLATFORM_LV_SESSION_TTL_MIN=${toString cfg.linkvertise.sessionTTLMinutes}"
           "PLATFORM_LV_RATE_HOUR=${toString cfg.linkvertise.rateLimitHour}"
           "PLATFORM_LV_RATE_DAY=${toString cfg.linkvertise.rateLimitDay}"

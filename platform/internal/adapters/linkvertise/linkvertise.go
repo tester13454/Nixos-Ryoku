@@ -90,9 +90,15 @@ func (l *LinkvertiseAds) Verify(ctx context.Context, userID, sessionToken, lvHas
 		if ok, _ := l.verifyAntiBypass(ctx, lvHash); ok {
 			return l.complete(ctx, sessionToken, sess.CoinAmount)
 		}
-		// A bad or unverifiable Linkvertise hash is not terminal: the
-		// session falls through to the proof-of-work challenge below,
-		// which needs no cooperation from Linkvertise at all.
+		// A bad or unverifiable Linkvertise hash is not terminal UNLESS
+		// strict mode is on: then only LV attestation credits, and the
+		// self-contained challenge is disabled entirely.
+		if l.cfg.RequireHash {
+			return adapters.AdVerification{Valid: false, Reason: "linkvertise verification required"}, 0, ErrLVAttestFailed
+		}
+	}
+	if l.cfg.RequireHash {
+		return adapters.AdVerification{Valid: false, Reason: "linkvertise verification required"}, 0, ErrLVNoAttest
 	}
 	return adapters.AdVerification{Valid: false, Reason: "proof of work required"}, 0, ErrLVNoAttest
 }
@@ -151,6 +157,11 @@ func powBitsForLanding(cfg *config.LinkvertiseConfig, created time.Time, landed 
 func (l *LinkvertiseAds) VerifyProof(ctx context.Context, userID, sessionToken string, counter uint64) (adapters.AdVerification, int64, error) {
 	if !l.cfg.Enabled {
 		return adapters.AdVerification{Valid: false, Reason: ErrLVNotEnabled.Error()}, 0, ErrLVNotEnabled
+	}
+	// Strict mode: the PoW path does not exist. Only a verified
+	// Linkvertise hash (handled in Verify) can credit.
+	if l.cfg.RequireHash {
+		return adapters.AdVerification{Valid: false, Reason: "linkvertise verification required"}, 0, ErrLVAttestFailed
 	}
 	sess, err := l.loadLiveSession(ctx, userID, sessionToken)
 	if err != nil {

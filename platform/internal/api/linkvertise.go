@@ -196,6 +196,13 @@ func (s *Server) handleLinkvertiseCallback(w http.ResponseWriter, r *http.Reques
 	// live sessions: referrer screen first (bypass traffic gets no timer),
 	// then the landing stamp, then the challenge (which prices difficulty
 	// off that stamp: instant landings earn the expensive proof).
+	// In strict (require-hash) mode there is no challenge to fall through
+	// to: without a verified Linkvertise hash, the answer is always no.
+	if s.cfg.Linkvertise.RequireHash {
+		s.trackLVEvent(r.Context(), userID, "linkvertise_failed", map[string]any{"reason": ver.Reason})
+		writeLinkvertiseLanding(w, "Linkvertise callback endpoint: "+ver.Reason+". Complete the sponsor link in full to earn coins.")
+		return
+	}
 	if !lvReferrerAllowed(r) {
 		s.trackLVEvent(r.Context(), userID, "linkvertise_failed", map[string]any{"reason": "bad_referrer"})
 		writeLinkvertiseLanding(w, "Linkvertise callback endpoint: reach this page through the sponsor link in the app. Start a new reward to try again.")

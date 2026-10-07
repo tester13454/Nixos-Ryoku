@@ -30,6 +30,7 @@
   myPlatform.enable = true;
   myDramatisWeb.enable = true;
   myPlatform.linkvertise.enable = true;
+  myPlatform.linkvertise.apiKeyFile = "/etc/secrets/platform-lv-api-key";
   myPlatform.anubis.enable = true;
 
   # Ollama and the model aliases, owned independently of any client so that

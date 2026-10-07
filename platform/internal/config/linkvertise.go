@@ -18,6 +18,7 @@ type LinkvertiseConfig struct {
 	PowBits          int
 	PowBitsFast      int
 	FastLandingSecs  int
+	RequireHash      bool
 	LandDwellSecs    int
 	PowAttemptsMax   int
 	RateLimitHour    int
@@ -61,6 +62,11 @@ func loadLinkvertiseConfig() LinkvertiseConfig {
 		PowBits:          getEnvInt("PLATFORM_LV_POW_BITS", 21),
 		PowBitsFast:      getEnvInt("PLATFORM_LV_POW_BITS_FAST", 24),
 		FastLandingSecs:  getEnvInt("PLATFORM_LV_FAST_LANDING_SECS", 15),
+		// RequireHash disables the proof-of-work fallback: credit requires a
+		// Linkvertise anti-bypass hash verified against their API. Only
+		// enable once the auth token is configured, otherwise NOTHING can
+		// ever credit (fail closed by design).
+		RequireHash:      getEnvBool("PLATFORM_LV_REQUIRE_HASH", false),
 		LandDwellSecs:    getEnvInt("PLATFORM_LV_LAND_DWELL", 20),
 		PowAttemptsMax:   getEnvInt("PLATFORM_LV_POW_ATTEMPTS", 10),
 		RateLimitHour:    getEnvInt("PLATFORM_LV_RATE_HOUR", 3),

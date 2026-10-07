@@ -105,6 +105,11 @@ rules, so this is closed server-side:
   it over for `/etc/secrets/` — NOT in chat/commit. Code already verifies
   `?hash` server-to-server when configured; until then the PoW path above
   is the gate. Anti-bypass only works on Target-Links, never Paste-Links.
+- **2026-10-07 status**: token installed at
+  `/etc/secrets/platform-lv-api-key` (0440 root:platform),
+  `myPlatform.linkvertise.apiKeyFile` points at it. Next: one real earn
+  flow to prove the hash fast-path end-to-end, then decide on strict
+  `requireHash` mode ("no hash, no coins", PoW fallback off).
 
 ## 6. Verification performed
 
