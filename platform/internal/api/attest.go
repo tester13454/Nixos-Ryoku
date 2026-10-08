@@ -19,6 +19,13 @@ type attestRequest struct {
 	JitterClass   string  `json:"jitter"`
 	CanvasHash    string  `json:"canvas_hash"`
 	Mobile        bool    `json:"mobile"`
+	ScreenW       int     `json:"screen_w"`
+	ScreenH       int     `json:"screen_h"`
+	ColorDepth    int     `json:"color_depth"`
+	PixelRatio    float64 `json:"pixel_ratio"`
+	Timezone      string  `json:"timezone"`
+	Language      string  `json:"language"`
+	Touch         bool    `json:"touch"`
 }
 
 // handleAttest scores one onboarding attestation and routes the account.
@@ -53,9 +60,28 @@ func (s *Server) handleAttest(w http.ResponseWriter, r *http.Request, u *domain.
 		CpuMs: req.CpuMs, CpuSeed: req.CpuSeed, CpuFp: req.CpuFp,
 		Cores: req.Cores, RamGB: req.RamGB, WebGLRenderer: req.WebGLRenderer,
 		JitterClass: req.JitterClass, CanvasHash: req.CanvasHash, Mobile: req.Mobile,
+		ScreenW: req.ScreenW, ScreenH: req.ScreenH, ColorDepth: req.ColorDepth,
+		PixelRatio: req.PixelRatio, Timezone: req.Timezone, Language: req.Language,
+		Touch: req.Touch,
 		Velocity: velocity, AbuserMatches: matches,
 	}
 	score, failed := attest.ScoreAttestation(signals)
+
+	// Device correlation: record the fingerprint, then check the ban
+	// list. A banned-device hit forces a block regardless of score — the
+	// device already proved itself once. Fail-open without the store.
+	if s.devices != nil {
+		stable := attest.StableHash(signals)
+		_ = s.devices.RecordFingerprint(ctx, u.ID, stable, map[string]any{
+			"cores": req.Cores, "ram_gb": req.RamGB,
+			"screen": [2]int{req.ScreenW, req.ScreenH},
+			"timezone": req.Timezone, "mobile": req.Mobile,
+		})
+		if banned, err := s.devices.IsBannedDevice(ctx, stable); err == nil && banned {
+			score, failed = 100, []string{"banned_device"}
+		}
+	}
+
 	blocked, monitored := attest.Route(score, failed)
 
 	flags, _ := json.Marshal(failedFlags(failed))

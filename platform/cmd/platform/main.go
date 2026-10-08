@@ -22,6 +22,7 @@ import (
 	"github.com/mst/charplatform/internal/api"
 	"github.com/mst/charplatform/internal/auth"
 	"github.com/mst/charplatform/internal/config"
+	"github.com/mst/charplatform/internal/devices"
 	"github.com/mst/charplatform/internal/gate"
 	"github.com/mst/charplatform/internal/store"
 	"github.com/mst/charplatform/internal/training"
@@ -131,7 +132,26 @@ func run() error {
 		}
 	}
 
-	srv := api.New(cfg, st, am, g, ads, pay, geo, models, log, trainingStore)
+	// The devices store (anti-abuse fingerprints) is separate and
+	// fail-open, same posture as training: losing device correlation must
+	// never stop serving chat, and an empty DSN is the normal state of a
+	// deployment that has not provisioned it.
+	var devicesStore *devices.Store
+	if cfg.DevicesDSN != "" {
+		ds, err := devices.Open(ctx, cfg.DevicesDSN)
+		if err != nil {
+			log.Warn("devices store unavailable; device correlation off", "error", err)
+		} else if err := ds.Migrate(ctx); err != nil {
+			log.Warn("devices store migrate failed; device correlation off", "error", err)
+			ds.Close()
+		} else {
+			devicesStore = ds
+			defer ds.Close()
+			log.Info("devices store ready")
+		}
+	}
+
+	srv := api.New(cfg, st, am, g, ads, pay, geo, models, log, trainingStore, devicesStore)
 
 	httpSrv := &http.Server{
 		Addr:              cfg.Addr,

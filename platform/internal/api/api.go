@@ -23,6 +23,7 @@ import (
 	"github.com/mst/charplatform/internal/api/stoatcompat"
 	"github.com/mst/charplatform/internal/auth"
 	"github.com/mst/charplatform/internal/config"
+	"github.com/mst/charplatform/internal/devices"
 	"github.com/mst/charplatform/internal/domain"
 	"github.com/mst/charplatform/internal/feedback"
 	"github.com/mst/charplatform/internal/gate"
@@ -71,6 +72,10 @@ type Server struct {
 	// without a rebuild.
 	samplingOverride []samplingOverride
 	lvAds           *linkvertise.LinkvertiseAds
+	// devices correlates device fingerprints for anti-abuse. Nil when the
+	// devices database is not provisioned: every check using it fails
+	// open (no correlation) rather than failing the request.
+	devices *devices.Store
 }
 
 // New builds the server. The feedback checker is optional: WS13 capture only
@@ -78,9 +83,9 @@ type Server struct {
 // unaffected when it was not.
 func New(cfg *config.Config, st *store.Store, am *auth.Manager, g *gate.Gate,
 	ads adapters.AdPort, pay adapters.PaymentPort, geo adapters.GeoPort,
-	models adapters.ModelPort, log *slog.Logger, trainingStore *training.Store) *Server {
+	models adapters.ModelPort, log *slog.Logger, trainingStore *training.Store, devicesStore *devices.Store) *Server {
 	s := &Server{cfg: cfg, store: st, auth: am, gate: g,
-		ads: ads, pay: pay, geo: geo, models: models, log: log, mux: http.NewServeMux()}
+		ads: ads, pay: pay, geo: geo, models: models, log: log, mux: http.NewServeMux(), devices: devicesStore}
 	s.feedback = feedback.New(st, trainingStore, cfg.TrainingEnabled && cfg.TrainingDSN != "")
 	if cfg.RP.HasAny() {
 		r := cfg.RP
@@ -201,6 +206,9 @@ func (s *Server) routes() {
 	// so throttled; verifies against the session account, never by email,
 	// so there is no oracle variant of this endpoint.
 	s.mux.Handle("POST /api/me/verify-password", s.throttleAPI(s.authed(s.handleVerifyPassword)))
+	// Suspension appeal. Recording the request is the whole job; review
+	// and reversal happen by hand (see account_appeals).
+	s.mux.Handle("POST /api/me/appeals", s.throttleAPI(s.authed(s.handleAppeal)))
 	s.mux.Handle("GET /api/me/usage", s.authed(s.handleUsage))
 	s.mux.Handle("GET /api/me/ledger", s.authed(s.handleLedger))
 	// Watch-an-ad-to-earn and the mid-session ad checkpoint both require a
@@ -265,6 +273,8 @@ func (s *Server) routes() {
 	// exactly like completion turns.
 	compatFacade := stoatcompat.New(s.store, s.auth, s.log)
 	stoatcompat.SetTokenSecret(s.cfg.TokenSecret)
+	stoatcompat.SetDevicesStore(compatFacade, s.devices)
+	stoatcompat.SetSuspendDryRun(compatFacade, s.cfg.SuspendDryRun)
 	compatFacade.SetGenerator(s)
 	compatFacade.Mount(s.mux, s.throttleAuth)
 
@@ -414,6 +424,10 @@ type registerRequest struct {
 	// AgeVerified confirms the owner is 18 or older. Registration is
 	// refused without it: the age gate lives at signup, not in settings.
 	AgeVerified bool `json:"age_verified"`
+	// Device carries pre-registration stable signals for the banned-device
+	// check. Optional: absent means unchecked at the door (the post-login
+	// attestation still records and gates).
+	Device *attest.DeviceSignals `json:"device,omitempty"`
 }
 
 func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
@@ -530,12 +544,47 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Re-registration block: banned devices and IPs never get an account.
+	// Neutral message (no ban oracle); checked before any write.
+	if s.registrationBlocked(r.Context(), req.Device, u.RegistrationIPHash) {
+		openAIErr(w, http.StatusForbidden, "registration is not available for this device", "invalid_request_error")
+		return
+	}
+
 	if err := s.store.CreateUser(r.Context(), u); err != nil {
 		s.log.Error("create user", "err", err)
 		openAIErr(w, http.StatusInternalServerError, "could not create account", "server_error")
 		return
 	}
+	if ageSelfReportHit(username) || (req.DisplayName != "" && ageSelfReportHit(req.DisplayName)) {
+		if n, err := s.store.RecordStrike(r.Context(), u.ID, "underage_self_report:signup"); err == nil && n >= 3 {
+			ipHash := attest.IPHashOrEmpty(s.cfg.TokenSecret, peerIP(r), time.Now())
+			if serr := s.suspendAccount(r.Context(), u.ID, ipHash, "underage_self_report"); serr != nil {
+				s.log.Error("suspend account", "err", serr)
+			}
+		} else if err != nil {
+			s.log.Error("record strike", "err", err)
+		}
+	}
 	s.issueSession(w, r.Context(), u)
+}
+
+// registrationBlocked reports whether a device or IP blacklist covers this
+// signup. Fail-open without the devices store; fail closed on a positive
+// match. Always called before CreateUser.
+func (s *Server) registrationBlocked(ctx context.Context, device *attest.DeviceSignals, ipHash string) bool {
+	if s.devices == nil {
+		return false
+	}
+	if device != nil {
+		if banned, err := s.devices.IsBannedDevice(ctx, attest.StableHash(device.Signals())); err == nil && banned {
+			return true
+		}
+	}
+	if banned, err := s.devices.IsBannedIP(ctx, ipHash); err == nil && banned {
+		return true
+	}
+	return false
 }
 
 type loginRequest struct {
@@ -552,6 +601,13 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	u, err := s.store.UserByEmail(r.Context(), strings.TrimSpace(strings.ToLower(req.Email)))
 	if err != nil || !auth.VerifyPassword(req.Password, u.PasswordHash) {
 		openAIErr(w, http.StatusUnauthorized, "invalid credentials", "invalid_request_error")
+		return
+	}
+	// Suspended accounts are told so plainly, but only after presenting
+	// correct credentials: the existence signal this leaks is the price of
+	// telling a banned user where the appeal path is.
+	if u.Suspended {
+		openAIErr(w, http.StatusForbidden, "this account has been suspended", "invalid_request_error")
 		return
 	}
 	s.issueSession(w, r.Context(), u)
@@ -617,6 +673,10 @@ func (s *Server) handleSetUsername(w http.ResponseWriter, r *http.Request, u *do
 		openAIErr(w, http.StatusInternalServerError, "could not save the name", "server_error")
 		return
 	}
+	// Underage self-reports on renames strike like signup ones. Observes
+	// only: the rename already landed.
+	s.checkAgeSelfReport(r.Context(), u.ID,
+		attest.IPHashOrEmpty(s.cfg.TokenSecret, peerIP(r), time.Now()), req.Username, "username")
 	fresh, err := s.store.UserByID(r.Context(), u.ID)
 	if err != nil {
 		openAIErr(w, http.StatusInternalServerError, "could not reload account", "server_error")

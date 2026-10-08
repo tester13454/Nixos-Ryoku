@@ -191,7 +191,7 @@ func (s *Store) Migrate(ctx context.Context) error {
 // with no name for the character to call anybody.
 const userColumns = `id, email, username, display_name, password_hash, tier, coins, geo_tier,
 	store_country, consent_training, consent_version, consent_at, region,
-	age_verified, coin_earning_blocked, risk_score, attestation_flags::text, registration_ip_hash, created_at`
+	age_verified, coin_earning_blocked, risk_score, attestation_flags::text, registration_ip_hash, suspended, created_at`
 
 // prefixed qualifies a column list with a table alias, for a join.
 func prefixed(cols string) string {
@@ -220,7 +220,7 @@ func scanUser(row pgx.Row, u *domain.User) error {
 	err := row.Scan(&u.ID, &u.Email, &u.Username, &u.DisplayName, &u.PasswordHash, &u.Tier, &u.Coins,
 		&u.GeoTier, &u.StoreCountry, &u.ConsentTraining, &u.ConsentVersion, &u.ConsentAt,
 		&u.Region, &u.AgeVerified, &u.CoinEarningBlocked, &u.RiskScore, &u.AttestationFlags,
-		&regIP, &u.CreatedAt)
+		&regIP, &u.Suspended, &u.CreatedAt)
 	if err != nil {
 		return err
 	}

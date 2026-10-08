@@ -121,8 +121,7 @@ func TestWeightsBounded(t *testing.T) {
 	}
 }
 
-func TestIPHashRotates(t *testing.T) {
-	secret := []byte("test-secret")
+func TestIPHashRotates(t *testing.T) {	secret := []byte("test-secret")
 	a := IPHash(secret, "1.2.3.4", time.Date(2026, 10, 7, 12, 0, 0, 0, time.UTC))
 	b := IPHash(secret, "1.2.3.4", time.Date(2026, 10, 8, 12, 0, 0, 0, time.UTC))
 	c := IPHash(secret, "5.6.7.8", time.Date(2026, 10, 7, 12, 0, 0, 0, time.UTC))
@@ -131,5 +130,42 @@ func TestIPHashRotates(t *testing.T) {
 	}
 	if IPHashOrEmpty(nil, "1.2.3.4", time.Now()) != "" {
 		t.Fatalf("empty secret must yield empty hash")
+	}
+}
+
+func stableTestSignals() Signals {
+	return Signals{
+		Cores: 8, RamGB: 16, WebGLRenderer: "ANGLE (NVIDIA, GeForce RTX 4060)",
+		ScreenW: 1920, ScreenH: 1080, ColorDepth: 24, PixelRatio: 1,
+		Timezone: "America/New_York", Language: "en-US", Touch: false,
+	}
+}
+
+func TestStableHashDeterministic(t *testing.T) {
+	a, b := StableHash(stableTestSignals()), StableHash(stableTestSignals())
+	if len(a) != 64 || a != b {
+		t.Fatalf("unstable hash: %q %q", a, b)
+	}
+}
+
+func TestStableHashBuckets(t *testing.T) {
+	base := StableHash(stableTestSignals())
+	// Same device class, trivially different exact values: same hash.
+	near := stableTestSignals()
+	near.ScreenW, near.ScreenH = 1921, 1079
+	near.PixelRatio = 1.0
+	if got := StableHash(near); got != base {
+		t.Fatalf("near-identical device diverged")
+	}
+	// Different device class: different hash.
+	far := stableTestSignals()
+	far.Cores = 64
+	far.RamGB = 128
+	if got := StableHash(far); got == base {
+		t.Fatalf("different device class collided")
+	}
+	// Empty signals: deterministic, never empty.
+	if got := StableHash(Signals{}); len(got) != 64 {
+		t.Fatalf("empty signals hash len %d", len(got))
 	}
 }

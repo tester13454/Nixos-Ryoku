@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/mst/charplatform/internal/auth"
+	"github.com/mst/charplatform/internal/devices"
 	"github.com/mst/charplatform/internal/domain"
 	"github.com/mst/charplatform/internal/store"
 )
@@ -35,6 +36,12 @@ type CompatStore interface {
 	UserBySessionHash(ctx context.Context, tokenHash string) (*domain.User, error)
 	PutSession(ctx context.Context, tokenHash, userID string, expiresAt time.Time) error
 	DeleteSession(ctx context.Context, tokenHash string) error
+	// Moderation surface: strikes, suspension, and attestation flags.
+	// Narrow on purpose — the facade can record and enforce, never audit.
+	RecordStrike(ctx context.Context, userID, reason string) (int, error)
+	SetSuspended(ctx context.Context, userID string, suspended bool) error
+	DeleteSessionsForUser(ctx context.Context, userID string) (int64, error)
+	SetAttestation(ctx context.Context, userID string, score int, blocked bool, flagsJSON string) error
 	CompatID(ctx context.Context, kind, platformID string, ts time.Time) (string, error)
 	PlatformIDByCompatID(ctx context.Context, kind, compatID string) (string, error)
 	ListCharacters(ctx context.Context, userID string, limit int) ([]domain.Character, error)
@@ -142,6 +149,15 @@ type Facade struct {
 	hub   *Hub
 	gen   Generator
 
+	// devices correlates device fingerprints for anti-abuse. Nil when the
+	// devices database is not provisioned: every check using it fails
+	// open (no correlation) rather than failing the request.
+	devices *devices.Store
+	// suspendDryRun records strikes and logs would-be suspensions without
+	// executing them. Defaults true: flipping it live-ammunition is a
+	// deliberate operator decision, not an accident.
+	suspendDryRun bool
+
 	// avatars records display names by protocol user id as they are
 	// projected, so the unauthenticated avatar endpoint can initial them
 	// without a session or an ownership check.
@@ -180,8 +196,16 @@ func SetTokenSecret(b []byte) { tokenSecret = b }
 // New builds a Facade over the platform's store and session manager.
 func New(st CompatStore, am *auth.Manager, log *slog.Logger) *Facade {
 	return &Facade{store: st, auth: am, log: log, now: time.Now, hub: newHub(),
-		avatars: map[string]string{}}
+		avatars: map[string]string{}, suspendDryRun: true}
 }
+
+// SetDevicesStore wires the anti-abuse device store. Nil (the default) is
+// valid: device checks fail open without it.
+func SetDevicesStore(f *Facade, st *devices.Store) { f.devices = st }
+
+// SetSuspendDryRun switches strike enforcement between logging and
+// executing. Pass an explicit false to go live.
+func SetSuspendDryRun(f *Facade, dryRun bool) { f.suspendDryRun = dryRun }
 
 // avatarName returns the recorded display name for one protocol user id.
 func (f *Facade) avatarName(compatID string) string {

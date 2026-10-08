@@ -42,6 +42,13 @@ let
   # activation-time work rather than something to leave half-done.
   trainingDbName = "platform_training";
   trainingDbUser = "platform_training";
+  # The anti-abuse device store. Same isolation rationale as training: a
+  # separate database and role so fingerprint reads can never reach the
+  # join that identifies an account. Unlike training, this one is always
+  # provisioned: attestation and strike enforcement query it on hot paths
+  # and must not depend on an operator remembering to create it.
+  devicesDbName = "platform_devices";
+  devicesDbUser = "platform_devices";
   port = 8088;
 
   # Memory worker runtime: psycopg3 + httpx, nothing else. The script is
@@ -546,6 +553,40 @@ in
       };
     };
 
+    # Devices database provisioning. Idempotent by construction (every
+    # statement is IF NOT EXISTS / ON CONFLICT-free), so it runs on every
+    # activation, including long-initialized clusters where initialScript
+    # never runs again. Least privilege, mirroring the training rationale:
+    # the devices role connects only to its own database, owns only its
+    # own objects, and PUBLIC cannot even connect.
+    systemd.services.platform-devices-init = {
+      description = "Provision the anti-abuse devices database and role";
+      after = [ "postgresql.service" ];
+      before = [ "platform.service" ];
+      wantedBy = [ "platform.service" ];
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        User = "postgres";
+        ExecStart = pkgs.writeShellScript "platform-devices-init" ''
+          set -euo pipefail
+          PSQL="${pkgs.postgresql_17}/bin/psql -tA"
+          # No dollar-quoting anywhere here: $$ would expand to the shell
+          # PID. Existence checks run first as plain SELECTs (psql -c does
+          # not process \gexec), keeping the unit idempotent.
+          if [ -z "$($PSQL -d postgres -c "SELECT 1 FROM pg_roles WHERE rolname = '${devicesDbUser}'")" ]; then
+            $PSQL -d postgres -c "CREATE ROLE ${devicesDbUser} WITH LOGIN"
+          fi
+          if [ -z "$($PSQL -d postgres -c "SELECT 1 FROM pg_database WHERE datname = '${devicesDbName}'")" ]; then
+            $PSQL -d postgres -c "CREATE DATABASE ${devicesDbName} OWNER ${devicesDbUser}"
+          fi
+          $PSQL -d ${devicesDbName} -c "REVOKE ALL ON DATABASE ${devicesDbName} FROM PUBLIC"
+          $PSQL -d ${devicesDbName} -c "GRANT CONNECT ON DATABASE ${devicesDbName} TO ${devicesDbUser}"
+          $PSQL -d ${devicesDbName} -c "GRANT CREATE, USAGE ON SCHEMA public TO ${devicesDbUser}"
+        '';
+      };
+    };
+
     systemd.tmpfiles.rules = [
       "d /etc/secrets 0750 root root -"
       "d /var/lib/platform 0750 platform platform -"
@@ -755,6 +796,12 @@ in
           "PLATFORM_QUIET_HOURS_MAX_AGE_SEC=${toString cfg.quietHoursMaxAgeSeconds}"
           "PLATFORM_DEV_INSECURE_SECRET=false"
           "HOME=/var/lib/platform"
+          # Anti-abuse device store (always provisioned; the service carries
+          # on without correlation if it is unreachable).
+          "PLATFORM_DEVICES_DB_URL=postgres:///${devicesDbName}?host=/run/postgresql&user=${devicesDbUser}"
+          # Strike enforcement starts in dry-run: strikes are recorded and
+          # would-be suspensions logged, nothing executed.
+          "PLATFORM_SUSPEND_DRYRUN=1"
           # Training store (WS13). Both settings are required together: an empty
           # DSN means capture is off, and the service refuses to open the store
           # without the pepper rather than writing rows keyed by a guessable

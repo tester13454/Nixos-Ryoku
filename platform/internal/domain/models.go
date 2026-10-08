@@ -51,6 +51,9 @@ type User struct {
 	RiskScore          int    `json:"risk_score"`
 	AttestationFlags   string `json:"attestation_flags"`
 	RegistrationIPHash string `json:"-"`
+	// Suspended is the account-level kill switch (strike enforcement).
+	// Suspended accounts cannot log in, earn, or chat; sessions revoked.
+	Suspended bool `json:"suspended"`
 
 	CreatedAt time.Time `json:"created_at"`
 }

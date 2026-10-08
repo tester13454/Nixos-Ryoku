@@ -521,6 +521,47 @@ func (f *fakeStore) CreateUser(_ context.Context, u *domain.User) error {
 	return nil
 }
 
+// Moderation fakes: per-user strike counts and suspension flags.
+func (f *fakeStore) RecordStrike(_ context.Context, userID, _ string) (int, error) {
+	if f.strikes == nil {
+		f.strikes = map[string]int{}
+	}
+	f.strikes[userID]++
+	return f.strikes[userID], nil
+}
+
+func (f *fakeStore) SetSuspended(_ context.Context, userID string, suspended bool) error {
+	for _, u := range f.users {
+		if u.ID == userID {
+			u.Suspended = suspended
+			return nil
+		}
+	}
+	return fmt.Errorf("unknown user")
+}
+
+func (f *fakeStore) DeleteSessionsForUser(_ context.Context, userID string) (int64, error) {
+	var n int64
+	for hash, u := range f.byHash {
+		if u.ID == userID {
+			delete(f.byHash, hash)
+			n++
+		}
+	}
+	return n, nil
+}
+
+func (f *fakeStore) SetAttestation(_ context.Context, userID string, score int, blocked bool, _ string) error {
+	for _, u := range f.users {
+		if u.ID == userID {
+			u.RiskScore = score
+			u.CoinEarningBlocked = blocked
+			return nil
+		}
+	}
+	return fmt.Errorf("unknown user")
+}
+
 func (f *fakeStore) ListPublicCharacters(_ context.Context, query string, tags []string, includeMature bool, limit int) ([]domain.Character, error) {
 	out := []domain.Character{}
 	for _, c := range f.catalog {

@@ -9,6 +9,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -45,6 +46,15 @@ type Signals struct {
 	Mobile        bool
 	Velocity      int
 	AbuserMatches int
+	// Extended device signals (informational detail + stable hashing).
+	// All advisory: each is spoofable alone, so none of them scores.
+	ScreenW    int
+	ScreenH    int
+	ColorDepth int
+	PixelRatio float64
+	Timezone   string
+	Language   string
+	Touch      bool
 }
 
 // VerifyCpuFp recomputes the worker's Puzzle-A chain: FNV-style imul over
@@ -141,6 +151,119 @@ func hardwareContradiction(s Signals) bool {
 		return true
 	}
 	return false
+}
+
+// StableHash reduces low-volatility device signals to one opaque id for
+// cross-account correlation. Deliberately coarse: exact screen sizes,
+// full renderer strings, and canvas hashes are EXCLUDED — canvas is
+// re-rolled per session by privacy browsers, and exact values fragment
+// one device into many identities. Buckets are wide enough that a real
+// device is stable across restarts and narrow enough that random
+// collisions across strangers stay rare. Never a block reason alone:
+// always corroborated by velocity, strikes, or a banned match.
+func StableHash(s Signals) string {
+	cores := "gt16"
+	switch {
+	case s.Cores <= 0:
+		cores = "unknown"
+	case s.Cores <= 4:
+		cores = "le4"
+	case s.Cores <= 8:
+		cores = "le8"
+	case s.Cores <= 16:
+		cores = "le16"
+	}
+	ram := "unknown"
+	switch {
+	case s.RamGB <= 0:
+		ram = "unknown"
+	case s.RamGB <= 2:
+		ram = "le2"
+	case s.RamGB <= 4:
+		ram = "le4"
+	case s.RamGB <= 8:
+		ram = "le8"
+	case s.RamGB <= 16:
+		ram = "le16"
+	default:
+		ram = "gt16"
+	}
+	area := s.ScreenW * s.ScreenH
+	screen := "unknown"
+	switch {
+	case area <= 0:
+		screen = "unknown"
+	case area <= 500000:
+		screen = "s"
+	case area <= 1000000:
+		screen = "m"
+	case area <= 2000000:
+		screen = "l"
+	case area <= 4000000:
+		screen = "xl"
+	default:
+		screen = "xxl"
+	}
+	dpr := "unknown"
+	switch {
+	case s.PixelRatio <= 0:
+		dpr = "unknown"
+	case s.PixelRatio <= 1:
+		dpr = "1"
+	case s.PixelRatio <= 2:
+		dpr = "2"
+	default:
+		dpr = "3p"
+	}
+	r := strings.ToLower(s.WebGLRenderer)
+	gpu := "unknown"
+	for _, fam := range []string{"nvidia", "amd", "radeon", "intel", "apple", "arm", "mali", "adreno", "swiftshader", "llvmpipe", "mesa", "angle"} {
+		if strings.Contains(r, fam) {
+			gpu = fam
+			break
+		}
+	}
+	touch := "0"
+	if s.Touch {
+		touch = "1"
+	}
+	raw := strings.Join([]string{
+		cores, ram, gpu, screen,
+		strings.TrimSpace(strings.ToLower(s.Timezone)),
+		strings.ToLower(strings.TrimSpace(strings.SplitN(s.Language, "-", 2)[0])),
+		touch, strconv.Itoa(s.ColorDepth), dpr,
+	}, "|")
+	sum := sha256.Sum256([]byte(raw))
+	return hex.EncodeToString(sum[:])
+}
+
+// DeviceSignals is the pre-registration stable-signal subset: raw values
+// only, always hashed server-side via Signals(). Optional on the wire;
+// absent means unchecked (the post-login attestation still gates).
+type DeviceSignals struct {
+	Cores         int     `json:"cores"`
+	RamGB         float64 `json:"ram_gb"`
+	WebGLRenderer string  `json:"webgl_renderer"`
+	ScreenW       int     `json:"screen_w"`
+	ScreenH       int     `json:"screen_h"`
+	ColorDepth    int     `json:"color_depth"`
+	PixelRatio    float64 `json:"pixel_ratio"`
+	Timezone      string  `json:"timezone"`
+	Language      string  `json:"language"`
+	Touch         bool    `json:"touch"`
+}
+
+// Signals lifts device signals into the full scoring shape.
+func (d *DeviceSignals) Signals() Signals {
+	if d == nil {
+		return Signals{}
+	}
+	return Signals{
+		Cores: d.Cores, RamGB: d.RamGB, WebGLRenderer: d.WebGLRenderer,
+		ScreenW: d.ScreenW, ScreenH: d.ScreenH, ColorDepth: d.ColorDepth,
+		PixelRatio: d.PixelRatio, Timezone: d.Timezone, Language: d.Language,
+		Touch: d.Touch,
+	}
 }
 
 // IPHash salts with the date so buckets rotate automatically with nothing

@@ -229,3 +229,19 @@ func TestCharacterPublish(t *testing.T) {
 		t.Fatalf("unauthenticated publish status %d", status)
 	}
 }
+
+func TestAgeSelfReportHitMirror(t *testing.T) {
+	// The facade carries its own copy (it cannot import the api package
+	// back). This pins the two copies to identical verdicts on the cases
+	// that matter, so a fix in one place cannot silently diverge.
+	for _, s := range []string{"i'm 12", "I am 15", "im a minor", "born in 2014"} {
+		if !ageSelfReportHit(s) {
+			t.Errorf("missed %q", s)
+		}
+	}
+	for _, s := range []string{"Nova", "i have 12 cats", "minor issue", "born in 1990", ""} {
+		if ageSelfReportHit(s) {
+			t.Errorf("false positive on %q", s)
+		}
+	}
+}

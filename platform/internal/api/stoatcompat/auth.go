@@ -37,6 +37,10 @@ func (f *Facade) handleLogin(w http.ResponseWriter, r *http.Request) {
 		compatErr(w, http.StatusUnauthorized, "InvalidCredentials")
 		return
 	}
+	if u.Suspended {
+		compatErr(w, http.StatusForbidden, "AccountSuspended")
+		return
+	}
 	tok, err := f.auth.Issue()
 	if err != nil {
 		f.fail(w, "issue session", err)

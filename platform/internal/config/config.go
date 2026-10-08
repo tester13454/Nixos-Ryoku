@@ -213,6 +213,17 @@ type Config struct {
 	LogLevel       string
 
 	Linkvertise LinkvertiseConfig
+
+	// DevicesDSN is the anti-abuse device store: a *separate database*
+	// like the training one. Device fingerprints must not live alongside
+	// the accounts they describe, or any read of a fingerprint row can
+	// reach the join that identifies it. Empty disables device
+	// correlation (registration and attestation carry on without it).
+	DevicesDSN string
+	// SuspendDryRun records strikes and logs would-be suspensions without
+	// executing them. Flip only after the false-positive rate is measured:
+	// there is no appeal UI, only an appeal queue drained by hand.
+	SuspendDryRun bool
 }
 
 func env(key, def string) string {
@@ -457,7 +468,9 @@ func Load() (*Config, error) {
 		RequestTimeout: time.Duration(envInt("PLATFORM_REQUEST_TIMEOUT_SEC", 120)) * time.Second,
 		LogLevel:       env("PLATFORM_LOG_LEVEL", "info"),
 
-		Linkvertise: loadLinkvertiseConfig(),
+		Linkvertise:   loadLinkvertiseConfig(),
+		DevicesDSN:    env("PLATFORM_DEVICES_DB_URL", ""),
+		SuspendDryRun: envBool("PLATFORM_SUSPEND_DRYRUN", true),
 	}
 
 	return c, nil
