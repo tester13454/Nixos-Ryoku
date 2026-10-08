@@ -209,6 +209,9 @@ func (s *Server) routes() {
 	// Suspension appeal. Recording the request is the whole job; review
 	// and reversal happen by hand (see account_appeals).
 	s.mux.Handle("POST /api/me/appeals", s.throttleAPI(s.authed(s.handleAppeal)))
+	// Canonical legal texts + the account's own agreement audit trail.
+	s.mux.Handle("GET /api/me/policies", s.authed(s.handleGetPolicies))
+	s.mux.Handle("POST /api/me/policies/acknowledge", s.throttleAPI(s.authed(s.handleAcknowledgePolicies)))
 	s.mux.Handle("GET /api/me/usage", s.authed(s.handleUsage))
 	s.mux.Handle("GET /api/me/ledger", s.authed(s.handleLedger))
 	// Watch-an-ad-to-earn and the mid-session ad checkpoint both require a
@@ -424,6 +427,9 @@ type registerRequest struct {
 	// AgeVerified confirms the owner is 18 or older. Registration is
 	// refused without it: the age gate lives at signup, not in settings.
 	AgeVerified bool `json:"age_verified"`
+	// TosAccepted confirms the owner agreed to the ToS, Privacy Policy
+	// and Community Guidelines. Registration is refused without it.
+	TosAccepted bool `json:"tos_accepted"`
 	// Device carries pre-registration stable signals for the banned-device
 	// check. Optional: absent means unchecked at the door (the post-login
 	// attestation still records and gates).
@@ -443,6 +449,10 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	}
 	if !req.AgeVerified {
 		openAIErr(w, http.StatusBadRequest, "you must confirm you are 18 or older to create an account", "invalid_request_error")
+		return
+	}
+	if !req.TosAccepted {
+		openAIErr(w, http.StatusBadRequest, "you must accept the Terms of Service and Privacy Policy to create an account", "invalid_request_error")
 		return
 	}
 	if req.DisplayName == "" {
@@ -498,12 +508,18 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	if req.Username != "" {
 		username = strings.TrimSpace(req.Username)
 	}
+	now := time.Now().UTC()
+	policyVer := store.PolicyVersion
 	u := &domain.User{
 		ID: newID(), Email: req.Email, Username: &username, DisplayName: req.DisplayName,
 		PasswordHash: hash, Tier: domain.TierFree, Coins: 0,
 		GeoTier: gt.Tier, StoreCountry: country,
 		// Confirmed at signup (registration refuses without it).
 		AgeVerified: true,
+		// ToS/Privacy acceptance, stamped like any other agreement so a
+		// data request can show what was agreed to and when.
+		TosAgreedAt: &now,
+		PolicyVersion: &policyVer,
 		// Blocked until a clean onboarding attestation clears it.
 		CoinEarningBlocked: true,
 		RegistrationIPHash: attest.IPHashOrEmpty(s.cfg.TokenSecret, peerIP(r), time.Now()),

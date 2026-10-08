@@ -54,6 +54,11 @@ type User struct {
 	// Suspended is the account-level kill switch (strike enforcement).
 	// Suspended accounts cannot log in, earn, or chat; sessions revoked.
 	Suspended bool `json:"suspended"`
+	// TosAgreedAt records when the owner accepted the ToS/Privacy/AUP.
+	// NULL for accounts predating the signup gate (accepted under prior
+	// terms). PolicyVersion names the text that was shown.
+	TosAgreedAt  *time.Time `json:"tos_agreed_at,omitempty"`
+	PolicyVersion *string    `json:"policy_version,omitempty"`
 
 	CreatedAt time.Time `json:"created_at"`
 }

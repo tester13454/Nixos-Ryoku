@@ -18,7 +18,7 @@ func TestAccountCreate(t *testing.T) {
 	srv := serveFacade(f)
 	defer srv.Close()
 
-	status, _ := doJSON(t, "POST", srv.URL+"/api/stoat/auth/account/create", "", `{"email":"new@example.com","password":"long-enough-password","age_verified":true}`)
+	status, _ := doJSON(t, "POST", srv.URL+"/api/stoat/auth/account/create", "", `{"email":"new@example.com","password":"long-enough-password","age_verified":true,"tos_accepted":true}`)
 	if status != 200 {
 		t.Fatalf("create status %d", status)
 	}
@@ -26,6 +26,12 @@ func TestAccountCreate(t *testing.T) {
 	// and the created account carries the confirmation.
 	if u, err := st.UserByEmail(context.Background(), "new@example.com"); err != nil || !u.AgeVerified {
 		t.Fatalf("created account must be age-verified: %v %+v", err, u)
+	}
+	// Same for the ToS gate: refused without it, stamped with it.
+	if u, err := st.UserByEmail(context.Background(), "new@example.com"); err != nil || u.TosAgreedAt == nil {
+		t.Fatalf("created account must carry a ToS timestamp: %v %+v", err, u)
+	} else if u.PolicyVersion == nil || *u.PolicyVersion != "2026.1" {
+		t.Fatalf("created account must carry the policy version: %+v", u)
 	}
 	// The new account logs in through the normal session path.
 	sess := login(t, srv, `{"email":"new@example.com","password":"long-enough-password"}`)
@@ -38,11 +44,13 @@ func TestAccountCreate(t *testing.T) {
 		body   string
 		status int
 	}{
-		{"duplicate", `{"email":"new@example.com","password":"long-enough-password","age_verified":true}`, 409},
-		{"short password", `{"email":"other@example.com","password":"short","age_verified":true}`, 400},
-		{"bad email", `{"email":"not-an-email","password":"long-enough-password","age_verified":true}`, 400},
-		{"missing age confirmation", `{"email":"young@example.com","password":"long-enough-password"}`, 400},
-		{"declined age confirmation", `{"email":"young2@example.com","password":"long-enough-password","age_verified":false}`, 400},
+		{"duplicate", `{"email":"new@example.com","password":"long-enough-password","age_verified":true,"tos_accepted":true}`, 409},
+		{"short password", `{"email":"other@example.com","password":"short","age_verified":true,"tos_accepted":true}`, 400},
+		{"bad email", `{"email":"not-an-email","password":"long-enough-password","age_verified":true,"tos_accepted":true}`, 400},
+		{"missing age confirmation", `{"email":"young@example.com","password":"long-enough-password","tos_accepted":true}`, 400},
+		{"declined age confirmation", `{"email":"young2@example.com","password":"long-enough-password","age_verified":false,"tos_accepted":true}`, 400},
+		{"missing ToS acceptance", `{"email":"notos@example.com","password":"long-enough-password","age_verified":true}`, 400},
+		{"declined ToS acceptance", `{"email":"notos2@example.com","password":"long-enough-password","age_verified":true,"tos_accepted":false}`, 400},
 		{"junk", `not json`, 400},
 	}
 	for _, tc := range cases {
@@ -72,7 +80,7 @@ func TestAccountCreateConsentDefaultFollowsRegion(t *testing.T) {
 		{"xx@example.com", "XX", false},
 	}
 	for _, tc := range cases {
-		body := `{"email":"` + tc.email + `","password":"long-enough-password","age_verified":true,"region":"` + tc.region + `"}`
+		body := `{"email":"` + tc.email + `","password":"long-enough-password","age_verified":true,"tos_accepted":true,"region":"` + tc.region + `"}`
 		if status, out := doJSON(t, "POST", srv.URL+"/api/stoat/auth/account/create", "", body); status != 200 {
 			t.Fatalf("%s: status %d (%v)", tc.email, status, out)
 		}

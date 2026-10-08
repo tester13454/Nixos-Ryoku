@@ -191,7 +191,8 @@ func (s *Store) Migrate(ctx context.Context) error {
 // with no name for the character to call anybody.
 const userColumns = `id, email, username, display_name, password_hash, tier, coins, geo_tier,
 	store_country, consent_training, consent_version, consent_at, region,
-	age_verified, coin_earning_blocked, risk_score, attestation_flags::text, registration_ip_hash, suspended, created_at`
+	age_verified, coin_earning_blocked, risk_score, attestation_flags::text, registration_ip_hash, suspended,
+	tos_agreed_at, policy_version, created_at`
 
 // prefixed qualifies a column list with a table alias, for a join.
 func prefixed(cols string) string {
@@ -220,7 +221,7 @@ func scanUser(row pgx.Row, u *domain.User) error {
 	err := row.Scan(&u.ID, &u.Email, &u.Username, &u.DisplayName, &u.PasswordHash, &u.Tier, &u.Coins,
 		&u.GeoTier, &u.StoreCountry, &u.ConsentTraining, &u.ConsentVersion, &u.ConsentAt,
 		&u.Region, &u.AgeVerified, &u.CoinEarningBlocked, &u.RiskScore, &u.AttestationFlags,
-		&regIP, &u.Suspended, &u.CreatedAt)
+		&regIP, &u.Suspended, &u.TosAgreedAt, &u.PolicyVersion, &u.CreatedAt)
 	if err != nil {
 		return err
 	}
@@ -233,11 +234,13 @@ func (s *Store) CreateUser(ctx context.Context, u *domain.User) error {
 	err := s.pool.QueryRow(ctx,
 		`INSERT INTO users (id, email, username, display_name, password_hash, tier, coins, geo_tier, store_country,
 		                    consent_training, consent_version, consent_at, region, age_verified,
-		                    coin_earning_blocked, risk_score, attestation_flags, registration_ip_hash)
-		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17::jsonb,$18) RETURNING created_at`,
+		                    coin_earning_blocked, risk_score, attestation_flags, registration_ip_hash,
+		                    tos_agreed_at, policy_version)
+		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17::jsonb,$18,$19,$20) RETURNING created_at`,
 		u.ID, u.Email, u.Username, u.DisplayName, u.PasswordHash, u.Tier, u.Coins, u.GeoTier, u.StoreCountry,
 		u.ConsentTraining, u.ConsentVersion, u.ConsentAt, u.Region, u.AgeVerified,
 		u.CoinEarningBlocked, u.RiskScore, attestationJSON(u.AttestationFlags), u.RegistrationIPHash,
+		u.TosAgreedAt, u.PolicyVersion,
 	).Scan(&u.CreatedAt)
 	if err != nil {
 		return fmt.Errorf("create user: %w", err)
@@ -509,6 +512,11 @@ func IsKnownCountry(s string) bool {
 	return knownCountries[strings.ToUpper(strings.TrimSpace(s))]
 }
 
+// PolicyVersion names the current ToS/Privacy/AUP text set. Bumped only
+// when the wording changes; agreement rows keep the version they were
+// made under.
+const PolicyVersion = "2026.1"
+
 // IsOptInRegion reports whether a country requires explicit opt-in.
 func IsOptInRegion(country string) bool {
 	return optInRegions[strings.ToUpper(strings.TrimSpace(country))]
@@ -576,6 +584,20 @@ func (s *Store) SetRegion(ctx context.Context, userID, region string) error {
 	return nil
 }
 
+// SetPolicyAgreed stamps a policy agreement. One-way by API contract (no
+// endpoint clears it); re-acknowledging overwrites with the same values.
+func (s *Store) SetPolicyAgreed(ctx context.Context, userID, version string, at time.Time) error {
+	tag, err := s.pool.Exec(ctx,
+		`UPDATE users SET tos_agreed_at = $2, policy_version = $3 WHERE id = $1`,
+		userID, at, version)
+	if err != nil {
+		return fmt.Errorf("set policy agreed: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
 // SetAgeVerified records the owner's confirmation that they are an adult. The
 // plan excludes unverified accounts from model training data entirely, so this
 // gates eligibility rather than being a preference.

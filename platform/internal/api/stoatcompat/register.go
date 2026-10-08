@@ -44,9 +44,12 @@ func (f *Facade) handleAccountCreate(w http.ResponseWriter, r *http.Request) {
 		// Region selects the training-data default (opt-out everywhere
 		// except the opt-in regions; empty fails safe to opt-in).
 		Region string `json:"region"`
-		// Device carries the pre-registration stable signals for the
-		// banned-device check. Optional: absent means unchecked, and the
-		// post-login attestation still records and gates.
+		// TosAccepted confirms the owner agreed to the ToS, Privacy Policy
+		// and Community Guidelines. Registration is refused without it.
+		TosAccepted bool `json:"tos_accepted"`
+		// Device carries pre-registration stable signals for the
+		// banned-device check. Optional: absent means unchecked at the door
+		// (the post-login attestation still records and gates).
 		Device *attest.DeviceSignals `json:"device,omitempty"`
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<20))
@@ -62,6 +65,10 @@ func (f *Facade) handleAccountCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	if !req.AgeVerified {
 		compatErr(w, http.StatusBadRequest, "AgeVerificationRequired")
+		return
+	}
+	if !req.TosAccepted {
+		compatErr(w, http.StatusBadRequest, "TermsAcceptanceRequired")
 		return
 	}
 	if _, err := f.store.UserByEmail(r.Context(), email); err == nil {
@@ -94,11 +101,16 @@ func (f *Facade) handleAccountCreate(w http.ResponseWriter, r *http.Request) {
 	if i := strings.Index(name, "@"); i > 0 {
 		name = name[:i]
 	}
+	now := time.Now().UTC()
+	policyVer := store.PolicyVersion
 	u := &domain.User{
 		ID: newPlatformID(), Email: email, DisplayName: name,
 		PasswordHash: hash, Tier: domain.TierFree, GeoTier: "B",
 		// Confirmed at signup (registration refuses without it).
 		AgeVerified: true,
+		// ToS/Privacy acceptance, stamped like any other agreement.
+		TosAgreedAt: &now,
+		PolicyVersion: &policyVer,
 		// Blocked until a clean onboarding attestation clears it. The
 		// IP hash is empty when no secret is configured (tooling), in
 		// which case velocity attribution is skipped server-side.
