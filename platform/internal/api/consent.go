@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mst/charplatform/internal/auth"
 	"github.com/mst/charplatform/internal/domain"
 	"github.com/mst/charplatform/internal/store"
 )
@@ -149,6 +150,27 @@ func (s *Server) handleUpdateConsent(w http.ResponseWriter, r *http.Request, u *
 
 type dataRequest struct {
 	Kind string `json:"kind"`
+}
+
+// handleVerifyPassword re-checks the password for destructive actions
+// (the Danger Zone step-up). It answers only whether the password matches
+// the session account: no email lookup, so unlike login there is no
+// account-existence signal to harvest.
+func (s *Server) handleVerifyPassword(w http.ResponseWriter, r *http.Request, u *domain.User) {
+	var req struct {
+		Password string `json:"password"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]any{
+			"message": "invalid json", "type": "invalid_request_error"}})
+		return
+	}
+	if req.Password == "" || !auth.VerifyPassword(req.Password, u.PasswordHash) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": map[string]any{
+			"message": "password does not match", "type": "invalid_request_error"}})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"verified": true})
 }
 
 // handleDataRequest records a data export or deletion request.

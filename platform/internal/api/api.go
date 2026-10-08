@@ -197,6 +197,10 @@ func (s *Server) routes() {
 	}
 	s.mux.Handle("GET /api/me/linkvertise-packs", s.authed(s.handleLVPacks))
 	s.mux.Handle("POST /api/me/attest", s.throttleAPI(s.authed(s.handleAttest)))
+	// Step-up check for destructive actions. PBKDF2-costly like login,
+	// so throttled; verifies against the session account, never by email,
+	// so there is no oracle variant of this endpoint.
+	s.mux.Handle("POST /api/me/verify-password", s.throttleAPI(s.authed(s.handleVerifyPassword)))
 	s.mux.Handle("GET /api/me/usage", s.authed(s.handleUsage))
 	s.mux.Handle("GET /api/me/ledger", s.authed(s.handleLedger))
 	// Watch-an-ad-to-earn and the mid-session ad checkpoint both require a
