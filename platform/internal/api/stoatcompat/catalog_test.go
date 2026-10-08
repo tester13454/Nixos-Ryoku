@@ -30,7 +30,7 @@ func TestAccountCreate(t *testing.T) {
 	// Same for the ToS gate: refused without it, stamped with it.
 	if u, err := st.UserByEmail(context.Background(), "new@example.com"); err != nil || u.TosAgreedAt == nil {
 		t.Fatalf("created account must carry a ToS timestamp: %v %+v", err, u)
-	} else if u.PolicyVersion == nil || *u.PolicyVersion != "2026.1" {
+	} else if u.PolicyVersion == nil || *u.PolicyVersion != "2026.2" {
 		t.Fatalf("created account must carry the policy version: %+v", u)
 	}
 	// The new account logs in through the normal session path.

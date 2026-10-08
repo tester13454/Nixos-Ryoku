@@ -515,7 +515,7 @@ func IsKnownCountry(s string) bool {
 // PolicyVersion names the current ToS/Privacy/AUP text set. Bumped only
 // when the wording changes; agreement rows keep the version they were
 // made under.
-const PolicyVersion = "2026.1"
+const PolicyVersion = "2026.2"
 
 // IsOptInRegion reports whether a country requires explicit opt-in.
 func IsOptInRegion(country string) bool {
