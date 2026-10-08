@@ -18,9 +18,14 @@ func TestAccountCreate(t *testing.T) {
 	srv := serveFacade(f)
 	defer srv.Close()
 
-	status, _ := doJSON(t, "POST", srv.URL+"/api/stoat/auth/account/create", "", `{"email":"new@example.com","password":"long-enough-password"}`)
+	status, _ := doJSON(t, "POST", srv.URL+"/api/stoat/auth/account/create", "", `{"email":"new@example.com","password":"long-enough-password","age_verified":true}`)
 	if status != 200 {
 		t.Fatalf("create status %d", status)
+	}
+	// The age gate is part of the account record: signup without it fails,
+	// and the created account carries the confirmation.
+	if u, err := st.UserByEmail(context.Background(), "new@example.com"); err != nil || !u.AgeVerified {
+		t.Fatalf("created account must be age-verified: %v %+v", err, u)
 	}
 	// The new account logs in through the normal session path.
 	sess := login(t, srv, `{"email":"new@example.com","password":"long-enough-password"}`)
@@ -33,9 +38,11 @@ func TestAccountCreate(t *testing.T) {
 		body   string
 		status int
 	}{
-		{"duplicate", `{"email":"new@example.com","password":"long-enough-password"}`, 409},
-		{"short password", `{"email":"other@example.com","password":"short"}`, 400},
-		{"bad email", `{"email":"not-an-email","password":"long-enough-password"}`, 400},
+		{"duplicate", `{"email":"new@example.com","password":"long-enough-password","age_verified":true}`, 409},
+		{"short password", `{"email":"other@example.com","password":"short","age_verified":true}`, 400},
+		{"bad email", `{"email":"not-an-email","password":"long-enough-password","age_verified":true}`, 400},
+		{"missing age confirmation", `{"email":"young@example.com","password":"long-enough-password"}`, 400},
+		{"declined age confirmation", `{"email":"young2@example.com","password":"long-enough-password","age_verified":false}`, 400},
 		{"junk", `not json`, 400},
 	}
 	for _, tc := range cases {

@@ -105,7 +105,15 @@ func (s *Server) handleUpdateConsent(w http.ResponseWriter, r *http.Request, u *
 		}
 	}
 	if req.AgeVerified != nil {
-		if err := s.store.SetAgeVerified(ctx, u.ID, *req.AgeVerified); err != nil {
+		// One-way: age is confirmed once at signup and can be confirmed
+		// later for older accounts, but never withdrawn — there is no
+		// state in which a confirmed adult becomes unverified again.
+		if !*req.AgeVerified {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]any{
+				"message": "age confirmation cannot be withdrawn", "type": "invalid_request_error"}})
+			return
+		}
+		if err := s.store.SetAgeVerified(ctx, u.ID, true); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": map[string]any{
 				"message": "could not record age confirmation", "type": "server_error"}})
 			return

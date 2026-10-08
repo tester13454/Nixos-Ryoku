@@ -399,11 +399,14 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 
 type registerRequest struct {
 	// Username is the name the character will call this reader.
-	Username    string `json:"username"`
-	Email       string `json:"email"`
-	Password    string `json:"password"`
+	Username string `json:"username"`
+	Email    string `json:"email"`
+	Password string `json:"password"`
 	DisplayName string `json:"display_name"`
 	Country     string `json:"country"`
+	// AgeVerified confirms the owner is 18 or older. Registration is
+	// refused without it: the age gate lives at signup, not in settings.
+	AgeVerified bool `json:"age_verified"`
 }
 
 func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
@@ -415,6 +418,10 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	req.Email = strings.TrimSpace(strings.ToLower(req.Email))
 	if !strings.Contains(req.Email, "@") || len(req.Password) < 10 {
 		openAIErr(w, http.StatusBadRequest, "valid email and >=10 char password required", "invalid_request_error")
+		return
+	}
+	if !req.AgeVerified {
+		openAIErr(w, http.StatusBadRequest, "you must confirm you are 18 or older to create an account", "invalid_request_error")
 		return
 	}
 	if req.DisplayName == "" {
@@ -474,6 +481,8 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		ID: newID(), Email: req.Email, Username: &username, DisplayName: req.DisplayName,
 		PasswordHash: hash, Tier: domain.TierFree, Coins: 0,
 		GeoTier: gt.Tier, StoreCountry: country,
+		// Confirmed at signup (registration refuses without it).
+		AgeVerified: true,
 		// Blocked until a clean onboarding attestation clears it.
 		CoinEarningBlocked: true,
 		RegistrationIPHash: attest.IPHashOrEmpty(s.cfg.TokenSecret, peerIP(r), time.Now()),

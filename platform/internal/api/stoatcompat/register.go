@@ -21,6 +21,9 @@ func (f *Facade) handleAccountCreate(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Email    string `json:"email"`
 		Password string `json:"password"`
+		// AgeVerified confirms the owner is 18 or older. Registration is
+		// refused without it: the age gate lives at signup, not in settings.
+		AgeVerified bool `json:"age_verified"`
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<20))
 	defer r.Body.Close()
@@ -31,6 +34,10 @@ func (f *Facade) handleAccountCreate(w http.ResponseWriter, r *http.Request) {
 	email := strings.TrimSpace(strings.ToLower(req.Email))
 	if !strings.Contains(email, "@") || len(req.Password) < 10 {
 		compatErr(w, http.StatusBadRequest, "InvalidCredentials")
+		return
+	}
+	if !req.AgeVerified {
+		compatErr(w, http.StatusBadRequest, "AgeVerificationRequired")
 		return
 	}
 	if _, err := f.store.UserByEmail(r.Context(), email); err == nil {
@@ -49,6 +56,8 @@ func (f *Facade) handleAccountCreate(w http.ResponseWriter, r *http.Request) {
 	u := &domain.User{
 		ID: newPlatformID(), Email: email, DisplayName: name,
 		PasswordHash: hash, Tier: domain.TierFree, GeoTier: "B",
+		// Confirmed at signup (registration refuses without it).
+		AgeVerified: true,
 		// Blocked until a clean onboarding attestation clears it. The
 		// IP hash is empty when no secret is configured (tooling), in
 		// which case velocity attribution is skipped server-side.
