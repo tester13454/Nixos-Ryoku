@@ -88,3 +88,26 @@ func TestCreateLVSessionInvalidatesOld(t *testing.T) {
 		t.Fatalf("old session still completable")
 	}
 }
+
+// TestUserBySessionHash exercises the prefixed (joined) user lookup every
+// session-authenticated request depends on. A COALESCE(...) expression once
+// lived in the shared column list and broke under the u. prefix while the
+// unprefixed paths kept working -- login returned 200 and everything after
+// it 401'd. This test pins the joined path, including a pre-migration row
+// with a NULL registration_ip_hash.
+func TestUserBySessionHash(t *testing.T) {
+	s := testStore(t)
+	defer s.Close()
+	ctx := context.Background()
+	uid := seedUser(t, s)
+	if err := s.PutSession(ctx, "deadbeef", uid, time.Now().Add(time.Hour)); err != nil {
+		t.Fatalf("put session: %v", err)
+	}
+	u, err := s.UserBySessionHash(ctx, "deadbeef")
+	if err != nil {
+		t.Fatalf("session lookup: %v", err)
+	}
+	if u.ID != uid || u.RegistrationIPHash != "" {
+		t.Fatalf("wrong user back: %+v", u)
+	}
+}

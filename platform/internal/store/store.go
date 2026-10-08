@@ -8,6 +8,7 @@ package store
 import (
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"embed"
 	"encoding/hex"
 	"errors"
@@ -190,7 +191,7 @@ func (s *Store) Migrate(ctx context.Context) error {
 // with no name for the character to call anybody.
 const userColumns = `id, email, username, display_name, password_hash, tier, coins, geo_tier,
 	store_country, consent_training, consent_version, consent_at, region,
-	age_verified, coin_earning_blocked, risk_score, attestation_flags::text, COALESCE(registration_ip_hash, ''), created_at`
+	age_verified, coin_earning_blocked, risk_score, attestation_flags::text, registration_ip_hash, created_at`
 
 // prefixed qualifies a column list with a table alias, for a join.
 func prefixed(cols string) string {
@@ -206,11 +207,25 @@ func prefixed(cols string) string {
 }
 
 // scanUser reads one account row in userColumns order.
+//
+// registration_ip_hash scans through sql.NullString rather than COALESCE:
+// the shared column list is also used prefixed (u.<col>) for joins, and a
+// bare COALESCE(...) breaks under prefixing (u.COALESCE is not a column).
+// A previous COALESCE-in-the-list fix for old NULL rows therefore broke
+// every prefixed user lookup — i.e. all session auth — while the
+// unprefixed paths kept working, which is why it presented as "login
+// succeeds, everything after 401s".
 func scanUser(row pgx.Row, u *domain.User) error {
-	return row.Scan(&u.ID, &u.Email, &u.Username, &u.DisplayName, &u.PasswordHash, &u.Tier, &u.Coins,
+	var regIP sql.NullString
+	err := row.Scan(&u.ID, &u.Email, &u.Username, &u.DisplayName, &u.PasswordHash, &u.Tier, &u.Coins,
 		&u.GeoTier, &u.StoreCountry, &u.ConsentTraining, &u.ConsentVersion, &u.ConsentAt,
 		&u.Region, &u.AgeVerified, &u.CoinEarningBlocked, &u.RiskScore, &u.AttestationFlags,
-		&u.RegistrationIPHash, &u.CreatedAt)
+		&regIP, &u.CreatedAt)
+	if err != nil {
+		return err
+	}
+	u.RegistrationIPHash = regIP.String
+	return nil
 }
 
 // CreateUser inserts a new account.
