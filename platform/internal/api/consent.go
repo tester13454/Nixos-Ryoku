@@ -42,12 +42,13 @@ type consentResponse struct {
 
 const consentNotice = `Help improve our models with your chats and ratings.
 
-If you turn this on, de-identified copies of your conversations and your
-thumbs up or down may be used to train and evaluate our models. Personal
-details are stripped first, and memory cards are never included.
+For most places this starts on: de-identified copies of your conversations
+and your thumbs up or down may be used to train and evaluate our models.
+In the EU and the UK it starts off and only turns on if you enable it.
+Personal details are stripped first, and memory cards are never included.
 
-Turning this on is optional and does not change what you can do. You can turn
-it off at any time, and turning it off takes effect immediately.`
+Turning this off is optional and does not change what you can do. You can
+turn it off at any time, and turning it off takes effect immediately.`
 
 func (s *Server) handleGetConsent(w http.ResponseWriter, r *http.Request, u *domain.User) {
 	eligible, reason := store.TrainingEligible(u)

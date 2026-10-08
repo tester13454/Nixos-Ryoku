@@ -9,6 +9,7 @@ import (
 	"github.com/mst/charplatform/internal/attest"
 	"github.com/mst/charplatform/internal/auth"
 	"github.com/mst/charplatform/internal/domain"
+	"github.com/mst/charplatform/internal/store"
 )
 
 // handleAccountCreate registers a platform account from the fork's sign-up
@@ -24,6 +25,9 @@ func (f *Facade) handleAccountCreate(w http.ResponseWriter, r *http.Request) {
 		// AgeVerified confirms the owner is 18 or older. Registration is
 		// refused without it: the age gate lives at signup, not in settings.
 		AgeVerified bool `json:"age_verified"`
+		// Region selects the training-data default (opt-out everywhere
+		// except the opt-in regions; empty fails safe to opt-in).
+		Region string `json:"region"`
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<20))
 	defer r.Body.Close()
@@ -63,6 +67,23 @@ func (f *Facade) handleAccountCreate(w http.ResponseWriter, r *http.Request) {
 		// which case velocity attribution is skipped server-side.
 		CoinEarningBlocked: true,
 		RegistrationIPHash: attest.IPHashOrEmpty(tokenSecret, peerIP(r), time.Now()),
+	}
+	// Training-data default follows the region, stamped like a real
+	// opt-in click. No geo fallback here: this door has no country
+	// resolution, and only an explicit region may opt someone in.
+	// Anything not shaped like an alpha-2 code lands on empty, which
+	// fails safe to opt-in.
+	region := strings.ToUpper(strings.TrimSpace(req.Region))
+	if !store.IsKnownCountry(region) {
+		region = ""
+	}
+	u.Region = region
+	if store.DefaultTrainingConsent(u.Region) {
+		ver := store.CurrentConsentVersion
+		now := time.Now().UTC()
+		u.ConsentTraining = true
+		u.ConsentVersion = &ver
+		u.ConsentAt = &now
 	}
 	if err := f.store.CreateUser(r.Context(), u); err != nil {
 		f.fail(w, "create user", err)

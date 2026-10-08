@@ -54,6 +54,44 @@ func TestAccountCreate(t *testing.T) {
 	}
 }
 
+func TestAccountCreateConsentDefaultFollowsRegion(t *testing.T) {
+	st := newFakeStore()
+	f := newTestFacade(st)
+	srv := serveFacade(f)
+	defer srv.Close()
+
+	cases := []struct {
+		email  string
+		region string
+		want   bool
+	}{
+		{"us@example.com", "US", true},
+		{"de@example.com", "DE", false},
+		{"gb@example.com", "gb", false},
+		{"unknown@example.com", "", false},
+		{"xx@example.com", "XX", false},
+	}
+	for _, tc := range cases {
+		body := `{"email":"` + tc.email + `","password":"long-enough-password","age_verified":true,"region":"` + tc.region + `"}`
+		if status, out := doJSON(t, "POST", srv.URL+"/api/stoat/auth/account/create", "", body); status != 200 {
+			t.Fatalf("%s: status %d (%v)", tc.email, status, out)
+		}
+		u, err := st.UserByEmail(context.Background(), tc.email)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.email, err)
+		}
+		if u.ConsentTraining != tc.want {
+			t.Fatalf("%s (region %q): consent %v, want %v", tc.email, tc.region, u.ConsentTraining, tc.want)
+		}
+		if tc.want && (u.ConsentVersion == nil || u.ConsentAt == nil) {
+			t.Fatalf("%s: default-on consent must be stamped with version and time", tc.email)
+		}
+		if !tc.want && (u.ConsentTraining || u.ConsentVersion != nil || u.ConsentAt != nil) {
+			t.Fatalf("%s: default-off consent must leave no trace", tc.email)
+		}
+	}
+}
+
 func seedCatalog(t *testing.T, st *fakeStore, owner string) {
 	t.Helper()
 	st.catalog = []domain.Character{

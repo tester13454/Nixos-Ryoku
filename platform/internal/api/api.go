@@ -404,6 +404,9 @@ type registerRequest struct {
 	Password string `json:"password"`
 	DisplayName string `json:"display_name"`
 	Country     string `json:"country"`
+	// Region selects the training-data default: opt-out everywhere except
+	// the opt-in regions. Empty or unrecognized fails safe to opt-in.
+	Region string `json:"region"`
 	// AgeVerified confirms the owner is 18 or older. Registration is
 	// refused without it: the age gate lives at signup, not in settings.
 	AgeVerified bool `json:"age_verified"`
@@ -486,6 +489,28 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		// Blocked until a clean onboarding attestation clears it.
 		CoinEarningBlocked: true,
 		RegistrationIPHash: attest.IPHashOrEmpty(s.cfg.TokenSecret, peerIP(r), time.Now()),
+	}
+	// Training-data default follows the region: opt-out everywhere except
+	// the opt-in regions, which stay off until explicitly enabled. The
+	// agreement is stamped like a real opt-in click — version plus time —
+	// so a data request can show what was agreed to and when.
+	//
+	// Region resolution prefers the explicit signup value, falls back to
+	// the geo-derived country, and lands on empty (fail-safe opt-in) when
+	// neither looks like a real alpha-2 code. Garbage never opts in.
+	u.Region = strings.ToUpper(strings.TrimSpace(req.Region))
+	if !store.IsKnownCountry(u.Region) {
+		u.Region = ""
+		if store.IsKnownCountry(country) {
+			u.Region = country
+		}
+	}
+	if store.DefaultTrainingConsent(u.Region) {
+		ver := store.CurrentConsentVersion
+		now := time.Now().UTC()
+		u.ConsentTraining = true
+		u.ConsentVersion = &ver
+		u.ConsentAt = &now
 	}
 
 	// Do not create a second account for an address that already has one, and do
