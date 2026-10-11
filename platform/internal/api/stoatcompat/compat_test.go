@@ -41,9 +41,9 @@ type fakeStore struct {
 	// Storyline and engagement state.
 	lineageSeq int
 	events     map[string][]store.EngagementEvent // user id -> signals
-	affinity   map[string]map[string]float64  // user id -> key -> score
-	served     map[string]int                 // user id -> cards served
-	strikes    map[string]int                 // user id -> strike count
+	affinity   map[string]map[string]float64      // user id -> key -> score
+	served     map[string]int                     // user id -> cards served
+	strikes    map[string]int                     // user id -> strike count
 }
 
 func newFakeStore() *fakeStore {

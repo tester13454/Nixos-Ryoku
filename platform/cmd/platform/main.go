@@ -6,7 +6,9 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -21,10 +23,20 @@ import (
 	"github.com/mst/charplatform/internal/adapters/ollamaback"
 	"github.com/mst/charplatform/internal/api"
 	"github.com/mst/charplatform/internal/auth"
+	"github.com/mst/charplatform/internal/bus"
+	"github.com/mst/charplatform/internal/claimdetect"
 	"github.com/mst/charplatform/internal/config"
 	"github.com/mst/charplatform/internal/devices"
 	"github.com/mst/charplatform/internal/gate"
+	"github.com/mst/charplatform/internal/geoasn"
+	"github.com/mst/charplatform/internal/mail"
+	"github.com/mst/charplatform/internal/pooling"
+	"github.com/mst/charplatform/internal/profile"
+	"github.com/mst/charplatform/internal/quarantine"
+	"github.com/mst/charplatform/internal/review"
+	"github.com/mst/charplatform/internal/retrieval"
 	"github.com/mst/charplatform/internal/store"
+	"github.com/mst/charplatform/internal/tlsfp"
 	"github.com/mst/charplatform/internal/training"
 )
 
@@ -58,10 +70,30 @@ func run() error {
 	}
 	log.Info("database ready", "url", redactDSN(cfg.DBURL))
 
+	// The ASN range table is operator-supplied and optional: a missing
+	// file disables Tier-2 velocity analysis, and every consumer
+	// abstains. A malformed file is fatal at startup -- silently
+	// degrading to empty lookups would be worse than refusing to boot.
+	var geoASN *geoasn.DB
+	if cfg.GeoASNCSV != "" {
+		db, err := geoasn.LoadFile(cfg.GeoASNCSV)
+		if err != nil {
+			return fmt.Errorf("load ASN data: %w", err)
+		}
+		geoASN = db
+		log.Info("asn data ready")
+	} else {
+		// Loud by design: Tier-2 velocity is blind without range data,
+		// and a silent gap reads as coverage. Convert a GeoLite2 export
+		// with scripts/geolite2-to-csv.py and point PLATFORM_GEOASN_CSV
+		// at the result.
+		log.Warn("asn data missing: Tier-2 velocity analysis is blind; quarantine rows keep zero coordinates")
+	}
+
 	// --- Adapters: mock/real chosen by config (WS4) ------------------------
 	ads := newAdNetwork(cfg, st)
 	pay := newPayments(cfg)
-	geo := newGeo(cfg)
+	geo := newGeo(cfg, geoASN)
 
 	var models adapters.ModelPort
 	switch cfg.ModelBack {
@@ -151,7 +183,43 @@ func run() error {
 		}
 	}
 
+	// The review-copy store (human review of automated bans) is
+	// separate and fail-open like devices: a missing review drawer must
+	// never stop enforcement, but the loss is logged loudly because the
+	// receipt is the reviewer's only starting point.
+	var reviewStore *review.Store
+	if cfg.ReviewDSN != "" {
+		rs, err := review.Open(ctx, cfg.ReviewDSN)
+		if err != nil {
+			log.Warn("review store unavailable; ban review copies off", "error", err)
+		} else if err := rs.Migrate(ctx); err != nil {
+			log.Warn("review store migrate failed; ban review copies off", "error", err)
+			rs.Close()
+		} else {
+			reviewStore = rs
+			defer rs.Close()
+			log.Info("review store ready")
+		}
+	}
+
 	srv := api.New(cfg, st, am, g, ads, pay, geo, models, log, trainingStore, devicesStore)
+	// BYOK key encryption: distinct purpose from the token secret, but
+	// derived from the same server-held material; a dedicated secret
+	// can replace this without touching sessions. Absent secret
+	// disables BYOK writes (routes still answer, store refuses).
+	if err := st.EnsureAEAD(cfg.TokenSecret); err != nil {
+		log.Warn("byok cipher unavailable; BYOK writes disabled", "error", err)
+	}
+	srv.SetReviewStore(reviewStore)
+	srv.SetGeoASN(geoASN)
+
+	// Message bus: Redis inspection jobs, RabbitMQ enforcement events.
+	// Both halves fail open inside NewBus (unreachable brokers degrade
+	// to database-only operation), so this never blocks startup.
+	busConn := bus.NewBus(cfg.RedisURL, cfg.RabbitMQURL, log)
+	defer busConn.Close()
+	srv.SetBus(busConn)
+	log.Info("message bus ready", "redis", busConn.RedisUp(), "rabbitmq", busConn.AMQPUp())
 
 	httpSrv := &http.Server{
 		Addr:              cfg.Addr,
@@ -159,12 +227,126 @@ func run() error {
 		ReadHeaderTimeout: 10 * time.Second,
 		WriteTimeout:      0, // streaming responses can be long-lived
 		IdleTimeout:       120 * time.Second,
+		ConnContext:       tlsfp.ConnContextFunc,
+	}
+
+	// Weekly behavior pooling (Privacy Policy v2026.5 §36): aggregates
+	// only, K>=10, no identity ever written. Analytics job — fail-open.
+	go pooling.Run(ctx, st, cfg.TokenSecret, log)
+
+	// Macro-pattern claim scoring: sweep expired telemetry, score every
+	// recent claimant's 90-day cadence, flag rigid or burn-heavy accounts
+	// into the enforcement pipeline. Detection job — fail-open.
+	go claimdetect.Run(ctx, st, log)
+
+	// Longitudinal profiling: per-account baselines, behavioral flags,
+	// age scoring with restrict-first lifecycle, same-author relinking
+	// corroboration. The classify embedder is optional: empty URL runs
+	// the heuristic profiler without model-backed heads. Detection job —
+	// fail-open. Same typed-nil guard as quarantine below.
+	var pembed *retrieval.Embedder
+	if cfg.ClassifyURL != "" {
+		pembed = retrieval.NewSidecarEmbedder(cfg.ClassifyURL, cfg.RetrievalTimeout)
+	}
+	var pdev profile.Devices
+	if devicesStore != nil {
+		pdev = devicesStore
+	}
+	peng := profile.New(st, pdev, pembed, log)
+	// Shadow age classifier (log-only): unreachable service degrades
+	// to heuristic-only profiling. Wire after New like the embedder.
+	if cfg.AgeClassURL != "" {
+		peng.SetShadow(retrieval.NewAgeClassifier(cfg.AgeClassURL, cfg.RetrievalTimeout))
+		log.Info("age shadow classifier configured", "url", cfg.AgeClassURL)
+	}
+	// Hold lifecycle callbacks into the API layer: the review copy
+	// needs the review store + device hashes, and the SLA clock needs
+	// the suspension hammer -- both live on the Server, not here.
+	peng.OnHoldPlaced = srv.RecordAgeHoldReview
+	peng.Ban = srv.HoldBanFunc()
+	peng.SLA = time.Duration(cfg.AgeHoldSLAHours) * time.Hour
+	go peng.Run(ctx)
+
+	// Device-quarantine inspection: sweep pending secondary-device logins,
+	// run the three inspection tiers, release clean transfers and flag
+	// handoffs into the wave pipeline. Detection job — fail-open. The
+	// typed-nil guard matters: a nil *devices.Store wrapped in the
+	// interface would read non-nil and panic on first use.
+	var qdev quarantine.Devices
+	if devicesStore != nil {
+		qdev = devicesStore
+	}
+	qeng := quarantine.New(st, qdev, log)
+	qeng.SetBus(busConn)
+	go qeng.Run(ctx)
+
+	// Enforcement audit tail: every hold, release, wave, and verdict
+	// streams to the log for operators. Notify-only; the database
+	// receipts are the record. No-op without RabbitMQ.
+	go func() {
+		if err := busConn.ConsumeAudit(ctx, log); err != nil && err != bus.ErrDisabled {
+			log.Warn("audit tail ended", "error", err)
+		}
+	}()
+
+	// Mail delivery: verification links and appeal-outcome notices drain
+	// from the outbox on a short timer. Fail-open like every other
+	// worker; an unconfigured relay idles instead of erroring.
+	go mail.New(st, mail.Config{
+		Host: cfg.SMTPHost, Port: cfg.SMTPPort,
+		Username: cfg.SMTPUser, Password: cfg.SMTPPass, From: cfg.SMTPFrom,
+	}, log).Run(ctx)
+
+	// Enforcement v2 waves: score flags → grow case rosters → execute
+	// due waves. Runs at startup and hourly (waves fire on their own
+	// schedule; more frequent passes just mean faster late-joiner pickup).
+	// Fail-open: enforcement must never take the service down.
+	if srv.Enforcement() != nil {
+		eng := srv.Enforcement()
+		go func() {
+			run := func() {
+				if err := eng.RunScorePass(ctx); err != nil {
+					log.Warn("enforcement score pass failed", "err", err)
+				}
+				if _, err := eng.RunWavePass(ctx); err != nil {
+					log.Warn("enforcement wave pass failed", "err", err)
+				}
+			}
+			run()
+			t := time.NewTicker(time.Hour)
+			defer t.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-t.C:
+					run()
+				}
+			}
+		}()
+	}
+
+	// The listener peeks every connection for a TLS ClientHello (JA3/JA4
+	// for the quarantine worker) and optionally terminates TLS itself.
+	// Plaintext loopback behaves exactly as before; see tlsfp.
+	ln, err := net.Listen("tcp", cfg.Addr)
+	if err != nil {
+		return err
+	}
+	var tlsCfg *tls.Config
+	if cfg.TLSCertFile != "" && cfg.TLSKeyFile != "" {
+		cert, err := tls.LoadX509KeyPair(cfg.TLSCertFile, cfg.TLSKeyFile)
+		if err != nil {
+			return fmt.Errorf("load TLS certificate: %w", err)
+		}
+		tlsCfg = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
+		log.Info("platform terminating TLS", "addr", cfg.Addr)
 	}
 
 	errCh := make(chan error, 1)
 	go func() {
 		log.Info("platform listening", "addr", cfg.Addr)
-		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := httpSrv.Serve(tlsfp.Listener(ln, 2*time.Second, tlsCfg)); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
 	}()
@@ -202,10 +384,19 @@ func newPayments(cfg *config.Config) adapters.PaymentPort {
 	}
 }
 
-func newGeo(cfg *config.Config) adapters.GeoPort {
+func newGeo(cfg *config.Config, asnDB *geoasn.DB) adapters.GeoPort {
 	switch cfg.Geo {
 	case "mock":
 		return mock.NewGeo()
+	case "geoasn":
+		// Real tiering over the operator CSV. Absent/unmapped IPs
+		// fail open to tier B (never A), so a stale table cannot
+		// silently re-price traffic upward.
+		g := geoasn.NewGeo(asnDB)
+		if asnDB == nil {
+			slog.Warn("geo=geoasn but no ASN CSV loaded; every lookup fails open to tier B (convert GeoLite2 with scripts/geolite2-to-csv.py)")
+		}
+		return g
 	default:
 		slog.Warn("geo adapter not implemented, using mock", "requested", cfg.Geo)
 		return mock.NewGeo()

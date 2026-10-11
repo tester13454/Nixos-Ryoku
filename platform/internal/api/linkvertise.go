@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -88,6 +87,8 @@ func (s *Server) handleLinkvertiseStart(w http.ResponseWriter, r *http.Request, 
 		Secure:   true,
 		SameSite: http.SameSiteLaxMode,
 	})
+
+	s.recordClaim(r.Context(), u.ID, store.ClaimFlowLinkvertise, store.ClaimStarted, "", s.claimIPHash(r), sessionToken)
 
 	s.trackLVEvent(r.Context(), u.ID, "linkvertise_started", map[string]any{
 		"pack": req.PackID, "ip": ip, "anubis": req.AnubisToken != "",
@@ -195,13 +196,23 @@ func (s *Server) handleLinkvertiseCallback(w http.ResponseWriter, r *http.Reques
 
 	ver, coins, err := s.lvAds.Verify(r.Context(), userID, sessionToken, lvHash)
 	if err == nil && ver.Valid {
-		payout, _, cerr := s.creditLVReward(r, userID, sessionToken, coins)
-		if cerr != nil {
+		// Macro-pattern hold, checked before any coin moves: a rigid
+		// long-horizon cadence denies this claim with a generic page
+		// and queues the account for re-linking via the flag below.
+		if s.claimAnomalyHold(r.Context(), userID) {
+			s.recordClaim(r.Context(), userID, store.ClaimFlowLinkvertise, store.ClaimRejected, "anomaly_hold", s.claimIPHash(r), sessionToken)
+			writeLinkvertiseLanding(w, "Our systems have detected anomalies with this transaction. Your reward has been placed under review.")
+			return
+		}
+		if _, _, cerr := s.creditLVReward(r, userID, sessionToken, coins); cerr != nil {
 			s.log.Error("lv credit coins", "err", cerr)
 			http.Redirect(w, r, "/?error=credit_failed", http.StatusFound)
 			return
 		}
-		http.Redirect(w, r, "/?lv_success=1&coins="+strconv.FormatInt(payout, 10), http.StatusFound)
+		// No payout in the URL: the balance is a read-only view the app
+		// fetches from /api/me, not a value carried through browser
+		// history and server logs.
+		http.Redirect(w, r, "/?lv_success=1", http.StatusFound)
 		return
 	}
 
@@ -215,11 +226,12 @@ func (s *Server) handleLinkvertiseCallback(w http.ResponseWriter, r *http.Reques
 	// to: without a verified Linkvertise hash, the answer is always no.
 	if s.cfg.Linkvertise.RequireHash {
 		s.trackLVEvent(r.Context(), userID, "linkvertise_failed", map[string]any{"reason": ver.Reason})
-		writeLinkvertiseLanding(w, "Linkvertise callback endpoint: "+ver.Reason+". Complete the sponsor link in full to earn coins.")
+		writeLinkvertiseLanding(w, "Linkvertise callback endpoint: verification failed. Complete the sponsor link in full to earn coins.")
 		return
 	}
 	if !lvReferrerAllowed(r) {
 		s.trackLVEvent(r.Context(), userID, "linkvertise_failed", map[string]any{"reason": "bad_referrer"})
+		s.recordClaim(r.Context(), userID, store.ClaimFlowLinkvertise, store.ClaimRejected, "reject:bad_referrer", s.claimIPHash(r), sessionToken)
 		writeLinkvertiseLanding(w, "Linkvertise callback endpoint: reach this page through the sponsor link in the app. Start a new reward to try again.")
 		return
 	}
@@ -232,20 +244,26 @@ func (s *Server) handleLinkvertiseCallback(w http.ResponseWriter, r *http.Reques
 	nonce, bits, cerr := s.lvAds.Challenge(r.Context(), userID, sessionToken)
 	if cerr != nil {
 		s.trackLVEvent(r.Context(), userID, "linkvertise_failed", map[string]any{"reason": ver.Reason})
-		writeLinkvertiseLanding(w, "Linkvertise callback endpoint: "+ver.Reason+". Start a new reward from the app to try again.")
+		writeLinkvertiseLanding(w, "Linkvertise callback endpoint: verification failed. Start a new reward from the app to try again.")
 		return
 	}
+	// Landing telemetry: the dwell clock both the challenge price and the
+	// fast-landing probe read. Fast landings carry a machine reason the
+	// attestation probe counts; normal ones stay unmarked.
 	if sess, serr := s.store.GetLVSession(r.Context(), sessionToken); serr == nil {
+		landReason := ""
 		if landed.Sub(sess.CreatedAt) < time.Duration(s.cfg.Linkvertise.FastLandingSecs)*time.Second {
+			landReason = "flag:fast_landing"
 			s.trackLVEvent(r.Context(), userID, "linkvertise_fast_landing", map[string]any{
 				"elapsed_s": landed.Sub(sess.CreatedAt).Seconds(), "bits": bits,
 			})
 		}
+		s.recordClaim(r.Context(), userID, store.ClaimFlowLinkvertise, store.ClaimLanded, landReason, s.claimIPHash(r), sessionToken)
 	}
 	// The page may submit only after the landing dwell has passed; the
 	// server re-checks this on POST, so waiting here is honesty, not trust.
 	completeAfter := landed.Add(time.Duration(s.cfg.Linkvertise.LandDwellSecs) * time.Second).Unix()
-	writeLinkvertiseChallenge(w, sessionToken, nonce, bits, coins, completeAfter)
+	writeLinkvertiseChallenge(w, sessionToken, nonce, bits, completeAfter)
 }
 
 type linkvertiseCompleteRequest struct {
@@ -280,9 +298,15 @@ func (s *Server) handleLinkvertiseComplete(w http.ResponseWriter, r *http.Reques
 		openAIErr(w, http.StatusForbidden, "Suspicious activity was found. Coins can no longer be earned on this account.", "earn_blocked")
 		return
 	}
+	if s.claimAnomalyHold(r.Context(), sess.UserID) {
+		s.recordClaim(r.Context(), sess.UserID, store.ClaimFlowLinkvertise, store.ClaimRejected, "anomaly_hold", s.claimIPHash(r), req.SessionToken)
+		writeAnomalyHold(w)
+		return
+	}
 	ver, coins, err := s.lvAds.VerifyProof(r.Context(), sess.UserID, req.SessionToken, req.Counter)
 	if err != nil || !ver.Valid {
-		openAIErr(w, http.StatusBadRequest, "proof rejected: "+ver.Reason, "invalid_request_error")
+		// Generic: sub-reasons name dwell clocks and attempt budgets.
+		openAIErr(w, http.StatusBadRequest, "proof rejected", "invalid_request_error")
 		return
 	}
 	_, bal, err := s.creditLVReward(r, sess.UserID, req.SessionToken, coins)
@@ -337,6 +361,7 @@ func (s *Server) lvEarningBlocked(ctx context.Context, userID string) (bool, err
 	}
 	return u.CoinEarningBlocked, nil
 }
+
 // Empty referrer passes: privacy modes and direct typists send none, and
 // blocking them would punish legitimate users for their browser settings.
 // A present referrer must belong to the Linkvertise flow; bypass services
@@ -359,6 +384,7 @@ func lvReferrerAllowed(r *http.Request) bool {
 		strings.HasSuffix(host, ".linkvertise.com") ||
 		strings.HasSuffix(host, ".link-target.net")
 }
+
 // writeLinkvertiseLanding renders a minimal valid HTML page with 200 OK.
 //
 // Destination-URL validators (Linkvertise's "vibes" check included) fetch the
@@ -387,12 +413,14 @@ func writeLinkvertiseLanding(w http.ResponseWriter, message string) {
 //  2. adblock heartbeat: the Linkvertise host is probed on load and every
 //     2s; the solver pauses while blocked and submit requires a clean probe
 //     within the last 10s, so toggling the blocker mid-flow gains nothing.
-func writeLinkvertiseChallenge(w http.ResponseWriter, sessionToken, nonce string, bits int, coins int64, completeAfterUnix int64) {
+func writeLinkvertiseChallenge(w http.ResponseWriter, sessionToken, nonce string, bits int, completeAfterUnix int64) {
+	// The page carries only what the solver functionally needs (token,
+	// nonce, difficulty, endpoint, earliest-submit time). Pack amounts and
+	// dwell configuration stay server-side.
 	data, _ := json.Marshal(map[string]any{
 		"session_token":  sessionToken,
 		"nonce":          nonce,
 		"bits":           bits,
-		"coins":          coins,
 		"complete_url":   "/api/linkvertise/complete",
 		"complete_after": completeAfterUnix,
 		"lv_pair": []string{
@@ -475,5 +503,3 @@ func (s *Server) handleLVError(w http.ResponseWriter, err error) {
 func (s *Server) trackLVEvent(ctx context.Context, userID, event string, props map[string]any) {
 	s.log.Info("linkvertise_event", "user", userID, "event", event, "props", props)
 }
-
-

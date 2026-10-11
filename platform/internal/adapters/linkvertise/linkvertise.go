@@ -16,6 +16,7 @@ import (
 	"github.com/mst/charplatform/internal/adapters"
 	"github.com/mst/charplatform/internal/attest"
 	"github.com/mst/charplatform/internal/config"
+	"github.com/mst/charplatform/internal/flags"
 	"github.com/mst/charplatform/internal/store"
 )
 
@@ -40,7 +41,26 @@ const lvEarlyGrace = 5 * time.Second
 // verification failure: forged hash, bad proof, premature submit. The user
 // must start over (new session, new clocks, new work). Already-dead
 // sessions stay dead; there is nothing to double-burn.
-func (l *LinkvertiseAds) burnSession(ctx context.Context, sessionToken string) {
+//
+// The burn is recorded in claim telemetry with a machine reason code, so
+// burn-heavy scripts are visible to the macro scorer. The code stays
+// server-side: callers surface only a generic failure.
+func (l *LinkvertiseAds) burnSession(ctx context.Context, userID, sessionToken, reason string) {
+	_ = l.store.RecordClaimEvent(ctx, userID, store.ClaimFlowLinkvertise, store.ClaimBurned, reason, "", sessionToken)
+	// Layer 1 flag: every burn is scoring input. The wave scorer, not
+	// this line, decides what a burn means -- one burn is a user error,
+	// a run of them is a script.
+	kind, weight := "pow_session_burned", 8
+	switch reason {
+	case "burn:forged_hash":
+		kind, weight = "dwell_exploit", 10
+	case "burn:premature", "burn:no_landing":
+		kind, weight = "premature_submit", 6
+	}
+	_ = l.store.RecordFlag(ctx, flags.Flag{
+		UserID: userID, Family: flags.FamilyEconomic, Kind: kind, Weight: weight,
+		Evidence: map[string]any{"reason": reason, "session_ref": sessionToken},
+	})
 	_, _ = l.store.CompleteLVSession(ctx, sessionToken)
 }
 
@@ -103,13 +123,13 @@ func (l *LinkvertiseAds) Verify(ctx context.Context, userID, sessionToken, lvHas
 	if strings.TrimSpace(l.cfg.APIKey) != "" && strings.TrimSpace(lvHash) != "" {
 		ok, verr := l.verifyAntiBypass(ctx, lvHash)
 		if ok {
-			return l.complete(ctx, sessionToken, sess.CoinAmount)
+			return l.complete(ctx, userID, sessionToken, sess.CoinAmount)
 		}
 		if verr == nil {
 			// Definitive FALSE: Linkvertise disowned this hash (forgery
 			// or stale replay). Burn the session so it cannot be
 			// retried into the fallback path below.
-			l.burnSession(ctx, sessionToken)
+			l.burnSession(ctx, userID, sessionToken, "burn:forged_hash")
 			return adapters.AdVerification{Valid: false, Reason: "linkvertise verification rejected"}, 0, ErrLVAttestFailed
 		}
 		// Transport/config errors are NOT definitive (could be our side
@@ -209,15 +229,15 @@ func (l *LinkvertiseAds) VerifyProof(ctx context.Context, userID, sessionToken s
 	if strings.TrimSpace(sess.PowNonce) == "" {
 		// No challenge was ever issued: this POST did not come from the
 		// challenge page at all. Burn it like any other bad proof.
-		l.burnSession(ctx, sessionToken)
+		l.burnSession(ctx, userID, sessionToken, "burn:no_challenge")
 		return adapters.AdVerification{Valid: false, Reason: "no challenge issued"}, 0, ErrLVBadProof
 	}
 	if sess.LandedAt == nil {
-		l.burnSession(ctx, sessionToken)
+		l.burnSession(ctx, userID, sessionToken, "burn:no_landing")
 		return adapters.AdVerification{Valid: false, Reason: "no landing recorded"}, 0, ErrLVDwellEarly
 	}
 	if elapsed := time.Since(*sess.LandedAt); elapsed < time.Duration(l.cfg.LandDwellSecs)*time.Second-lvEarlyGrace {
-		l.burnSession(ctx, sessionToken)
+		l.burnSession(ctx, userID, sessionToken, "burn:premature")
 		return adapters.AdVerification{Valid: false, Reason: fmt.Sprintf("submitted too early (%.0fs)", elapsed.Seconds())}, 0, ErrLVDwellEarly
 	}
 	if sess.PowAttempts >= l.cfg.PowAttemptsMax {
@@ -234,10 +254,10 @@ func (l *LinkvertiseAds) VerifyProof(ctx context.Context, userID, sessionToken s
 		if _, berr := l.store.BumpLVPowAttempts(ctx, sessionToken); berr != nil {
 			return adapters.AdVerification{Valid: false, Reason: berr.Error()}, 0, berr
 		}
-		l.burnSession(ctx, sessionToken)
+		l.burnSession(ctx, userID, sessionToken, "burn:bad_proof")
 		return adapters.AdVerification{Valid: false, Reason: "invalid proof of work"}, 0, ErrLVBadProof
 	}
-	return l.complete(ctx, sessionToken, sess.CoinAmount)
+	return l.complete(ctx, userID, sessionToken, sess.CoinAmount)
 }
 
 // loadLiveSession applies the gates that need no external proof: existence,
@@ -268,11 +288,13 @@ func (l *LinkvertiseAds) loadLiveSession(ctx context.Context, userID, sessionTok
 
 // complete performs the atomic single-use transition. Only one caller can
 // ever win it; every concurrent replay loses here even if it passed every
-// check above.
-func (l *LinkvertiseAds) complete(ctx context.Context, sessionToken string, coins int64) (adapters.AdVerification, int64, error) {
+// check above. The win is recorded in claim telemetry so successes and
+// burns are distinguishable in SQL (both set completed_at).
+func (l *LinkvertiseAds) complete(ctx context.Context, userID, sessionToken string, coins int64) (adapters.AdVerification, int64, error) {
 	if _, err := l.store.CompleteLVSession(ctx, sessionToken); err != nil {
 		return adapters.AdVerification{Valid: false, Reason: err.Error()}, 0, err
 	}
+	_ = l.store.RecordClaimEvent(ctx, userID, store.ClaimFlowLinkvertise, store.ClaimCompleted, "", "", sessionToken)
 	return adapters.AdVerification{Valid: true, Network: "linkvertise"}, coins, nil
 }
 

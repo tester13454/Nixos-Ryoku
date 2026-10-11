@@ -8,6 +8,7 @@ import (
 
 	"github.com/mst/charplatform/internal/auth"
 	"github.com/mst/charplatform/internal/domain"
+	"github.com/mst/charplatform/internal/pooling"
 	"github.com/mst/charplatform/internal/store"
 )
 
@@ -289,6 +290,24 @@ func (s *Server) handleDataExport(w http.ResponseWriter, r *http.Request, u *dom
 		return
 	}
 	out["data_requests"] = requests
+
+	// Privacy Policy v2026.5 §37: the export must state which pool
+	// categories the account may have contributed to. Pools themselves are
+	// deliberately absent — they are not personal data and hold no
+	// per-account mapping (see internal/pooling), so there is nothing to
+	// export and nothing to erase inside them.
+	out["aggregate_pools"] = map[string]any{
+		"description": "Behavioral and technical measurements may be pooled " +
+			"into statistical aggregates bucketed by device class, platform " +
+			"family, and coarse region. Pools are written only when at least " +
+			"10 distinct contributions back them and contain synthetic noise " +
+			"records. No pool holds an account identifier or contribution " +
+			"mapping, so pools cannot be separated, deleted individually, or " +
+			"attributed back to you, and they are not part of this export.",
+		"k_threshold":       pooling.MinK,
+		"bucket_vocabulary": []string{"device class", "platform family", "coarse region"},
+		"policy_reference":  "Privacy Policy v2026.5, sections 36-37",
+	}
 
 	w.Header().Set("Content-Disposition", `attachment; filename="dramatis-data.json"`)
 	writeJSONIndented(w, 200, out)

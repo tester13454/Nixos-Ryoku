@@ -165,7 +165,7 @@ async function assistantReply(ws, selfId, { max = 12, timeoutMs = 8000 } = {}) {
 const stamp = Date.now();
 const created = await api("/api/stoat/auth/account/create", {
   method: "POST",
-  body: { email: `e2e-${stamp}@example.com`, password: "e2e-password-long" },
+  body: { email: `e2e-${stamp}@example.com`, password: "e2e-password-long", age_verified: true, tos_accepted: true },
 });
 assert(created.status === 200, "register owner", created.status);
 
@@ -331,7 +331,7 @@ assert(pub.status === 200 && pub.data.visibility === "public", "publish aria", p
 
 const created2 = await api("/api/stoat/auth/account/create", {
   method: "POST",
-  body: { email: `e2e2-${stamp}@example.com`, password: "e2e-password-long" },
+  body: { email: `e2e2-${stamp}@example.com`, password: "e2e-password-long", age_verified: true, tos_accepted: true },
 });
 assert(created2.status === 200, "register second user");
 const sess2 = await api("/api/stoat/auth/session/login", {

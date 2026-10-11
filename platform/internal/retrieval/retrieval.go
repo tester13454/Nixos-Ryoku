@@ -100,6 +100,22 @@ func (e *Embedder) Embed(ctx context.Context, text string) (string, error) {
 	return toPgVector(vec), nil
 }
 
+// EmbedVectors batches raw float vectors for in-process heads
+// (same-author cosine, linear classifiers). Unlike EmbedBatch it skips
+// pgvector serialisation: heads need arithmetic, not storage.
+func (e *Embedder) EmbedVectors(ctx context.Context, texts []string) ([][]float32, error) {
+	if len(texts) == 0 {
+		return nil, nil
+	}
+	if e == nil {
+		return nil, fmt.Errorf("retrieval: no embedder")
+	}
+	if e.mode == "ollama" {
+		return e.embedOllama(ctx, texts)
+	}
+	return e.embedSidecar(ctx, texts)
+}
+
 // EmbedBatch exists for re-embedding a user's whole card set during migration.
 func (e *Embedder) EmbedBatch(ctx context.Context, texts []string) ([]string, error) {
 	if len(texts) == 0 {

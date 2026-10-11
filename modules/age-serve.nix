@@ -1,0 +1,82 @@
+# age-serve: shadow-mode laya-age inference (loopback :8095).
+#
+# A Python service loading the fine-tuned age checkpoint (safetensors,
+# NOT a GGUF -- decision heads have no GGUF conversion) and answering
+# /predict calls. The Go profiler writes verdicts to age_shadow_verdicts;
+# nothing here can enforce anything. The service is deliberately NOT on
+# any chat-critical path: a dead shadow classifier degrades to
+# classifier_unavailable, never to failed turns.
+#
+# The model directory lives outside the store (/home/mst/.layatrain),
+# because a 2GB checkpoint does not belong in /nix/store. The unit pins
+# code (serve_age.py into a wrapped venv) and pins laya==0.4.2 at runtime.
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}: let
+  cfg = config.myPlatform.ageServe;
+
+  # The training venv (/home/mst/.layatrain) holds the pinned stack:
+  # torch+rocm10.1.0 (gfx1200 wheel), transformers>=5, laya==0.4.2.
+  # It is a plain venv, not a nix python env, because the ROCm torch
+  # wheel bundles its own SDK. The unit execs its python directly and
+  # adds the gcc runtime to the loader path (NixOS: no libstdc++).
+  ageServeScript = pkgs.writeShellScript "age-serve" ''
+    export LD_LIBRARY_PATH="/nix/store/r48746qznwqxxl9qzd8f08ny8mg1dg2y-gcc-15.3.0-lib/lib''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    export AGE_CKPT="${cfg.checkpoint}"
+    export AGE_HOST="127.0.0.1"
+    export AGE_PORT="${toString cfg.port}"
+    exec /home/mst/.layatrain/bin/python ${../scripts/age/serve_age.py}
+  '';
+in {
+  options.myPlatform.ageServe = {
+    enable = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = ''
+        Run the shadow-mode age classifier service. Log-only: verdicts
+        land in age_shadow_verdicts for the label pipeline; no route
+        consults them. Disabled leaves the profiler's heuristic-only path.
+      '';
+    };
+
+    checkpoint = lib.mkOption {
+      type = lib.types.str;
+      default = "/home/mst/.layatrain/laya-age-1k/laya-age";
+      description = ''
+        Fine-tuned checkpoint directory (safetensors + tokenizer, the
+        layout laya.load reads). Outside the store by design.
+      '';
+    };
+
+    port = lib.mkOption {
+      type = lib.types.port;
+      default = 8095;
+      description = "Loopback port for the shadow classifier.";
+    };
+  };
+
+  config = lib.mkIf (config.myPlatform.enable && cfg.enable) {
+    systemd.services.age-serve = {
+      description = "Shadow-mode laya-age classifier (loopback, log-only)";
+      wantedBy = ["multi-user.target"];
+      after = ["network.target"];
+      serviceConfig = {
+        ExecStart = ageServeScript;
+        Restart = "on-failure";
+        RestartSec = 10;
+        # Loopback-only; hardening mirrors the sidecar units.
+        NoNewPrivileges = true;
+        PrivateTmp = true;
+        ProtectSystem = "strict";
+        ProtectHome = "read-only";
+        ReadWritePaths = [];
+      };
+      # Not wanted by platform.service: the profiler degrades to
+      # classifier_unavailable on its own, so this unit failing must
+      # never take the backend down.
+    };
+  };
+}

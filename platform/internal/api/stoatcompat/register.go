@@ -11,6 +11,10 @@ import (
 	"github.com/mst/charplatform/internal/attest"
 	"github.com/mst/charplatform/internal/auth"
 	"github.com/mst/charplatform/internal/domain"
+	"github.com/mst/charplatform/internal/enforcement"
+	"github.com/mst/charplatform/internal/geoasn"
+	"github.com/mst/charplatform/internal/flags"
+	"github.com/mst/charplatform/internal/review"
 	"github.com/mst/charplatform/internal/store"
 )
 
@@ -103,13 +107,24 @@ func (f *Facade) handleAccountCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now().UTC()
 	policyVer := store.PolicyVersion
+	// Geo parity with the first-party door (WS-D): the ASN table (when
+	// wired) resolves the peer IP like registration does. Fail-open B:
+	// unmapped IPs must not be priced differently per door.
+	geoTier := "B"
+	if f.geoasn != nil {
+		if info, ok := f.geoasn.Lookup(peerIP(r)); ok && info.Country != "" {
+			if t, _ := geoasn.TierFor(info.Country); t != "" {
+				geoTier = t
+			}
+		}
+	}
 	u := &domain.User{
 		ID: newPlatformID(), Email: email, DisplayName: name,
-		PasswordHash: hash, Tier: domain.TierFree, GeoTier: "B",
+		PasswordHash: hash, Tier: domain.TierFree, GeoTier: geoTier,
 		// Confirmed at signup (registration refuses without it).
 		AgeVerified: true,
 		// ToS/Privacy acceptance, stamped like any other agreement.
-		TosAgreedAt: &now,
+		TosAgreedAt:   &now,
 		PolicyVersion: &policyVer,
 		// Blocked until a clean onboarding attestation clears it. The
 		// IP hash is empty when no secret is configured (tooling), in
@@ -153,9 +168,9 @@ func (f *Facade) handleAccountCreate(w http.ResponseWriter, r *http.Request) {
 
 // suspend mirrors the first-party suspension path (see internal/api
 // moderation.go): flag, earning-block, session revocation, device and IP
-// blacklist. Duplicated rather than shared because the facade cannot
-// import the api package back. Dry-run is the default; going live is an
-// explicit SetSuspendDryRun(false).
+// blacklist, appeal receipt, review copy. Duplicated rather than shared
+// because the facade cannot import the api package back. Enforcement is
+// live; SuspendDryRun is an emergency kill-switch only.
 func (f *Facade) suspend(ctx context.Context, userID, ipHash, reason string) {
 	if f.suspendDryRun {
 		f.log.Warn("dry-run suspension skipped", "user", userID, "reason", reason)
@@ -173,16 +188,88 @@ func (f *Facade) suspend(ctx context.Context, userID, ipHash, reason string) {
 		f.log.Error("suspend revoke sessions", "err", err)
 		return
 	}
+	var hashes []string
 	if f.devices != nil {
 		// Best effort per list: a failed device ban must not skip the IP
 		// ban or leave the account half-suspended.
-		if hashes, err := f.devices.DeviceHashesForUser(ctx, userID); err == nil {
+		var err error
+		hashes, err = f.devices.DeviceHashesForUser(ctx, userID)
+		if err == nil {
 			for _, h := range hashes {
 				_ = f.devices.BanDevice(ctx, h, reason)
+				// Same F1 linkage as the first-party path: accounts
+				// observed on a newly banned hash are flagged for the
+				// wave scorer to weigh.
+				if linked, lerr := f.devices.LinkedAccounts(ctx, []string{h}); lerr == nil {
+					for _, uid := range linked {
+						_ = f.store.RecordFlag(ctx, flags.Flag{
+							UserID: uid, Family: flags.FamilyDevice,
+							Kind: "hash_banned:" + h, Weight: 40,
+							Evidence: map[string]any{"reason": reason, "hash": h},
+						})
+					}
+				}
 			}
 		} else {
 			f.log.Error("suspend device lookup", "err", err)
 		}
 		_ = f.devices.BanIP(ctx, ipHash, reason)
+	}
+	// Same receipts as the first-party path: an appeal row so the ban is
+	// reviewable, and a review snapshot so a human can decide it.
+	var waveID *string
+	label := review.LabelImmediateBan
+	if wid, ok := strings.CutPrefix(reason, "enforcement_wave:"); ok && wid != "" {
+		waveID = &wid
+		label = review.LabelWaveBan
+	}
+	if _, err := f.store.RecordAppealWithRef(ctx, userID, waveID, nil); err != nil {
+		f.log.Error("suspend appeal receipt", "err", err)
+	}
+	if f.review != nil {
+		f.writeReviewCopy(ctx, userID, label, reason, waveID, hashes)
+	}
+}
+
+// writeReviewCopy snapshots a facade-originated ban for human review.
+// Same shape as the first-party copy: account detail plus strikes, recent
+// flags with the aggregate score, and device hashes, labeled by pipeline.
+func (f *Facade) writeReviewCopy(ctx context.Context, userID, label, reason string, waveID *string, hashes []string) {
+	u, err := f.store.UserByID(ctx, userID)
+	if err != nil {
+		f.log.Error("review copy user", "err", err)
+		return
+	}
+	strikes, _ := f.store.StrikesForUser(ctx, userID)
+	recentFlags, _ := f.store.FlagsForUser(ctx, userID, f.now().UTC().Add(-90*24*time.Hour))
+	score := enforcement.ScoreAccount(recentFlags)
+	snapStrikes := make([]review.StrikeRef, 0, len(strikes))
+	for _, st := range strikes {
+		snapStrikes = append(snapStrikes, review.StrikeRef{Reason: st.Reason, CreatedAt: st.CreatedAt})
+	}
+	snapFlags := make([]review.FlagRef, 0, len(recentFlags))
+	for _, fl := range recentFlags {
+		snapFlags = append(snapFlags, review.FlagRef{
+			Family: fl.Family, Kind: fl.Kind, Weight: fl.Weight,
+			Evidence: fl.Evidence, ObservedAt: fl.ObservedAt.UTC().Format(time.RFC3339),
+		})
+	}
+	wid := ""
+	if waveID != nil {
+		wid = *waveID
+	}
+	username := ""
+	if u.Username != nil {
+		username = *u.Username
+	}
+	if err := f.review.RecordWaveBan(ctx, newPlatformID(), review.Snapshot{
+		UserID: userID, Email: u.Email, Username: username, DisplayName: u.DisplayName,
+		Tier: string(u.Tier), Region: u.Region, Coins: u.Coins,
+		AccountCreated: &u.CreatedAt, RiskScore: u.RiskScore,
+		Strikes: snapStrikes, Flags: snapFlags, DeviceHashes: hashes,
+		WaveID: wid, Score: score.Total, Families: score.Families(),
+		Label: label, Reason: reason,
+	}); err != nil {
+		f.log.Error("review copy write", "err", err)
 	}
 }

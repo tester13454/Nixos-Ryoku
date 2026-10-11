@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/mst/charplatform/internal/domain"
+	"github.com/mst/charplatform/internal/flags"
 	"github.com/mst/charplatform/internal/store"
 )
 
@@ -528,6 +529,49 @@ func (f *fakeStore) RecordStrike(_ context.Context, userID, _ string) (int, erro
 	}
 	f.strikes[userID]++
 	return f.strikes[userID], nil
+}
+
+func (f *fakeStore) UserByID(_ context.Context, id string) (*domain.User, error) {
+	for _, u := range f.users {
+		if u.ID == id {
+			return u, nil
+		}
+	}
+	return nil, fmt.Errorf("unknown user")
+}
+
+func (f *fakeStore) StrikesForUser(_ context.Context, userID string) ([]store.StrikeRef, error) {
+	out := []store.StrikeRef{}
+	for i := 0; i < f.strikes[userID]; i++ {
+		out = append(out, store.StrikeRef{Reason: "test"})
+	}
+	return out, nil
+}
+
+func (f *fakeStore) FlagsForUser(_ context.Context, _ string, _ time.Time) ([]flags.Flag, error) {
+	return nil, nil
+}
+
+func (f *fakeStore) RecordFlag(_ context.Context, _ flags.Flag) error { return nil }
+
+func (f *fakeStore) RecordAppealWithRef(_ context.Context, _ string, _, _ *string) (string, error) {
+	return "appeal-fake", nil
+}
+
+func (f *fakeStore) CreateQuarantine(_ context.Context, _, _, _, _, _, _, _, _ string, _ map[string]string) error {
+	return nil
+}
+
+func (f *fakeStore) UpdateQuarantineGeo(_ context.Context, _ string, _ int64, _, _ string, _, _ float64, _, _ bool) error {
+	return nil
+}
+
+func (f *fakeStore) SessionQuarantined(_ context.Context, _ string) (bool, error) {
+	return false, nil
+}
+
+func (f *fakeStore) SeenSubnet(_ context.Context, _, _ string, _ time.Time) (bool, error) {
+	return false, nil
 }
 
 func (f *fakeStore) SetSuspended(_ context.Context, userID string, suspended bool) error {

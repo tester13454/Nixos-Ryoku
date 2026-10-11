@@ -362,6 +362,7 @@ ${ggufFetch}
   embGguf = gguf (splitRepoFile cfg.sidecar.model);
   rrGguf = gguf (splitRepoFile cfg.sidecar.rerankModel);
   decisionGguf = gguf (splitRepoFile cfg.sidecar.decision.model);
+  classifyGguf = gguf (splitRepoFile cfg.sidecar.classify.model);
 
   # Shared downloader. Both GGUFs are ~600MB; without this the units would race
   # each other on first boot and one could see a half-written file.
@@ -384,6 +385,7 @@ ${ggufFetch}
     fetch "${embGguf.path}" "${embGguf.url}" || exit 1
     fetch "${rrGguf.path}" "${rrGguf.url}" || exit 1
     ${lib.optionalString cfg.sidecar.decision.enable "fetch \"${decisionGguf.path}\" \"${decisionGguf.url}\" || exit 1"}
+    ${lib.optionalString cfg.sidecar.classify.enable "fetch \"${classifyGguf.path}\" \"${classifyGguf.url}\" || exit 1"}
     chmod 644 "${cfg.sidecar.modelDir}"/*.gguf
   '';
 
@@ -597,6 +599,43 @@ in
         };
       };
 
+      # ---- classify sidecar (general encoder for profiling heads) ---------
+      # A fourth llama-server with --embedding, serving a small encoder whose
+      # vectors feed in-process linear heads (age-band, same-author, style)
+      # in the backend. The default model intentionally matches the recall
+      # embedder: the file is already cached, so enabling this adds a
+      # resident, not a download, and its vectors are directly comparable
+      # with memory_embeddings. Point it at a fine-tuned checkpoint later
+      # without touching the unit.
+      classify = {
+        enable = lib.mkOption {
+          type = lib.types.bool;
+          default = false;
+          description = ''
+            Run the classify encoder sidecar. It only embeds; every decision
+            happens in-process in the backend, so a failure here degrades
+            profiling signals, never chat.
+          '';
+        };
+
+        port = lib.mkOption {
+          type = lib.types.port;
+          default = 8094;
+          description = "Loopback port for the classify sidecar.";
+        };
+
+        model = lib.mkOption {
+          type = lib.types.str;
+          default = "Qwen/Qwen3-Embedding-0.6B-GGUF:Qwen3-Embedding-0.6B-Q8_0.gguf";
+          defaultText = lib.literalExpression ''"Qwen/Qwen3-Embedding-0.6B-GGUF:Qwen3-Embedding-0.6B-Q8_0.gguf"'';
+          description = ''
+            Encoder GGUF as "hf-repo:gguf-filename". Defaults to the recall
+            embedder (already cached, 1024 dims); override with a fine-tuned
+            age/authorship checkpoint when one clears eval.
+          '';
+        };
+      };
+
       modelDir = lib.mkOption {
         type = lib.types.path;
         default = "/var/lib/llama-sidecar";
@@ -755,6 +794,14 @@ in
         # The master build. Without this the unit runs v0.5.0, which has no
         # /v1/systemone route at all.
         package = cfg.sidecar.decision.package;
+      });
+
+    systemd.services.llama-sidecar-classify =
+      lib.mkIf (cfg.enable && cfg.sidecar.enable && cfg.sidecar.classify.enable) (mkSidecar {
+        description = "llama.cpp classify encoder sidecar (loopback)";
+        modelArgs = [ "--embedding" "--pooling" "last" ];
+        model = classifyGguf.path;
+        port = cfg.sidecar.classify.port;
       });
   };
 }

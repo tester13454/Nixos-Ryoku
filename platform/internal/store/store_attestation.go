@@ -59,6 +59,28 @@ func (s *Store) CanvasAbuserMatches(ctx context.Context, canvasHash string, wind
 	return n, nil
 }
 
+// AttestationIPHashes lists the distinct salted IP hashes an account has
+// attested from. Appeal grants unban each: a rotated salt otherwise leaves
+// stale bans behind that no single-hash lookup can find.
+func (s *Store) AttestationIPHashes(ctx context.Context, userID string) ([]string, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT DISTINCT ip_hash FROM onboarding_attestation_logs
+		  WHERE user_id = $1 AND ip_hash <> ''`, userID)
+	if err != nil {
+		return nil, fmt.Errorf("attestation ip hashes: %w", err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var h string
+		if err := rows.Scan(&h); err != nil {
+			return nil, fmt.Errorf("attestation ip hash scan: %w", err)
+		}
+		out = append(out, h)
+	}
+	return out, rows.Err()
+}
+
 // LogAttestation appends one audit row. failedChecks holds the fired probe
 // names (e.g. ["ip_velocity","cpu_anomaly"]).
 func (s *Store) LogAttestation(ctx context.Context, userID, ipHash string, cpuMs, cores int, canvasHash string, score int, failed []string) error {

@@ -80,6 +80,14 @@ type importCharacterRequest struct {
 // fetching and normalisation, then hands over a standard payload. The platform
 // never holds or requests third-party credentials.
 func (s *Server) handleImportCharacter(w http.ResponseWriter, r *http.Request, u *domain.User) {
+	// Age holds freeze bot creation alongside earning: an account under
+	// underage investigation cannot add new bots, but keeps reading and
+	// chatting so the monitor has behavior to judge.
+	if u.AgeHold {
+		openAIErr(w, http.StatusForbidden,
+			"bot creation is frozen while your account is under age review", "age_hold")
+		return
+	}
 	var req importCharacterRequest
 	if err := decodeJSON(r, &req); err != nil {
 		openAIErr(w, http.StatusBadRequest, "invalid json", "invalid_request_error")

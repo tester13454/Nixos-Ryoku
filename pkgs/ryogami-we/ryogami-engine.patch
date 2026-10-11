@@ -1,5 +1,5 @@
 diff --git a/daemon/apply.go b/daemon/apply.go
-index 9ab176d..8bc5c04 100644
+index 4788c344..199a3146 100644
 --- a/daemon/apply.go
 +++ b/daemon/apply.go
 @@ -76,6 +76,12 @@ func (d *daemon) applyWallpaper(wpType, path, mode string, outputs []string, mut
@@ -15,7 +15,35 @@ index 9ab176d..8bc5c04 100644
  	// A reveal transition is an image operation: the clip's still gets one
  	// too, so a switch onto or off a video animates like any other. Only a
  	// video without a still falls back to a bare cut, with the live flag
-@@ -296,7 +302,43 @@ func (d *daemon) restoreOutputs() (want, applied int) {
+@@ -233,10 +239,27 @@ func defaultWallpaperFrom(state map[string]map[string]interface{}) string {
+ 
+ // syncWallState mirrors the persisted default wallpaper into the legacy state
+ // file, so every apply and the startup restore keep the wallpaper readers honest.
++// It also refreshes the JSON state file ({default, outputs}) the matugen path
++// trigger watches: without this, Engine picks would repaint from a fossilized
++// wallpaper while outputs.json already moved on.
+ func syncWallState(state map[string]map[string]interface{}) {
+ 	dir := stateHome()
+ 	_ = os.MkdirAll(dir, 0o755)
+ 	_ = os.WriteFile(filepath.Join(dir, "ryoku-wallpaper"), []byte(defaultWallpaperFrom(state)+"\n"), 0o644)
++	outs := map[string]string{}
++	for k, e := range state {
++		if p, _ := e["path"].(string); p != "" {
++			outs[k] = p
++		}
++	}
++	blob, err := json.Marshal(map[string]interface{}{
++		"default": defaultWallpaperFrom(state),
++		"outputs": outs,
++	})
++	if err != nil {
++		return
++	}
++	_ = os.WriteFile(legacyWallStatePath(), append(blob, '\n'), 0o644)
+ }
+ 
+ // legacyWallStatePath: the shell's own choice from before Ryogami owned the
+@@ -354,7 +377,43 @@ func (d *daemon) restoreOutputs() (want, applied int) {
  	restored := ""
  	restore := func(out string, e map[string]interface{}) {
  		p, _ := e["path"].(string)
@@ -60,7 +88,7 @@ index 9ab176d..8bc5c04 100644
  			return
  		}
  		live := e["type"] == "video"
-@@ -479,6 +521,13 @@ func (d *daemon) setAudio(mute *bool, volume *int, outputs []string) {
+@@ -544,6 +603,13 @@ func (d *daemon) setAudio(mute *bool, volume *int, outputs []string) {
  	}
  	saveJSON(filepath.Join(cacheDir, "outputs.json"), state)
  	d.surface.setAudio(mute, volume, outputs)
@@ -74,7 +102,7 @@ index 9ab176d..8bc5c04 100644
  }
  
  // deleteWallpaper removes the source file and the catalog row, then tells
-@@ -524,6 +573,57 @@ func (d *daemon) importWallpaper(src string) error {
+@@ -589,6 +655,57 @@ func (d *daemon) importWallpaper(src string) error {
  	return nil
  }
  
@@ -133,26 +161,26 @@ index 9ab176d..8bc5c04 100644
  var _ = json.Marshal
  
 diff --git a/daemon/daemon.go b/daemon/daemon.go
-index 04475d3..2cf8b92 100644
+index 569f9f0e..f410219a 100644
 --- a/daemon/daemon.go
 +++ b/daemon/daemon.go
-@@ -33,6 +33,7 @@ type daemon struct {
- 
+@@ -34,6 +34,7 @@ type daemon struct {
  	random    *randomRotation
+ 	daynight  *dayNightRotation
  	video     *videoPlayer
 +	engine    *enginePlayer
  	optimizer *Optimizer
  	grader    *Grader
  	upscaler  *Upscaler
-@@ -102,6 +103,7 @@ func runDaemon() error {
- 		random:         newRandomRotation(),
+@@ -122,6 +123,7 @@ func runDaemon() error {
+ 		daynight:       newDayNightRotation(),
  		lastTransition: -1,
  		video:          newVideoPlayer(),
 +		engine:         newEnginePlayer(),
  	}
  	d.playlists = newPlaylistManager(cfg.cacheDir(), d)
  	// A finished pipeline replaced sources on disk, so the catalog rescans;
-@@ -127,11 +129,13 @@ func runDaemon() error {
+@@ -147,11 +149,13 @@ func runDaemon() error {
  	// livewall children must not outlive the daemon, and a previous daemon's
  	// orphans must not play under a fresh restore.
  	d.video.Stop()
@@ -166,7 +194,7 @@ index 04475d3..2cf8b92 100644
  		d.ui.kill()
  		os.Exit(0)
  	}()
-@@ -338,13 +342,17 @@ func (d *daemon) resetCache() {
+@@ -359,13 +363,17 @@ func (d *daemon) resetCache() {
  	// restore the stored wallpaper after the wipe so the clip is transcoded
  	// afresh and plays again.
  	playing := d.video.Playing()
@@ -187,7 +215,7 @@ index 04475d3..2cf8b92 100644
  	d.rescan(true)
 diff --git a/daemon/engine.go b/daemon/engine.go
 new file mode 100644
-index 0000000..214b04e
+index 00000000..214b04e1
 --- /dev/null
 +++ b/daemon/engine.go
 @@ -0,0 +1,860 @@
@@ -1053,16 +1081,17 @@ index 0000000..214b04e
 +}
 diff --git a/daemon/engine_test.go b/daemon/engine_test.go
 new file mode 100644
-index 0000000..b5a65cf
+index 00000000..05e0b2d5
 --- /dev/null
 +++ b/daemon/engine_test.go
-@@ -0,0 +1,463 @@
+@@ -0,0 +1,550 @@
 +package main
 +
 +import (
 +	"bufio"
 +	"encoding/json"
 +	"fmt"
++	"net"
 +	"os"
 +	"path/filepath"
 +	"strings"
@@ -1520,8 +1549,94 @@ index 0000000..b5a65cf
 +		t.Fatal("SetAudio hung on idle player")
 +	}
 +}
++
++// syncWallState keeps the JSON state file (matugen path trigger) in step
++// with outputs, including Engine scene dirs.
++func TestSyncWallStateWritesJSON(t *testing.T) {
++	st := t.TempDir()
++	t.Setenv("XDG_STATE_HOME", st)
++	state := map[string]map[string]interface{}{
++		"*": {"type": "we", "path": "/lib/2911866381", "mute": true, "volume": 100},
++	}
++	syncWallState(state)
++	blob, err := os.ReadFile(filepath.Join(st, "ryoku-wallpaper.json"))
++	if err != nil {
++		t.Fatal(err)
++	}
++	var doc struct {
++		Default string            `json:"default"`
++		Outputs map[string]string `json:"outputs"`
++	}
++	if err := json.Unmarshal(blob, &doc); err != nil {
++		t.Fatal(err)
++	}
++	if doc.Default != "/lib/2911866381" || doc.Outputs["*"] != "/lib/2911866381" {
++		t.Fatalf("stale json state: %+v", doc)
++	}
++	legacy, err := os.ReadFile(filepath.Join(st, "ryoku-wallpaper"))
++	if err != nil {
++		t.Fatal(err)
++	}
++	if strings.TrimSpace(string(legacy)) != "/lib/2911866381" {
++		t.Fatalf("legacy file wrong: %q", legacy)
++	}
++}
++
++// liveSlots falls back to the compositor IPC socket when hyprctl is not on
++// PATH (regression: upstream dropped hyprctl from the daemon's runtime
++// packages, stranding Engine scenes on the preview still).
++func TestLiveSlotsFallsBackToIPC(t *testing.T) {
++	dir := t.TempDir()
++	sig := "testsig"
++	hyprDir := filepath.Join(dir, "hypr", sig)
++	if err := os.MkdirAll(hyprDir, 0o755); err != nil {
++		t.Fatal(err)
++	}
++	ln, err := net.Listen("unix", filepath.Join(hyprDir, ".socket.sock"))
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer ln.Close()
++	go func() {
++		for {
++			conn, err := ln.Accept()
++			if err != nil {
++				return
++			}
++			buf := make([]byte, 256)
++			_, _ = conn.Read(buf)
++			_, _ = conn.Write([]byte(`[{"id":0,"name":"DP-2"},{"id":1,"name":"HDMI-A-1"}]`))
++			_ = conn.Close()
++		}
++	}()
++	t.Setenv("XDG_RUNTIME_DIR", dir)
++	t.Setenv("HYPRLAND_INSTANCE_SIGNATURE", sig)
++	t.Setenv("PATH", "/nonexistent") // force hyprctl exec failure
++
++	// Hermetic start: the output cache is a package singleton that earlier
++	// tests (or the real session env) may have warmed — reset it so both
++	// phases exercise the liveSlots branches deterministically.
++	outputs.set(nil)
++
++	// A dead handle degrades to the NULL slot, not a hang (run before the
++	// live one: the first successful IPC heals the singleton output cache).
++	dead := filepath.Join(dir, "hypr", "dead")
++	if err := os.MkdirAll(dead, 0o755); err != nil {
++		t.Fatal(err)
++	}
++	t.Setenv("HYPRLAND_INSTANCE_SIGNATURE", "dead")
++	if slots := liveSlots(); len(slots) != 1 || slots[0] != "" {
++		t.Fatalf("dead-socket fallback = %v", slots)
++	}
++
++	t.Setenv("HYPRLAND_INSTANCE_SIGNATURE", sig)
++	slots := liveSlots()
++	if len(slots) != 2 || slots[0] != "DP-2" || slots[1] != "HDMI-A-1" {
++		t.Fatalf("IPC fallback slots = %v", slots)
++	}
++}
 diff --git a/daemon/process.go b/daemon/process.go
-index 86e4883..48e6d36 100644
+index 86e48836..48e6d36f 100644
 --- a/daemon/process.go
 +++ b/daemon/process.go
 @@ -57,6 +57,16 @@ func (m *managedProcess) runningLocked() bool {
@@ -1551,10 +1666,10 @@ index 86e4883..48e6d36 100644
  	cmd.Stdin = nil
  	if log := managedLogPath("wall-ui"); log != "" {
 diff --git a/daemon/rpc.go b/daemon/rpc.go
-index 1dd00c5..9f3b80f 100644
+index ef7c0a9b..4f7b1c73 100644
 --- a/daemon/rpc.go
 +++ b/daemon/rpc.go
-@@ -42,10 +42,16 @@ func (d *daemon) dispatchRequest(req *request) response {
+@@ -60,10 +60,16 @@ func (d *daemon) dispatchRequest(req *request) response {
  
  	case "wall.apply":
  		wpType := strParam(p, "type", "static")
@@ -1574,7 +1689,7 @@ index 1dd00c5..9f3b80f 100644
  		}
  		return ok(req.ID, map[string]interface{}{"applied": d.currentName()})
 diff --git a/daemon/scan.go b/daemon/scan.go
-index 7ba98ce..b808303 100644
+index 38d3c85b..f18a716c 100644
 --- a/daemon/scan.go
 +++ b/daemon/scan.go
 @@ -67,12 +67,20 @@ func ScanDirs(wallDir, videoDir, cacheDir string, prior map[string]Entry, onItem
@@ -1719,7 +1834,7 @@ index 7ba98ce..b808303 100644
  		// Mirrors thumb::generate_video with cache.rs's seek of 0; the brief's
  		// -q:v flag is absent from the reference so it is omitted here too.
 diff --git a/daemon/verbs.go b/daemon/verbs.go
-index b1a5473..605a63d 100644
+index 5252a9d0..ae2f3f9f 100644
 --- a/daemon/verbs.go
 +++ b/daemon/verbs.go
 @@ -86,9 +86,9 @@ func (d *daemon) wallpaperVerb(line string) string {
@@ -1745,8 +1860,101 @@ index b1a5473..605a63d 100644
  	switch strings.ToLower(filepath.Ext(path)) {
  	case ".mp4", ".webm", ".mkv", ".avi", ".mov", ".gif":
  		return "video"
+diff --git a/daemon/video.go b/daemon/video.go
+index 27325b7d..36ddbe65 100644
+--- a/daemon/video.go
++++ b/daemon/video.go
+@@ -3,15 +3,20 @@ package main
+ import (
+ 	"bufio"
+ 	"context"
++	"encoding/json"
+ 	"fmt"
+ 	"io"
++	"net"
+ 	"os"
+ 	"os/exec"
++	"path/filepath"
+ 	"strconv"
+ 	"strings"
+ 	"sync"
+ 	"syscall"
+ 	"time"
++
++	wm "ryoku-wm"
+ )
+ 
+ // videoPlayer drives video wallpapers through ryogami-live, one process per
+@@ -38,12 +43,66 @@ type videoPlayer struct {
+ 
+ func newVideoPlayer() *videoPlayer { return &videoPlayer{} }
+ 
++// hyprIPCOutputs reads output names straight from the compositor's IPC
++// socket, so output enumeration survives a blind or unavailable wm provider
++// (ryoku-wm-<name> missing from PATH, a startup detection race, provider
++// state failing). Hyprland protocol: connect to
++// $XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.socket.sock, send
++// "j/monitors", read the full reply. Nil when anything fails.
++func hyprIPCOutputs() []string {
++	sig := os.Getenv("HYPRLAND_INSTANCE_SIGNATURE")
++	if sig == "" {
++		return nil
++	}
++	rt := os.Getenv("XDG_RUNTIME_DIR")
++	if rt == "" {
++		return nil
++	}
++	conn, err := net.Dial("unix", filepath.Join(rt, "hypr", sig, ".socket.sock"))
++	if err != nil {
++		return nil
++	}
++	defer conn.Close()
++	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
++	if _, err := conn.Write([]byte("j/monitors")); err != nil {
++		return nil
++	}
++	blob, err := io.ReadAll(conn)
++	if err != nil || len(blob) == 0 {
++		return nil
++	}
++	var mons []struct {
++		Name string `json:"name"`
++	}
++	if json.Unmarshal(blob, &mons) != nil {
++		return nil
++	}
++	out := make([]string, 0, len(mons))
++	for _, m := range mons {
++		if m.Name != "" {
++			out = append(out, m.Name)
++		}
++	}
++	return out
++}
++
+ // liveSlots is the set of outputs a broadcast video spans: every connected
+ // output by name, or the NULL slot ("", the compositor's primary) when the
+-// list can't be read.
++// list can't be read. The wm provider's cache answers from one probe — a
++// failed probe sticks (probed=true, empty forever), so an empty list also
++// falls back to the compositor IPC socket, and a successful fallback heals
++// the cache for every later consumer.
+ func liveSlots() []string {
+ 	outs := outputs.list()
+ 	if len(outs) == 0 {
++		if names := hyprIPCOutputs(); len(names) > 0 {
++			healed := make([]wm.Output, 0, len(names))
++			for _, n := range names {
++				healed = append(healed, wm.Output{Name: n})
++			}
++			outputs.set(healed)
++			return names
++		}
+ 		return []string{""}
+ 	}
+ 	slots := make([]string, 0, len(outs))
 diff --git a/daemon/watch.go b/daemon/watch.go
-index 21c5409..298d43e 100644
+index 21c54097..298d43e7 100644
 --- a/daemon/watch.go
 +++ b/daemon/watch.go
 @@ -9,9 +9,10 @@ import (

@@ -3,10 +3,14 @@
 //
 // The exclusions in plan WS13 §1 are not a subset of "has consented". They are
 // several independent bars, and the reason each exists is different: consent is a
-// choice, BYOK is a promise about zero logging, third-party cards are somebody
-// else's authorship, and moderation flags are about content that must not be
-// handled as routine data at all. Collecting them in one predicate means a new
-// caller cannot pick up only the check it remembered.
+// choice, BYOK is a promise about zero logging, imported histories were never
+// captured with consent in the loop, and moderation flags are about content that
+// must not be handled as routine data at all. Collecting them in one predicate
+// means a new caller cannot pick up only the check it remembered.
+//
+// Changed 2026-10-09: third-party cards are no longer excluded at the gate.
+// The reader's consent governs their own conversations; the card creator's
+// authorship concern is handled by de-identification, not refusal.
 package feedback
 
 import (
@@ -31,9 +35,11 @@ const (
 	AgeUnknown          Reason = "age not verified"
 	TierPromisesNoTrain Reason = "tier promises its data is not used for training"
 	ImportedHistory     Reason = "imported chat history"
-	ThirdPartyCard      Reason = "third-party card"
-	ModerationFlagged   Reason = "conversation flagged by moderation"
-	TrainingDisabled    Reason = "training capture is disabled"
+	// ThirdPartyCard is retained as a named reason for API compatibility —
+	// the UI maps reason strings — but nothing returns it since 2026-10-09.
+	ThirdPartyCard    Reason = "third-party card"
+	ModerationFlagged Reason = "conversation flagged by moderation"
+	TrainingDisabled  Reason = "training capture is disabled"
 )
 
 // Checker answers eligibility and writes the rows that pass.
@@ -55,9 +61,10 @@ func New(account *store.Store, ts *training.Store, enabled bool) *Checker {
 
 // Subject context is what eligibility is judged against.
 //
-// A character is third-party when its creator is not the account: the plan
-// excludes third-party cards outright, because an author did not consent to their
-// card's text being used to train somebody else's model.
+// CharacterIsOwn used to gate third-party cards out of capture outright. Since
+// 2026-10-09 it does not (see Eligible): the card creator's prose was the
+// concern, and that concern is answered by the scrubber plus the reader's own
+// consent, not by refusing every conversation with a published character.
 type Subject struct {
 	User                   *domain.User
 	CharacterIsOwn         bool
@@ -93,9 +100,15 @@ func (c *Checker) Eligible(s Subject) Reason {
 	if s.ConversationFromImport {
 		return ImportedHistory
 	}
-	if !s.CharacterIsOwn {
-		return ThirdPartyCard
-	}
+	// Third-party cards ARE capturable (since 2026-10-09). The old rule held
+	// back every conversation with a character the account did not author,
+	// on the theory that the card creator's prose could leak via a reader's
+	// ratings. That protection lives in the scrubber now, not the gate:
+	// ratings are de-identified before anything is written (see Capture),
+	// and only the reader's own consent governs what leaves the platform.
+	// The field stays on Subject so a future exclusion can be wired without
+	// reshaping callers.
+	_ = s.CharacterIsOwn
 	if s.ModerationFlagged {
 		return ModerationFlagged
 	}

@@ -19,6 +19,15 @@ const devSecret = "dev-insecure-secret-change-me"
 type Config struct {
 	Addr  string
 	DBURL string
+	// TLSCertFile/TLSKeyFile let the service terminate TLS itself so it
+	// can fingerprint ClientHellos (JA3/JA4) for the quarantine worker.
+	// Empty (the default) serves plaintext loopback like before: the
+	// edge proxy terminates TLS out there and handshake bytes never
+	// reach this process, so no fingerprints exist to capture. Only set
+	// these when clients negotiate TLS directly with this listener;
+	// fingerprints behind a terminating proxy describe the proxy.
+	TLSCertFile string
+	TLSKeyFile  string
 	// TrainingDSN is the WS13 training store: a *separate database* from DBURL.
 	//
 	// Separate rather than a second schema on purpose. A schema in the same
@@ -194,6 +203,17 @@ type Config struct {
 	RetrievalTimeout time.Duration
 	RecallCandidates int
 	RecallFinal      int
+	// DecisionURL points at the Laya /v1/systemone sidecar (shadow mode:
+	// log-only, never load-bearing). Empty disables shadow queries.
+	DecisionURL string
+	// ClassifyURL points at the general encoder sidecar feeding the
+	// in-process profiling heads. Empty disables model-backed heads,
+	// leaving the heuristic profiler running.
+	ClassifyURL string
+	// AgeClassURL points at the shadow laya-age service (:8095).
+	// Log-only: verdicts land in age_shadow_verdicts; no route reads
+	// them for enforcement. Empty disables shadow scoring.
+	AgeClassURL string
 
 	// WebAppEnable serves the embedded single-page app on the same origin as
 	// the API, so the browser client needs no CORS allowlist entry.
@@ -220,10 +240,55 @@ type Config struct {
 	// reach the join that identifies it. Empty disables device
 	// correlation (registration and attestation carry on without it).
 	DevicesDSN string
-	// SuspendDryRun records strikes and logs would-be suspensions without
-	// executing them. Flip only after the false-positive rate is measured:
-	// there is no appeal UI, only an appeal queue drained by hand.
+	// ReviewDSN is the human-review copy store: snapshots of automated
+	// bans, labeled by pipeline, for reviewer verdicts. Separate
+	// database like devices and training. Empty disables review copies
+	// (suspensions still execute; the receipt is lost, so deployments
+	// should provision it).
+	ReviewDSN string
+	// GeoASNCSV is the path to the operator-supplied ASN range CSV
+	// (cidr,asn,org,country,lat,lon,datacenter,proxy) backing Tier-2
+	// velocity analysis. Empty disables lookups: every consumer
+	// abstains, and quarantine rows keep zero coordinates.
+	GeoASNCSV string
+	// RedisURL carries inspection jobs (Redis Streams): login pushes
+	// one wake-up per quarantined session. Empty disables the stream;
+	// the hourly database sweep remains the backstop.
+	RedisURL string
+	// RabbitMQURL carries enforcement events (topic exchange): holds,
+	// releases, waves, verdicts. Empty disables notifications; the
+	// database receipts are unaffected.
+	RabbitMQURL string
+	// SMTP carries account-address mail (verification links, appeal
+	// outcomes) through an operator relay. Host empty disables sending
+	// entirely: the outbox queues but never drains, and verdicts stay
+	// in-app only. Password arrives via file, never the Nix store.
+	SMTPHost string
+	SMTPPort int
+	SMTPUser string
+	SMTPPass string
+	SMTPFrom string
+	// EnforcementMode drives the v2 wave pipeline: "observe" records
+	// cases and would-be bans without executing; "enforce" executes.
+	// Default enforce: waves are auto-approved by design, and review
+	// copies plus the appeal lifecycle are the safety net, not a
+	// pre-fire gate.
+	EnforcementMode string
+	// WaveDelayHours tunes wave cadence. The scoring safety invariants
+	// (case floor, family floor) are code constants, not knobs: no
+	// deployment should be able to configure a single-signal ban.
+	WaveDelayHours int
+	// SuspendDryRun is the emergency kill-switch for the legacy
+	// immediate-lane suspension. Default off: enforcement is live, and
+	// the appeal lifecycle (not a pre-fire gate) is the remedy for a
+	// wrong call. Set back to true to stop immediate suspensions while
+	// keeping strike recording.
 	SuspendDryRun bool
+	// AgeHoldSLAHours is the reviewer clock for escalated underage
+	// holds: a hold no reviewer touches within this long suspends with
+	// reason age_hold_expired (appealable through the normal lifecycle).
+	// Default 168 (7 days).
+	AgeHoldSLAHours int
 }
 
 func env(key, def string) string {
@@ -375,8 +440,10 @@ func Load() (*Config, error) {
 	defaultAllow := append(append([]string{defaultModel}, heavyModels...), extraModels...)
 
 	c := &Config{
-		Addr:  env("PLATFORM_ADDR", "127.0.0.1:8088"),
-		DBURL: env("PLATFORM_DB_URL", "postgres:///platform?host=/var/run/postgresql"),
+		Addr:        env("PLATFORM_ADDR", "127.0.0.1:8088"),
+		DBURL:       env("PLATFORM_DB_URL", "postgres:///platform?host=/var/run/postgresql"),
+		TLSCertFile: env("PLATFORM_TLS_CERT_FILE", ""),
+		TLSKeyFile:  env("PLATFORM_TLS_KEY_FILE", ""),
 		// Defaults empty: capture stays off until a deployment sets both the DSN
 		// and the pepper. TrainingDSN being blank is itself the off switch.
 		TrainingDSN: env("PLATFORM_TRAINING_DB_URL", ""),
@@ -398,6 +465,9 @@ func Load() (*Config, error) {
 		EmbedBackend:         env("PLATFORM_EMBED_BACKEND", "ollama"),
 		EmbedModel:           env("PLATFORM_EMBED_MODEL", "nomic-embed-text"),
 		RerankURL:            env("PLATFORM_RERANK_URL", "http://127.0.0.1:8091"),
+		DecisionURL:          strings.TrimSpace(os.Getenv("PLATFORM_DECISION_URL")),
+		ClassifyURL:          strings.TrimSpace(os.Getenv("PLATFORM_CLASSIFY_URL")),
+		AgeClassURL:          strings.TrimSpace(os.Getenv("PLATFORM_AGECLASS_URL")),
 		RetrievalTimeout:     envDuration("PLATFORM_RETRIEVAL_TIMEOUT", 5*time.Second),
 		RecallCandidates:     envInt("PLATFORM_RECALL_CANDIDATES", 20),
 		RecallFinal:          envInt("PLATFORM_RECALL_FINAL", 5),
@@ -470,7 +540,21 @@ func Load() (*Config, error) {
 
 		Linkvertise:   loadLinkvertiseConfig(),
 		DevicesDSN:    env("PLATFORM_DEVICES_DB_URL", ""),
-		SuspendDryRun: envBool("PLATFORM_SUSPEND_DRYRUN", true),
+		ReviewDSN:     env("PLATFORM_REVIEW_DB_URL", ""),
+		GeoASNCSV:     env("PLATFORM_GEOASN_CSV", ""),
+		RedisURL:      env("PLATFORM_REDIS_URL", ""),
+		RabbitMQURL:   env("PLATFORM_RABBITMQ_URL", ""),
+		SMTPHost:      env("PLATFORM_SMTP_HOST", ""),
+		SMTPPort:      envInt("PLATFORM_SMTP_PORT", 587),
+		SMTPUser:      env("PLATFORM_SMTP_USER", ""),
+		SMTPPass:      secretFrom("PLATFORM_SMTP_PASS_FILE", "PLATFORM_SMTP_PASS"),
+		SMTPFrom:      env("PLATFORM_SMTP_FROM", ""),
+		SuspendDryRun: envBool("PLATFORM_SUSPEND_DRYRUN", false),
+		AgeHoldSLAHours: envInt("PLATFORM_AGE_HOLD_SLA_HOURS", 168),
+		// Enforcement v2: waves. enforce = real wave suspensions, with
+		// review copies and appeals as the safety net.
+		EnforcementMode: env("PLATFORM_ENFORCEMENT_MODE", "enforce"),
+		WaveDelayHours:  envInt("PLATFORM_WAVE_DELAY_HOURS", 96),
 	}
 
 	return c, nil

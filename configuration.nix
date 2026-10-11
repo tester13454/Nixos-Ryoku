@@ -18,6 +18,8 @@
     ./modules/dramatis-web.nix
     ./modules/platform-anubis.nix
     ./modules/inference.nix
+    ./modules/waydroid-extras.nix
+    ./modules/age-serve.nix
   ];
 
   # Remote access over Tailscale, serving the web app at https://<magicDNS>.
@@ -32,6 +34,9 @@
   myPlatform.linkvertise.enable = true;
   myPlatform.linkvertise.apiKeyFile = "/etc/secrets/platform-lv-api-key";
   myPlatform.anubis.enable = true;
+  # Model-training capture (WS13): creates platform_training DB, pepper, and
+  # enables capture for accounts whose consent permits it.
+  myPlatform.training.enable = true;
 
   # Ollama and the model aliases, owned independently of any client so that
   # removing SillyTavern cannot take the inference stack with it.
@@ -60,33 +65,36 @@
   # ~28 tok/s). Worth turning on only for a model larger than 14B. Nothing in the
   # app needs changing to turn it on.
 
-  # Two llama.cpp sidecars on loopback, alongside Ollama:
+  # Four llama.cpp sidecars on loopback, alongside Ollama:
   #   :8090 embeddings (Qwen3-Embedding-0.6B, 1024-dim)
   #   :8091 reranking   (bge-reranker-v2-m3)
-  # Measured together with the 7B chat model: 6674 of 16304 MiB.
+  #   :8093 decision    (Laya relation classifier, shadow mode — see below)
+  #   :8094 classify    (general encoder for profiling heads — see below)
+  # Measured together with the 7B chat model: 6674 of 16304 MiB (embed+rerank
+  # side); the two small additions are ~450MB and ~700MB of VRAM.
   myInference.sidecar.enable = true;
 
-  # Laya relation classifier: BUILT, MEASURED, AND DELIBERATELY OFF.
+  # Laya relation classifier: ON IN SHADOW MODE for the memory engine.
   #
   # The plumbing works -- llama.cpp master's /v1/systemone serves Laya and
-  # returns calibrated probabilities. The classifier is not good enough yet.
-  # Measured on six canonical facts against the same labels relations.py uses:
+  # returns calibrated probabilities. The classifier is not good enough yet
+  # (1-4/6 vs relations.py's deterministic 6/6, failing on locations), so it
+  # does not decide anything: the memory worker queries it after relations.py
+  # assigns a slot and logs both answers to relation_shadow. relations.py
+  # remains the only writer. The shadow log is the eval set a future
+  # fine-tuned predicate->slot checkpoint needs before promotion.
+  myInference.sidecar.decision.enable = true;
+
+  # Classify encoder sidecar: ON, feeding the profiling engine.
   #
-  #   prompt shape                          score
-  #   bare instructions + separate prompt      1/6
-  #   fact inside instructions                4/6
-  #   role + contrastive labels               4/6
-  #
-  # Every failure is a location ("alex lives in Lisbon", "alex moved to
-  # Berlin"), both classified "occupation" with low confidence -- it appears to
-  # key on any prepositional phrase. relations.py gets 6/6 deterministically,
-  # in-process, with no model call and no 450MB resident.
-  #
-  # Laya needs fine-tuning on predicate->slot pairs before it beats a lookup
-  # table, which is what the original plan assumed. Enabling it today would be a
-  # regression, so it stays off. The unit, the model pin and the fetch are all in
-  # place for when a fine-tuned checkpoint exists.
-  myInference.sidecar.decision.enable = false;
+  # Same weights as the recall embedder (already cached: enabling this adds a
+  # resident, not a download; vectors stay comparable with
+  # memory_embeddings). The backend runs small linear heads in-process over
+  # these vectors (age-band, same-author, style) -- the sidecar only embeds,
+  # so its failure degrades profiling signals, never chat. Point
+  # myInference.sidecar.classify.model at a fine-tuned checkpoint when one
+  # clears eval; no unit changes needed.
+  myInference.sidecar.classify.enable = true;
 
   # Load detection: hysteresis across invocations, so the verdict cannot flap.
   myInference.loadDetect.enable = true;

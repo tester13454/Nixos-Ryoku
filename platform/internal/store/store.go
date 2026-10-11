@@ -7,6 +7,7 @@ package store
 
 import (
 	"context"
+	"crypto/cipher"
 	"crypto/rand"
 	"database/sql"
 	"embed"
@@ -35,6 +36,9 @@ var ErrInsufficientCoins = errors.New("insufficient coins")
 // Store wraps a connection pool.
 type Store struct {
 	pool *pgxpool.Pool
+	// byokAEAD encrypts user provider keys at rest (WS-B). Built by
+	// EnsureAEAD from a server secret; nil disables BYOK writes.
+	byokAEAD cipher.AEAD
 }
 
 // Open connects to Postgres and verifies reachability.
@@ -192,7 +196,7 @@ func (s *Store) Migrate(ctx context.Context) error {
 const userColumns = `id, email, username, display_name, password_hash, tier, coins, geo_tier,
 	store_country, consent_training, consent_version, consent_at, region,
 	age_verified, coin_earning_blocked, risk_score, attestation_flags::text, registration_ip_hash, suspended,
-	tos_agreed_at, policy_version, created_at`
+	role, tos_agreed_at, policy_version, email_verified_at, age_hold, age_hold_since, created_at`
 
 // prefixed qualifies a column list with a table alias, for a join.
 func prefixed(cols string) string {
@@ -218,14 +222,20 @@ func prefixed(cols string) string {
 // succeeds, everything after 401s".
 func scanUser(row pgx.Row, u *domain.User) error {
 	var regIP sql.NullString
+	var holdSince sql.NullTime
 	err := row.Scan(&u.ID, &u.Email, &u.Username, &u.DisplayName, &u.PasswordHash, &u.Tier, &u.Coins,
 		&u.GeoTier, &u.StoreCountry, &u.ConsentTraining, &u.ConsentVersion, &u.ConsentAt,
 		&u.Region, &u.AgeVerified, &u.CoinEarningBlocked, &u.RiskScore, &u.AttestationFlags,
-		&regIP, &u.Suspended, &u.TosAgreedAt, &u.PolicyVersion, &u.CreatedAt)
+		&regIP, &u.Suspended, &u.Role, &u.TosAgreedAt, &u.PolicyVersion, &u.EmailVerifiedAt,
+		&u.AgeHold, &holdSince, &u.CreatedAt)
 	if err != nil {
 		return err
 	}
 	u.RegistrationIPHash = regIP.String
+	if holdSince.Valid {
+		t := holdSince.Time.UTC()
+		u.AgeHoldSince = &t
+	}
 	return nil
 }
 
@@ -235,17 +245,27 @@ func (s *Store) CreateUser(ctx context.Context, u *domain.User) error {
 		`INSERT INTO users (id, email, username, display_name, password_hash, tier, coins, geo_tier, store_country,
 		                    consent_training, consent_version, consent_at, region, age_verified,
 		                    coin_earning_blocked, risk_score, attestation_flags, registration_ip_hash,
-		                    tos_agreed_at, policy_version)
-		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17::jsonb,$18,$19,$20) RETURNING created_at`,
+		                    suspended, role, tos_agreed_at, policy_version)
+		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17::jsonb,$18,$19,$20,$21,$22) RETURNING created_at`,
 		u.ID, u.Email, u.Username, u.DisplayName, u.PasswordHash, u.Tier, u.Coins, u.GeoTier, u.StoreCountry,
 		u.ConsentTraining, u.ConsentVersion, u.ConsentAt, u.Region, u.AgeVerified,
 		u.CoinEarningBlocked, u.RiskScore, attestationJSON(u.AttestationFlags), u.RegistrationIPHash,
-		u.TosAgreedAt, u.PolicyVersion,
+		u.Suspended, roleOrDefault(u.Role), u.TosAgreedAt, u.PolicyVersion,
 	).Scan(&u.CreatedAt)
 	if err != nil {
 		return fmt.Errorf("create user: %w", err)
 	}
 	return nil
+}
+
+// roleOrDefault keeps the reviewer role out of every signup path: only
+// an explicit operator UPDATE may promote an account, so inserts always
+// land on 'user' unless the caller deliberately set otherwise.
+func roleOrDefault(role string) string {
+	if role == "" {
+		return "user"
+	}
+	return role
 }
 
 // attestationJSON normalizes the flags payload for the JSONB column: empty
@@ -363,7 +383,14 @@ func (s *Store) DebitCoins(ctx context.Context, userID string, amount int64, rea
 }
 
 // adjust is the shared implementation behind CreditCoins.
+//
+// Credits must be positive: a negative amount here would bypass the
+// overdraft guard in DebitCoins and silently drain a balance, so a
+// misconfigured caller fails loudly instead of minting an overdraft.
 func (s *Store) adjust(ctx context.Context, userID string, amount int64, reason, source, geoTier string, multiplier float64, refID *string) (int64, error) {
+	if amount <= 0 {
+		return 0, fmt.Errorf("credit amount must be positive")
+	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("begin: %w", err)
@@ -515,7 +542,7 @@ func IsKnownCountry(s string) bool {
 // PolicyVersion names the current ToS/Privacy/AUP text set. Bumped only
 // when the wording changes; agreement rows keep the version they were
 // made under.
-const PolicyVersion = "2026.2"
+const PolicyVersion = "2026.5"
 
 // IsOptInRegion reports whether a country requires explicit opt-in.
 func IsOptInRegion(country string) bool {
@@ -598,6 +625,7 @@ func (s *Store) SetPolicyAgreed(ctx context.Context, userID, version string, at 
 	}
 	return nil
 }
+
 // SetAgeVerified records the owner's confirmation that they are an adult. The
 // plan excludes unverified accounts from model training data entirely, so this
 // gates eligibility rather than being a preference.

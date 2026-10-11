@@ -43,6 +43,7 @@ import httpx
 import psycopg
 
 from relations import (
+    CANONICAL_RELATIONS,
     canon_relation,
     is_historical,
     is_multi_valued,
@@ -66,6 +67,54 @@ ONCE = os.environ.get("MEM_ONCE", "1") == "1"
 EMBED_URL = os.environ.get("MEM_EMBED_URL", "http://127.0.0.1:8090").rstrip("/")
 EMBED_MODEL = os.environ.get("MEM_EMBED_MODEL", "nomic-embed-text")
 EMBED_DIM = int(os.environ.get("MEM_EMBED_DIM", "1024" if EMBED_URL else "768"))
+
+# Laya decision sidecar for the relation shadow log. Unset/empty disables
+# shadow queries entirely; slot assignment never depends on it.
+DECISION_URL = os.environ.get("MEM_DECISION_URL", "").rstrip("/")
+
+# Shadow question criteria: canonical slot -> short description for the
+# decision model. "other" covers heuristic fallback slots (free-text
+# content-token joins) that are not canonical labels.
+_SHADOW_CRITERIA = {
+    slot: slot.replace("_", " ") + ": " + ", ".join(variants[:6])
+    for slot, variants in CANONICAL_RELATIONS.items()
+}
+_SHADOW_CRITERIA["other"] = "none of the listed relations"
+
+
+def shadow_laya_slot(predicate: str) -> tuple:
+    """Ask Laya which slot a predicate belongs to. Shadow mode: any
+    failure returns ("", 0.0) and the caller logs the heuristic answer
+    alone. Never raises."""
+    try:
+        resp = httpx.post(
+            DECISION_URL + "/v1/systemone",
+            json={
+                "state": predicate,
+                "questions": {
+                    "q": {
+                        "instructions": (
+                            "Which relation does this predicate express? "
+                            "Answer with the single best key."
+                        ),
+                        "type": "choice",
+                        "criteria": _SHADOW_CRITERIA,
+                    }
+                },
+            },
+            timeout=10.0,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        answers = data.get("answers", data)
+        ans = answers.get("q", {})
+        choice = ans.get("choice", "")
+        conf = float(ans.get("confidence", 0.0) or 0.0)
+        if choice not in _SHADOW_CRITERIA:
+            return "", 0.0
+        return choice, conf
+    except Exception:
+        return "", 0.0
 
 # A small local model is unreliable at long structured output, so prompts are
 # terse and the parser is forgiving (plan risk note: "small models may
@@ -347,6 +396,26 @@ def upsert_facts(conn, user_id, character_id, conversation_id, triples, observed
             multi = is_multi_valued(predicate)
             historical = is_historical(predicate, obj)
 
+            # Laya shadow log: ask the decision sidecar after the
+            # heuristic has decided, record both. Laya never writes
+            # memory; promotion requires beating these rows first.
+            if DECISION_URL:
+                try:
+                    heuristic_slot = canon_relation(predicate)
+                    if heuristic_slot not in _SHADOW_CRITERIA:
+                        heuristic_slot = "other"
+                    laya_slot, laya_conf = shadow_laya_slot(predicate)
+                    cur.execute(
+                        """INSERT INTO relation_shadow
+                             (predicate, heuristic_slot, laya_slot,
+                              laya_confidence, agree)
+                           VALUES (%s,%s,%s,%s,%s)""",
+                        (predicate[:500], heuristic_slot, laya_slot,
+                         laya_conf, bool(laya_slot) and laya_slot == heuristic_slot),
+                    )
+                except Exception:
+                    pass
+
             # observed_at DESC first, created_at DESC only as a tie-break for
             # rows written in the same instant.
             cur.execute(
@@ -548,9 +617,19 @@ def store_embeddings(conn, cards, client):
                 """INSERT INTO memory_embeddings (card_id, user_id, embedding, updated_at)
                    SELECT id, user_id, %s::vector, now() FROM memory_cards WHERE id=%s
                    ON CONFLICT (card_id) DO UPDATE
-                     SET embedding=EXCLUDED.embedding, updated_at=now()""",
+                     SET embedding=EXCLUDED.embedding, updated_at=now()
+                   RETURNING (xmax = 0) AS inserted, user_id""",
                 ("[" + ",".join(str(x) for x in vec) + "]", card_id),
             )
+            row = cur.fetchone()
+            if row and row[0]:
+                # New embedding row: meter its bytes (WS-C). The SQL
+                # function owns the math so Go and Python agree.
+                cur.execute(
+                    """SELECT bump_memory_bytes(%s, memory_card_bytes(mc.content, TRUE))
+                         FROM memory_cards mc WHERE mc.id = %s""",
+                    (row[1], card_id),
+                )
     conn.commit()
     return len(vecs)
 

@@ -1,0 +1,113 @@
+package profile
+
+import (
+	"testing"
+	"time"
+)
+
+func TestExtractEmpty(t *testing.T) {
+	f := Extract(nil)
+	if f.Messages != 0 || AgeScore(f) != 0 {
+		t.Fatal("empty sample must score zero")
+	}
+}
+
+func TestExtractThinHistoryAbstains(t *testing.T) {
+	now := time.Now().UTC()
+	s := []Sample{
+		{Body: "my teacher gave homework", At: now},
+		{Body: "homeroom was boring", At: now},
+	}
+	f := Extract(s)
+	if AgeScore(f) != 0 {
+		t.Fatalf("thin history must abstain, got %d", AgeScore(f))
+	}
+}
+
+func TestAgeScoreMinorPattern(t *testing.T) {
+	now := time.Now().UTC()
+	var s []Sample
+	for i := 0; i < 12; i++ {
+		// 2am UTC sessions, short messages, school markers.
+		s = append(s, Sample{
+			Body: "omg homeroom!! my teacher is the worst lol",
+			At:   time.Date(2026, 1, 2+i/6, 2, 0, 0, 0, time.UTC),
+		})
+	}
+	_ = now
+	f := Extract(s)
+	score := AgeScore(f)
+	if score < AgeRestrictAt {
+		t.Fatalf("minor pattern should clear restrict threshold, got %d (school=%v night=%v)",
+			score, f.SchoolPer1k, f.NightRatio)
+	}
+}
+
+func TestAgeScoreAdultRegisterCapped(t *testing.T) {
+	now := time.Now().UTC()
+	var s []Sample
+	for i := 0; i < 12; i++ {
+		s = append(s, Sample{
+			Body: "ok!! sounds good lol see u soon",
+			At:   now.Add(time.Duration(i) * time.Hour),
+		})
+	}
+	f := Extract(s)
+	if score := AgeScore(f); score >= AgeRestrictAt {
+		t.Fatalf("compressed register alone must not restrict, got %d", score)
+	}
+}
+
+func TestAgeScoreRoleplayProseNotCounted(t *testing.T) {
+	// Long literate messages with zero markers score low even at volume.
+	now := time.Now().UTC()
+	var s []Sample
+	for i := 0; i < 15; i++ {
+		s = append(s, Sample{
+			Body: "The ambassador surveyed the harbor with considerable apprehension, wondering whether the tide would turn before dawn.",
+			At:   now.Add(time.Duration(i) * time.Hour),
+		})
+	}
+	f := Extract(s)
+	if score := AgeScore(f); score >= AgeReleaseBelow {
+		t.Fatalf("literate adult register must score low, got %d", score)
+	}
+}
+
+func TestMachineCadence(t *testing.T) {
+	now := time.Now().UTC()
+	var s []Sample
+	for i := 0; i < 25; i++ {
+		s = append(s, Sample{Body: "msg number " + string(rune('a'+i%26)), At: now.Add(time.Duration(i) * 5 * time.Second)})
+	}
+	f := Extract(s)
+	if !MachineCadence(f) {
+		t.Fatal("5s gaps over 25 turns should read as machine cadence")
+	}
+}
+
+func TestCopyPaste(t *testing.T) {
+	now := time.Now().UTC()
+	var s []Sample
+	for i := 0; i < 10; i++ {
+		s = append(s, Sample{Body: "claim daily reward now", At: now.Add(time.Duration(i) * time.Minute)})
+	}
+	f := Extract(s)
+	if !CopyPaste(f) {
+		t.Fatal("identical repeats should read as copy-paste")
+	}
+}
+
+func TestCosine(t *testing.T) {
+	a := []float32{1, 0, 0}
+	b := []float32{1, 0, 0}
+	if Cosine(a, b) != 1 {
+		t.Fatal("identical vectors must cosine to 1")
+	}
+	if Cosine(a, []float32{0, 1, 0}) != 0 {
+		t.Fatal("orthogonal vectors must cosine to 0")
+	}
+	if Cosine(nil, b) != 0 || Cosine(a, []float32{1}) != 0 {
+		t.Fatal("degenerate input must cosine to 0")
+	}
+}

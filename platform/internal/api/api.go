@@ -19,16 +19,23 @@ import (
 
 	"github.com/mst/charplatform/internal/adapters"
 	"github.com/mst/charplatform/internal/adapters/linkvertise"
-	"github.com/mst/charplatform/internal/attest"
 	"github.com/mst/charplatform/internal/api/stoatcompat"
+	"github.com/mst/charplatform/internal/attest"
 	"github.com/mst/charplatform/internal/auth"
+	"github.com/mst/charplatform/internal/bus"
 	"github.com/mst/charplatform/internal/config"
 	"github.com/mst/charplatform/internal/devices"
 	"github.com/mst/charplatform/internal/domain"
+	"github.com/mst/charplatform/internal/enforcement"
 	"github.com/mst/charplatform/internal/feedback"
+	"github.com/mst/charplatform/internal/flags"
 	"github.com/mst/charplatform/internal/gate"
+	"github.com/mst/charplatform/internal/geoasn"
+	"github.com/mst/charplatform/internal/ingress"
 	"github.com/mst/charplatform/internal/retrieval"
+	"github.com/mst/charplatform/internal/review"
 	"github.com/mst/charplatform/internal/store"
+	"github.com/mst/charplatform/internal/tlsfp"
 	"github.com/mst/charplatform/internal/training"
 )
 
@@ -71,12 +78,92 @@ type Server struct {
 	// applied on top of the per-model presets so a roleplay model can be retuned
 	// without a rebuild.
 	samplingOverride []samplingOverride
-	lvAds           *linkvertise.LinkvertiseAds
+	lvAds            *linkvertise.LinkvertiseAds
 	// devices correlates device fingerprints for anti-abuse. Nil when the
 	// devices database is not provisioned: every check using it fails
 	// open (no correlation) rather than failing the request.
 	devices *devices.Store
+	// enforcement is the v2 wave engine (Layers 2+3). Non-nil whenever the
+	// devices store exists; mode comes from config (observe|enforce).
+	enforcement *enforcement.Engine
+	// review holds snapshots of automated bans for human verdicts. Nil
+	// when the review database is not provisioned: suspensions still
+	// execute, but no receipt reaches the reviewer queue.
+	review *review.Store
+	// compat is the Stoat facade, retained so late-wired stores (review)
+	// propagate to it after construction.
+	compat *stoatcompat.Facade
+	// geoasn resolves IPs to network identity for quarantine Tier 2.
+	// Nil when unconfigured: velocity analysis abstains everywhere.
+	geoasn *geoasn.DB
+	// bus carries inspection wake-ups (Redis) and enforcement events
+	// (RabbitMQ). Nil when unconfigured: the database paths stand alone.
+	bus *bus.Bus
 }
+
+// SetGeoASN wires the ASN range table after construction. Kept out of
+// New like the review store: nil only skips geo attribution.
+func (s *Server) SetGeoASN(db *geoasn.DB) {
+	s.geoasn = db
+	if s.compat != nil {
+		stoatcompat.SetGeoASN(s.compat, db)
+	}
+}
+
+// SetBus wires the message bus after construction. Nil (the default) is
+// valid: inspection runs on the database sweep and events stay in their
+// tables.
+func (s *Server) SetBus(b *bus.Bus) {
+	s.bus = b
+	if s.compat != nil {
+		stoatcompat.SetBus(s.compat, b)
+	}
+}
+
+// Bus exposes the message bus for the background audit consumer in
+// main. Nil when brokers are unconfigured.
+func (s *Server) Bus() *bus.Bus { return s.bus }
+
+// enqueueInspect pushes one inspection wake-up. Advisory: the worker's
+// database sweep resolves the row regardless, so a bus failure only
+// costs latency and is logged, never returned.
+func (s *Server) enqueueInspect(ctx context.Context, userID, sessionTokenHash string) {
+	if s.bus == nil {
+		return
+	}
+	if err := s.bus.EnqueueInspect(ctx, bus.Job{
+		UserID: userID, SessionTokenHash: sessionTokenHash,
+		EnqueuedAt: time.Now().UTC(),
+	}); err != nil && err != bus.ErrDisabled {
+		s.log.Warn("inspect wake-up", "err", err)
+	}
+}
+
+// publishEvent routes one enforcement notification. Notify-only: the
+// database receipt is written first and a bus failure never rolls it
+// back.
+func (s *Server) publishEvent(ctx context.Context, ev bus.Event) {
+	if s.bus == nil {
+		return
+	}
+	if err := s.bus.PublishEvent(ctx, ev); err != nil && err != bus.ErrDisabled {
+		s.log.Warn("enforcement event", "err", err)
+	}
+}
+
+// SetReviewStore wires the human-review copy store after construction.
+// Kept out of New so the signature -- and every test constructing a
+// Server -- stays untouched: a nil review store only skips receipts.
+func (s *Server) SetReviewStore(rs *review.Store) {
+	s.review = rs
+	if s.compat != nil {
+		stoatcompat.SetReviewStore(s.compat, rs)
+	}
+}
+
+// Enforcement exposes the wave engine for the background job runner in
+// main. Nil when the devices store is absent (flag-only mode not wired).
+func (s *Server) Enforcement() *enforcement.Engine { return s.enforcement }
 
 // New builds the server. The feedback checker is optional: WS13 capture only
 // happens when a training store was supplied, and the rest of the service is
@@ -112,6 +199,32 @@ func New(cfg *config.Config, st *store.Store, am *auth.Manager, g *gate.Gate,
 	s.apiLimiter = NewLimiter(cfg.APIRateLimit, cfg.APIRateWindow)
 	s.cors = corsMiddleware(parseOriginList(cfg.CORSOrigins), s.mux)
 	s.memory = buildRecaller(cfg, st, log)
+	// Enforcement v2 (waves): scoring + execution engine. The devices store
+	// is the linkage source; when it is absent the engine degrades to
+	// flag-only (no roster growth, no hash sweep) rather than off.
+	if devicesStore != nil {
+		mode := enforcement.ModeObserve
+		if cfg.EnforcementMode == "enforce" {
+			mode = enforcement.ModeEnforce
+		}
+		s.enforcement = enforcement.New(enforcement.Deps{
+			Store:  st,
+			Device: devicesStore,
+			Flags:  st,
+			Ban: func(ctx context.Context, userID, ipHash, reason, caseID string) error {
+				return s.suspendAccount(ctx, userID, ipHash, reason, caseID)
+			},
+			Log:       log,
+			Mode:      mode,
+			WaveDelay: time.Duration(cfg.WaveDelayHours) * time.Hour,
+			// Reads s.bus at fire time, not build time: the bus is
+			// wired after New returns, and publishEvent no-ops on nil.
+			WaveExecuted: func(ctx context.Context, waveID string, banned int) {
+				s.publishEvent(ctx, bus.Event{Type: bus.EventWaveExecuted,
+					WaveID: waveID, Detail: map[string]any{"banned": banned}})
+			},
+		})
+	}
 	s.routes()
 	return s
 }
@@ -206,14 +319,41 @@ func (s *Server) routes() {
 	// so throttled; verifies against the session account, never by email,
 	// so there is no oracle variant of this endpoint.
 	s.mux.Handle("POST /api/me/verify-password", s.throttleAPI(s.authed(s.handleVerifyPassword)))
-	// Suspension appeal. Recording the request is the whole job; review
-	// and reversal happen by hand (see account_appeals).
+	// Suspension appeals. Filing and listing are self-service; grant,
+	// deny, and the review queue require the reviewer role. Suspensions
+	// auto-file on execution, so every ban has a receipt before review.
 	s.mux.Handle("POST /api/me/appeals", s.throttleAPI(s.authed(s.handleAppeal)))
+	s.mux.Handle("GET /api/me/appeals", s.authed(s.handleListAppeals))
+	// Email verification: proving control of the account address before
+	// anything is ever sent to it.
+	s.mux.Handle("POST /api/me/email/verify-request", s.throttleAPI(s.authed(s.handleEmailVerifyRequest)))
+	s.mux.Handle("POST /api/auth/email/verify", s.throttleAuth(http.HandlerFunc(s.handleEmailVerifyJSON)))
+	s.mux.Handle("GET /api/auth/email/verify", http.HandlerFunc(s.handleEmailVerifyLink))
+	// Device-quarantine status. Reachable on a pending session (see
+	// authed): this is the poll target the 202 login response points at.
+	s.mux.Handle("GET /api/me/device-status", s.authed(s.handleDeviceStatus))
+	s.mux.Handle("POST /api/review/appeals/{id}/grant", s.throttleAPI(s.requireReviewer(s.handleGrantAppeal)))
+	s.mux.Handle("POST /api/review/appeals/{id}/deny", s.throttleAPI(s.requireReviewer(s.handleDenyAppeal)))
+	s.mux.Handle("GET /api/review/bans", s.requireReviewer(s.handleListReviewBans))
+	// Escalated underage holds: reviewer release (hold cleared, monitoring
+	// stood down) or ban (full suspension with its own appeal). Same
+	// reviewer gate as appeal verdicts; the queue above already lists
+	// age_hold copies.
+	s.mux.Handle("POST /api/review/holds/{id}/release", s.throttleAPI(s.requireReviewer(s.handleReleaseHold)))
+	s.mux.Handle("POST /api/review/holds/{id}/ban", s.throttleAPI(s.requireReviewer(s.handleBanHold)))
 	// Canonical legal texts + the account's own agreement audit trail.
 	s.mux.Handle("GET /api/me/policies", s.authed(s.handleGetPolicies))
 	s.mux.Handle("POST /api/me/policies/acknowledge", s.throttleAPI(s.authed(s.handleAcknowledgePolicies)))
+	// BYOK: write-only key management + the 50-coin monthly unlock.
+	// The key never returns after PUT; GET reports presence only.
+	s.mux.Handle("GET /api/me/provider-key", s.authed(s.handleGetProviderKey))
+	s.mux.Handle("PUT /api/me/provider-key", s.throttleAPI(s.authed(s.handlePutProviderKey)))
+	s.mux.Handle("DELETE /api/me/provider-key", s.authed(s.handleDeleteProviderKey))
+	s.mux.Handle("POST /api/me/byok/unlock", s.throttleAPI(s.authed(s.handleUnlockByok)))
 	s.mux.Handle("GET /api/me/usage", s.authed(s.handleUsage))
 	s.mux.Handle("GET /api/me/ledger", s.authed(s.handleLedger))
+	// Memory metering (WS-C): the account's stored-memory byte count.
+	s.mux.Handle("GET /api/me/memory-usage", s.authed(s.handleMemoryUsage))
 	// Watch-an-ad-to-earn and the mid-session ad checkpoint both require a
 	// rewarded-video network: something that reports a completed view and can
 	// have that completion verified server-side. A display network cannot, so
@@ -275,9 +415,11 @@ func (s *Server) routes() {
 	// The server itself backs channel sends so replies bill and remember
 	// exactly like completion turns.
 	compatFacade := stoatcompat.New(s.store, s.auth, s.log)
+	s.compat = compatFacade
 	stoatcompat.SetTokenSecret(s.cfg.TokenSecret)
 	stoatcompat.SetDevicesStore(compatFacade, s.devices)
 	stoatcompat.SetSuspendDryRun(compatFacade, s.cfg.SuspendDryRun)
+	stoatcompat.SetReviewStore(compatFacade, s.review)
 	compatFacade.SetGenerator(s)
 	compatFacade.Mount(s.mux, s.throttleAuth)
 
@@ -366,6 +508,30 @@ func (s *Server) authed(next authedHandler) http.Handler {
 				"error": map[string]any{"message": "invalid or expired session", "type": "invalid_request_error"}})
 			return
 		}
+		// Live kill-switch check, not just login-time: suspension revokes
+		// sessions, but a token minted before the wave must not survive
+		// on a connection the revocation has not reached yet.
+		//
+		// One door stays open: the appeal endpoints. A suspended account
+		// whose tokens were all revoked can still log in (which mints a
+		// token) and reach exactly /api/me/appeals -- filing and reading
+		// its own appeal. Everything else answers 403.
+		if u.Suspended && r.URL.Path != "/api/me/appeals" {
+			writeJSON(w, http.StatusForbidden, map[string]any{
+				"error": map[string]any{"message": "this account has been suspended", "type": "invalid_request_error"}})
+			return
+		}
+		// Device quarantine: a session minted under PENDING_AUTHORIZATION
+		// opens only the status and appeal doors until inspection clears
+		// it. The lookup failure mode is open (a missing row must not
+		// lock a legitimate user out); the pending row itself is what
+		// restricts, and only its presence does.
+		if q, qerr := s.store.SessionQuarantined(r.Context(), hash); qerr == nil && q &&
+			r.URL.Path != "/api/me/appeals" && r.URL.Path != "/api/me/device-status" {
+			writeJSON(w, http.StatusForbidden, map[string]any{
+				"error": map[string]any{"message": "this device is pending authorization", "type": "invalid_request_error"}})
+			return
+		}
 		next(w, r, u)
 	})
 }
@@ -416,9 +582,9 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 
 type registerRequest struct {
 	// Username is the name the character will call this reader.
-	Username string `json:"username"`
-	Email    string `json:"email"`
-	Password string `json:"password"`
+	Username    string `json:"username"`
+	Email       string `json:"email"`
+	Password    string `json:"password"`
 	DisplayName string `json:"display_name"`
 	Country     string `json:"country"`
 	// Region selects the training-data default: opt-out everywhere except
@@ -518,7 +684,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		AgeVerified: true,
 		// ToS/Privacy acceptance, stamped like any other agreement so a
 		// data request can show what was agreed to and when.
-		TosAgreedAt: &now,
+		TosAgreedAt:   &now,
 		PolicyVersion: &policyVer,
 		// Blocked until a clean onboarding attestation clears it.
 		CoinEarningBlocked: true,
@@ -572,10 +738,18 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		openAIErr(w, http.StatusInternalServerError, "could not create account", "server_error")
 		return
 	}
+	// Layer 1 flag: registration bursts become scoring input. Counted on
+	// the account's own daily salted IP hash, same value attestation uses.
+	if n, verr := s.store.SignupVelocity(r.Context(), u.RegistrationIPHash, 24*time.Hour); verr == nil && n >= 3 {
+		ve := &flags.VelocityEmitter{Base: flags.New(s.store)}
+		if ferr := ve.FlagVelocity(r.Context(), u.ID, n, false); ferr != nil {
+			s.log.Debug("register velocity flag", "err", ferr)
+		}
+	}
 	if ageSelfReportHit(username) || (req.DisplayName != "" && ageSelfReportHit(req.DisplayName)) {
 		if n, err := s.store.RecordStrike(r.Context(), u.ID, "underage_self_report:signup"); err == nil && n >= 3 {
 			ipHash := attest.IPHashOrEmpty(s.cfg.TokenSecret, peerIP(r), time.Now())
-			if serr := s.suspendAccount(r.Context(), u.ID, ipHash, "underage_self_report"); serr != nil {
+			if serr := s.suspendAccount(r.Context(), u.ID, ipHash, "underage_self_report", ""); serr != nil {
 				s.log.Error("suspend account", "err", serr)
 			}
 		} else if err != nil {
@@ -606,6 +780,10 @@ func (s *Server) registrationBlocked(ctx context.Context, device *attest.DeviceS
 type loginRequest struct {
 	Email    string `json:"email"`
 	Password string `json:"password"`
+	// Device carries stable signals for the secondary-device access
+	// gate. Optional: absent means fewer signals, never a block (the
+	// post-login attestation still gates).
+	Device *attest.DeviceSignals `json:"device,omitempty"`
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
@@ -619,11 +797,91 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		openAIErr(w, http.StatusUnauthorized, "invalid credentials", "invalid_request_error")
 		return
 	}
-	// Suspended accounts are told so plainly, but only after presenting
-	// correct credentials: the existence signal this leaks is the price of
-	// telling a banned user where the appeal path is.
-	if u.Suspended {
-		openAIErr(w, http.StatusForbidden, "this account has been suspended", "invalid_request_error")
+	// Suspended accounts still receive a session, but it opens exactly
+	// one door (see authed): the appeal endpoints. Refusing login
+	// outright would make "file an appeal from your Account at any time"
+	// unreachable the moment it matters, since suspension revokes every
+	// prior token. The suspended flag in the payload tells the client to
+	// route to the appeal UI instead of the app. The existence signal
+	// this leaks (correct password on a banned address) is the price of
+	// a reachable appeal path, and only after valid credentials.
+	//
+	// Secondary-device access gate: rich accounts arriving on unseen
+	// hardware from a new subnet quarantine instead of signing straight
+	// in (marketplace / proxy-farming handoff defense). Collection is
+	// advisory; evaluation below is authoritative.
+	now := time.Now()
+	ip := peerIP(r)
+	deviceHash, buckets := "", map[string]string{}
+	if req.Device != nil {
+		deviceHash = attest.StableHash(req.Device.Signals())
+		buckets = attest.DeviceBuckets(req.Device)
+	}
+	in := ingress.Input{Coins: u.Coins, DeviceCount: -1}
+	if s.devices != nil {
+		if hashes, herr := s.devices.DeviceHashesForUser(r.Context(), u.ID); herr == nil {
+			in.DeviceCount = len(hashes)
+			for _, h := range hashes {
+				if deviceHash != "" && h == deviceHash {
+					in.SeenDevice = true
+					break
+				}
+			}
+		}
+	}
+	subnetHash := attest.SubnetHash(s.cfg.TokenSecret, ip, now)
+	if seen, serr := s.store.SeenSubnet(r.Context(), u.ID, subnetHash, now.Add(-90*24*time.Hour)); serr == nil {
+		in.SeenSubnet = seen
+	}
+	switch ingress.Evaluate(in) {
+	case ingress.RejectMaxDevices:
+		openAIErr(w, http.StatusForbidden, "too many devices on this account", "invalid_request_error")
+		return
+	case ingress.Quarantine:
+		tok, err := s.auth.Issue()
+		if err != nil {
+			openAIErr(w, http.StatusInternalServerError, "could not issue session", "server_error")
+			return
+		}
+		if err := s.store.PutSession(r.Context(), tok.Hash, u.ID, tok.ExpiresAt); err != nil {
+			s.log.Error("session store", "err", err)
+			openAIErr(w, http.StatusInternalServerError, "could not persist session", "server_error")
+			return
+		}
+		// TLS fingerprints arrive via ConnContext when the listener
+		// terminated TLS itself; behind an edge proxy there is no
+		// hello and both stay empty (absent abstains downstream).
+		ja3, ja4 := "", ""
+		if hello := tlsfp.HelloFromContext(r.Context()); hello != nil {
+			ja3, ja4 = hello.JA3(), hello.JA4()
+		}
+		if err := s.store.CreateQuarantine(r.Context(), u.ID, tok.Hash, deviceHash, subnetHash,
+			attest.IPHashOrEmpty(s.cfg.TokenSecret, ip, now), r.UserAgent(), ja3, ja4, buckets); err != nil {
+			// Fail closed on the write: an unrestricted session for a
+			// held login is a bypass, so revoke and report.
+			_ = s.store.DeleteSession(r.Context(), tok.Hash)
+			s.log.Error("quarantine record", "err", err)
+			openAIErr(w, http.StatusInternalServerError, "could not authorize device", "server_error")
+			return
+		}
+		// Network identity for Tier-2 velocity. Best effort after the
+		// row exists: a missed lookup leaves zeroes, and zeroes abstain.
+		if s.geoasn != nil {
+			if info, ok := s.geoasn.Lookup(ip); ok {
+				_ = s.store.UpdateQuarantineGeo(r.Context(), tok.Hash,
+					int64(info.ASN), info.Org, info.Country, info.Lat, info.Lon,
+					info.Datacenter, info.Proxy)
+			}
+		}
+		// Wake the inspection worker through the stream; the hourly
+		// database sweep is the backstop if the bus is down.
+		s.enqueueInspect(r.Context(), u.ID, tok.Hash)
+		writeJSON(w, http.StatusAccepted, map[string]any{
+			"status":              "PENDING_AUTHORIZATION",
+			"message":             "Authorizing this device. Please check back later (up to 24 hours).",
+			"retry_after_seconds": 3600,
+			"token":               tok.Value,
+		})
 		return
 	}
 	s.issueSession(w, r.Context(), u)
@@ -645,6 +903,7 @@ func (s *Server) issueSession(w http.ResponseWriter, ctx context.Context, u *dom
 		"user": map[string]any{
 			"id": u.ID, "email": u.Email, "display_name": u.DisplayName,
 			"tier": u.Tier, "coins": u.Coins, "geo_tier": u.GeoTier,
+			"suspended": u.Suspended,
 		},
 	})
 }
@@ -669,6 +928,14 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request, u *domain.User
 		"coins":         u.Coins,
 		"geo_tier":      u.GeoTier,
 		"store_country": u.StoreCountry,
+		// Verification badge state: whether verdicts can reach this
+		// address by email. Omitted (null) when never verified.
+		"email_verified_at": u.EmailVerifiedAt,
+		// Restriction state for the client banner: an age hold freezes
+		// earning and bot creation while review runs. Omitted (null)
+		// when the account is not held.
+		"age_hold": u.AgeHold,
+		"age_hold_since": u.AgeHoldSince,
 	})
 }
 
@@ -754,6 +1021,12 @@ func (s *Server) handleEarn(w http.ResponseWriter, r *http.Request, u *domain.Us
 		return
 	}
 	ctx := r.Context()
+	// Farming gate, mirroring the Linkvertise flow: a flagged account
+	// cannot earn through any path, not just the newest one.
+	if u.CoinEarningBlocked {
+		openAIErr(w, http.StatusForbidden, "Suspicious activity was found. Coins can no longer be earned on this account.", "earn_blocked")
+		return
+	}
 
 	switch req.Source {
 	case "ad":
@@ -779,7 +1052,10 @@ func (s *Server) handleEarn(w http.ResponseWriter, r *http.Request, u *domain.Us
 			return
 		}
 		if !ver.Valid {
-			openAIErr(w, http.StatusBadRequest, "ad verification rejected: "+ver.Reason, "invalid_request_error")
+			// Generic rejection: the verification reason names internal
+			// checks (token ownership, network identity) that the client
+			// must not learn to probe. The detail stays in server logs.
+			openAIErr(w, http.StatusBadRequest, "ad verification rejected", "invalid_request_error")
 			return
 		}
 		// Take the day's ad slot before any coin is written. Token single-use is
@@ -794,6 +1070,12 @@ func (s *Server) handleEarn(w http.ResponseWriter, r *http.Request, u *domain.Us
 			}
 			s.log.Error("ad claim", "err", err)
 			openAIErr(w, http.StatusInternalServerError, "could not credit reward", "server_error")
+			return
+		}
+		if s.claimAnomalyHold(ctx, u.ID) {
+			s.store.ReleaseEarnClaim(ctx, u.ID, store.Today(), "ad")
+			s.recordClaim(ctx, u.ID, store.ClaimFlowAd, store.ClaimRejected, "anomaly_hold", s.claimIPHash(r), req.Token)
+			writeAnomalyHold(w)
 			return
 		}
 		gt := s.gate.GeoTier(ctx, u, "")
@@ -814,6 +1096,7 @@ func (s *Server) handleEarn(w http.ResponseWriter, r *http.Request, u *domain.Us
 			openAIErr(w, http.StatusInternalServerError, "could not credit reward", "server_error")
 			return
 		}
+		s.recordClaim(ctx, u.ID, store.ClaimFlowAd, store.ClaimCompleted, "", s.claimIPHash(r), req.Token)
 		usage, _ := s.gate.GrantFromAd(ctx, u, s.cfg.CheckpointEvery)
 		writeJSON(w, http.StatusOK, map[string]any{
 			"coins": bal, "awarded": payout, "geo_tier": gt.Tier,
@@ -863,6 +1146,16 @@ func (s *Server) handleEarn(w http.ResponseWriter, r *http.Request, u *domain.Us
 			return
 		}
 
+		if s.claimAnomalyHold(ctx, u.ID) {
+			if req.Source == "streak" {
+				s.store.ReleaseStreakClaim(ctx, u.ID, store.Today())
+			} else {
+				s.store.ReleaseEarnClaim(ctx, u.ID, store.Today(), req.Source)
+			}
+			s.recordClaim(ctx, u.ID, req.Source, store.ClaimRejected, "anomaly_hold", s.claimIPHash(r), "")
+			writeAnomalyHold(w)
+			return
+		}
 		bal, err := s.store.CreditCoins(ctx, u.ID, amount, reason, "mock", u.GeoTier, 1.0, nil)
 		if err != nil {
 			// Release the claim so a failed credit is not silently consumed.
@@ -874,6 +1167,7 @@ func (s *Server) handleEarn(w http.ResponseWriter, r *http.Request, u *domain.Us
 			openAIErr(w, http.StatusInternalServerError, "could not credit", "server_error")
 			return
 		}
+		s.recordClaim(ctx, u.ID, req.Source, store.ClaimCompleted, "", s.claimIPHash(r), "")
 		writeJSON(w, http.StatusOK, map[string]any{
 			"coins": bal, "awarded": amount, "source": req.Source,
 		})
@@ -1216,6 +1510,11 @@ type purchaseRequest struct {
 
 // handleCoinPacks publishes the price list so the client never hardcodes money
 // amounts. Prices come from config, not from the request.
+//
+// enabled means a purchase will actually succeed: the flag on AND a real
+// payment adapter. A mock adapter takes no money, and the purchase route
+// refuses it, so advertising enabled there would be a button that always
+// fails.
 func (s *Server) handleCoinPacks(w http.ResponseWriter, r *http.Request, u *domain.User) {
 	out := make([]config.CoinPack, 0, len(s.cfg.CoinPacks))
 	for _, id := range []string{"small", "medium", "large"} {
@@ -1227,7 +1526,7 @@ func (s *Server) handleCoinPacks(w http.ResponseWriter, r *http.Request, u *doma
 	writeJSON(w, http.StatusOK, map[string]any{
 		"packs":    out,
 		"currency": s.cfg.CoinCurrency,
-		"enabled":  s.cfg.CoinsEnabled,
+		"enabled":  s.cfg.CoinsEnabled && !strings.EqualFold(s.cfg.Payments, "mock"),
 	})
 }
 
@@ -1266,6 +1565,14 @@ func (s *Server) handlePurchaseCoins(w http.ResponseWriter, r *http.Request, u *
 		return
 	}
 	pack.ID = req.Pack
+	// A mock payment adapter takes no money by definition, so it must
+	// never be able to mint coins even if the flag is switched on by
+	// accident. Mirrors the subscription gate.
+	if strings.EqualFold(s.cfg.Payments, "mock") {
+		s.log.Error("refusing coin purchase with a mock payment adapter", "user", u.ID, "pack", req.Pack)
+		openAIErr(w, http.StatusServiceUnavailable, "payments are not configured on this instance", "invalid_request_error")
+		return
+	}
 	txn, err := s.pay.PurchaseCoins(r.Context(), u.ID, req.Pack)
 	if err != nil {
 		s.log.Error("purchase coins", "err", err)
@@ -1287,4 +1594,16 @@ func (s *Server) handlePurchaseCoins(w http.ResponseWriter, r *http.Request, u *
 		"currency":       s.cfg.CoinCurrency,
 		"balance":        bal,
 	})
+}
+
+// handleMemoryUsage reports the account's metered stored-memory bytes
+// (WS-C). Read-only; the quota lives in the client display layer until
+// overage billing goes live.
+func (s *Server) handleMemoryUsage(w http.ResponseWriter, r *http.Request, u *domain.User) {
+	b, err := s.store.MemoryUsage(r.Context(), u.ID)
+	if err != nil {
+		openAIErr(w, http.StatusInternalServerError, "could not read memory usage", "server_error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"bytes": b})
 }

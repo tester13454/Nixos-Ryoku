@@ -9,6 +9,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"net"
 	"strconv"
 	"strings"
 	"time"
@@ -46,6 +47,14 @@ type Signals struct {
 	Mobile        bool
 	Velocity      int
 	AbuserMatches int
+	// Claim-abuse counters, computed server-side from claim telemetry
+	// (never client-supplied). Each is spoofable alone only at the cost
+	// of burning sessions, so they score -- but they never anchor a
+	// block: only hardware signals do.
+	PowBurns         int
+	PrematureSubmits int
+	FastLandings     int
+	ReferrerFails    int
 	// Extended device signals (informational detail + stable hashing).
 	// All advisory: each is spoofable alone, so none of them scores.
 	ScreenW    int
@@ -107,6 +116,23 @@ func ScoreAttestation(s Signals) (int, []string) {
 		fire("banned_fingerprint", 30)
 	}
 
+	// Claim-abuse probes. Thresholds need repetition: one burned session
+	// is a user error, five is a script. None of these joins the anchored
+	// set in Route, so they can only push toward monitored -- velocity and
+	// fingerprint populations stay out of auto-block.
+	if s.PowBurns >= 3 {
+		fire("pow_burns", 15)
+	}
+	if s.PrematureSubmits >= 5 {
+		fire("premature_submits", 10)
+	}
+	if s.FastLandings >= 5 {
+		fire("fast_landings", 10)
+	}
+	if s.ReferrerFails >= 5 {
+		fire("referrer_fails", 10)
+	}
+
 	if score > 100 {
 		score = 100
 	}
@@ -137,8 +163,16 @@ func Route(score int, failed []string) (blocked, monitored bool) {
 // hardwareContradiction flags only crude, tolerance-first combos. Brave and
 // other privacy browsers farble renderer strings into generic values —
 // those read as "unknown", never as software rendering, so they pass.
+// Hardware-vendor tokens take precedence over software keywords: real
+// Intel/AMD/NVIDIA silicon behind Mesa ("Mesa DRI Intel(R) HD Graphics")
+// is hardware GL, not a farm VM, and must not score as one.
 func hardwareContradiction(s Signals) bool {
 	r := strings.ToLower(s.WebGLRenderer)
+	for _, hw := range []string{"nvidia", "amd", "radeon", "intel", "apple", "arm", "mali", "adreno"} {
+		if strings.Contains(r, hw) {
+			return false
+		}
+	}
 	software := strings.Contains(r, "swiftshader") ||
 		strings.Contains(r, "llvmpipe") ||
 		strings.Contains(r, "mesa") ||
@@ -237,6 +271,68 @@ func StableHash(s Signals) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// GPUFamily reduces a renderer string to its coarse family bucket: the
+// same match StableHash uses. Exported so the attestation handler can
+// persist the bucket alongside a fingerprint, giving the quarantine
+// worker a known-device profile to diff against.
+func GPUFamily(renderer string) string {
+	r := strings.ToLower(renderer)
+	for _, fam := range []string{"nvidia", "amd", "radeon", "intel", "apple", "arm", "mali", "adreno", "swiftshader", "llvmpipe", "mesa", "angle"} {
+		if strings.Contains(r, fam) {
+			return fam
+		}
+	}
+	return "unknown"
+}
+
+// DeviceBuckets reduces a device payload to its coarse class labels: the
+// same buckets StableHash hashes, minus the hash. The quarantine worker
+// compares these against the account's known-device classes to spot a
+// handoff (e.g. an account that always logs in from an ARM phone suddenly
+// arriving on SwiftShader software rendering). Bucket names intentionally
+// match StableHash exactly; if either changes, change both.
+func DeviceBuckets(d *DeviceSignals) map[string]string {
+	if d == nil {
+		return map[string]string{}
+	}
+	cores := "gt16"
+	switch {
+	case d.Cores <= 0:
+		cores = "unknown"
+	case d.Cores <= 4:
+		cores = "le4"
+	case d.Cores <= 8:
+		cores = "le8"
+	case d.Cores <= 16:
+		cores = "le16"
+	}
+	area := d.ScreenW * d.ScreenH
+	screen := "unknown"
+	switch {
+	case area <= 0:
+		screen = "unknown"
+	case area <= 500000:
+		screen = "s"
+	case area <= 1000000:
+		screen = "m"
+	case area <= 2000000:
+		screen = "l"
+	case area <= 4000000:
+		screen = "xl"
+	default:
+		screen = "xxl"
+	}
+	r := strings.ToLower(d.WebGLRenderer)
+	gpu := "unknown"
+	for _, fam := range []string{"nvidia", "amd", "radeon", "intel", "apple", "arm", "mali", "adreno", "swiftshader", "llvmpipe", "mesa", "angle"} {
+		if strings.Contains(r, fam) {
+			gpu = fam
+			break
+		}
+	}
+	return map[string]string{"cores": cores, "screen": screen, "gpu": gpu}
+}
+
 // DeviceSignals is the pre-registration stable-signal subset: raw values
 // only, always hashed server-side via Signals(). Optional on the wire;
 // absent means unchecked (the post-login attestation still gates).
@@ -281,6 +377,35 @@ func IPHashOrEmpty(secret []byte, ip string, now time.Time) string {
 		return ""
 	}
 	return IPHash(secret, ip, now)
+}
+
+// Subnet24 reduces an address to its routable prefix: /24 for IPv4,
+// /64 for IPv6. Empty when unparseable. The prefix -- never the host
+// bits -- is what the quarantine gate compares, so a DHCP reassignment
+// inside one home network does not read as a new location.
+func Subnet24(ip string) string {
+	parsed := net.ParseIP(strings.TrimSpace(ip))
+	if parsed == nil {
+		return ""
+	}
+	if v4 := parsed.To4(); v4 != nil {
+		return v4.Mask(net.CIDRMask(24, 32)).String()
+	}
+	return parsed.Mask(net.CIDRMask(64, 128)).String()
+}
+
+// SubnetHash salts the subnet prefix with the calendar month, so buckets
+// rotate slowly enough for 90-day correlation but still expire: a subnet
+// observed in January is unattributable by spring. The raw IP never
+// touches the disk -- only this hash is stored.
+func SubnetHash(secret []byte, ip string, now time.Time) string {
+	prefix := Subnet24(ip)
+	if len(secret) == 0 || prefix == "" {
+		return ""
+	}
+	mac := hmac.New(sha256.New, secret)
+	mac.Write([]byte(now.UTC().Format("2006-01") + "|" + prefix))
+	return hex.EncodeToString(mac.Sum(nil))
 }
 
 // CpuAnomalyThreshold exposes the calibrated bound for telemetry copy.

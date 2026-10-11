@@ -164,6 +164,70 @@ let
     fi
     exec ryogami wallpaper ui
   '';
+
+  # we-doctor: update guard. Run after any ryoku update / nix flake update
+  # (also runs automatically once per session, see the oneshot below) to
+  # catch upstream changes that quietly break the Engine integration:
+  #   1. the daemon must be our patched build (ExecStart = ryogami-we)
+  #   2. hyprctl must be reachable from the unit's PATH (liveSlots needs it)
+  #   3. the catalog must hold we-type entries (scanner wired)
+  #   4. the daemon socket must answer (wall.outputs round-trip)
+  # Failure => desktop notification + ~/.cache/wallpaper-engine/doctor.log.
+  we-doctor = pkgs.writeShellScriptBin "we-doctor" ''
+    set -uo pipefail
+    log="$HOME/.cache/wallpaper-engine/doctor.log"
+    mkdir -p "$(dirname "$log")"
+    : > "$log"
+    fail=0
+    note() { echo "$1" | tee -a "$log"; }
+    check() { # check <label> <command...>
+      local label="$1"; shift
+      if "$@" >/dev/null 2>&1; then
+        note "ok   $label"
+      else
+        note "FAIL $label"
+        fail=1
+      fi
+    }
+
+    note "=== we-doctor $(date '+%F %T')"
+
+    # 1. patched daemon build
+    exe=$(systemctl --user show ryogami.service -p ExecStart --value 2>/dev/null | grep -o 'path=[^;]*' | head -n1 | cut -d= -f2-)
+    if echo "$exe" | grep -q "ryogami-we"; then
+      note "ok   daemon is the patched build"
+    else
+      note "FAIL daemon is not ryogami-we (got: ''${exe:-unset})"
+      fail=1
+    fi
+
+    # 2. hyprctl reachable from the unit PATH (liveSlots dependency)
+    hypr_ok=0
+    while IFS= read -r p; do
+      if [ -x "$p/hyprctl" ]; then hypr_ok=1; break; fi
+    done < <(systemctl --user show ryogami.service -p Environment --value 2>/dev/null \
+      | tr ' ' '\n' | sed -n 's/^PATH=//p' | tr ':' '\n')
+    if [ "$hypr_ok" -eq 1 ]; then
+      note "ok   hyprctl on daemon PATH"
+    else
+      note "FAIL hyprctl missing from ryogami unit PATH (scenes die on the preview still)"
+      fail=1
+    fi
+
+    # 3. catalog holds we entries
+    check "catalog has we entries" ${pkgs.python3}/bin/python3 -c "import json,glob,os; p=os.path.expanduser('~/.cache/ryogami/wallpaper/index.json'); d=json.load(open(p)) if os.path.exists(p) else {}; assert any(v.get('type')=='we' for v in d.values())"
+
+    # 4. daemon socket round-trip
+    check "daemon socket answers" ryogami wallpaper repaint
+
+    if [ "$fail" -eq 1 ]; then
+      note "result: BROKEN — details above"
+      ${pkgs.libnotify}/bin/notify-send -u critical "Wallpaper Engine" "Integration check failed after update — run: we-doctor" 2>/dev/null || true
+    else
+      note "result: OK"
+    fi
+    exit "$fail"
+  '';
 in
 {
   options.programs.wallpaper-engine = {
@@ -184,10 +248,18 @@ in
       we-off
       we-pick
       we-patch-scenes
+      we-doctor
     ];
 
-    # Backend on the daemon's PATH (provider spawns it per output).
-    systemd.user.services.ryogami.path = [ cfg.package ];
+    # Backend + hyprctl on the daemon's PATH (the provider spawns the
+    # backend per output; liveSlots() shells hyprctl to enumerate outputs).
+    # Upstream 9925dc6 dropped hyprctl from runtimePackages (WM-provider
+    # refactor), stranding Engine scenes on the preview still — declare the
+    # dependency here so future runtimePackages churn cannot repeat that.
+    systemd.user.services.ryogami.path = [
+      cfg.package
+      ryokPkgs.ryoku-hyprland
+    ];
 
     # Native Engine provider: patched ryogami with daemon/engine.go, built
     # from the upstream tree + ~/nixos/pkgs/ryogami-we/ryogami-engine.patch.
@@ -201,5 +273,18 @@ in
     # (Super+Alt+W dead). Pin to ryoku's own nixpkgs quickshell instead.
     systemd.user.services.ryogami.environment.RYOGAMI_QUICKSHELL_BIN =
       "${inputs.ryoku-nixpkgs.legacyPackages.${pkgs.stdenv.hostPlatform.system}.quickshell}/bin/quickshell";
+
+    # Update guard: one passive check per session (and on demand via
+    # `we-doctor`) so upstream changes that break the integration surface
+    # as a notification instead of a mystery.
+    systemd.user.services.we-doctor = {
+      description = "Wallpaper Engine integration check";
+      after = [ "ryogami.service" "graphical-session.target" ];
+      wantedBy = [ "graphical-session.target" ];
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = "${we-doctor}/bin/we-doctor";
+      };
+    };
   };
 }

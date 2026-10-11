@@ -22,8 +22,12 @@ import (
 	"time"
 
 	"github.com/mst/charplatform/internal/auth"
+	"github.com/mst/charplatform/internal/bus"
 	"github.com/mst/charplatform/internal/devices"
 	"github.com/mst/charplatform/internal/domain"
+	"github.com/mst/charplatform/internal/flags"
+	"github.com/mst/charplatform/internal/geoasn"
+	"github.com/mst/charplatform/internal/review"
 	"github.com/mst/charplatform/internal/store"
 )
 
@@ -42,6 +46,20 @@ type CompatStore interface {
 	SetSuspended(ctx context.Context, userID string, suspended bool) error
 	DeleteSessionsForUser(ctx context.Context, userID string) (int64, error)
 	SetAttestation(ctx context.Context, userID string, score int, blocked bool, flagsJSON string) error
+	// Suspension-audit surface: the facade's own suspend path files the
+	// same appeal receipts, linkage flags, and review snapshots as the
+	// first-party path, so no door bans without a paper trail.
+	UserByID(ctx context.Context, id string) (*domain.User, error)
+	StrikesForUser(ctx context.Context, userID string) ([]store.StrikeRef, error)
+	FlagsForUser(ctx context.Context, userID string, since time.Time) ([]flags.Flag, error)
+	RecordFlag(ctx context.Context, f flags.Flag) error
+	RecordAppealWithRef(ctx context.Context, userID string, waveID, caseID *string) (string, error)
+	// Quarantine surface: the facade evaluates the same ingress gate and
+	// enforces the same pending-session restriction as the first party.
+	CreateQuarantine(ctx context.Context, userID, sessionTokenHash, deviceHash, subnetHash, ipHash, userAgent, ja3, ja4 string, buckets map[string]string) error
+	UpdateQuarantineGeo(ctx context.Context, sessionTokenHash string, asn int64, org, country string, lat, lon float64, datacenter, proxy bool) error
+	SessionQuarantined(ctx context.Context, sessionTokenHash string) (bool, error)
+	SeenSubnet(ctx context.Context, userID, subnetHash string, since time.Time) (bool, error)
 	CompatID(ctx context.Context, kind, platformID string, ts time.Time) (string, error)
 	PlatformIDByCompatID(ctx context.Context, kind, compatID string) (string, error)
 	ListCharacters(ctx context.Context, userID string, limit int) ([]domain.Character, error)
@@ -154,9 +172,19 @@ type Facade struct {
 	// open (no correlation) rather than failing the request.
 	devices *devices.Store
 	// suspendDryRun records strikes and logs would-be suspensions without
-	// executing them. Defaults true: flipping it live-ammunition is a
-	// deliberate operator decision, not an accident.
+	// executing them. Defaults false: enforcement is live, and the appeal
+	// lifecycle is the remedy for a wrong call. The flag remains as an
+	// emergency kill-switch.
 	suspendDryRun bool
+	// review holds snapshots of automated bans for human verdicts. Nil
+	// when unprovisioned: suspensions still execute, minus the receipt.
+	review *review.Store
+	// geoasn resolves IPs to network identity for quarantine Tier 2.
+	// Nil when unconfigured: velocity analysis abstains everywhere.
+	geoasn *geoasn.DB
+	// bus carries inspection wake-ups. Nil when unconfigured: the
+	// database sweep stands alone.
+	bus *bus.Bus
 
 	// avatars records display names by protocol user id as they are
 	// projected, so the unauthenticated avatar endpoint can initial them
@@ -196,8 +224,20 @@ func SetTokenSecret(b []byte) { tokenSecret = b }
 // New builds a Facade over the platform's store and session manager.
 func New(st CompatStore, am *auth.Manager, log *slog.Logger) *Facade {
 	return &Facade{store: st, auth: am, log: log, now: time.Now, hub: newHub(),
-		avatars: map[string]string{}, suspendDryRun: true}
+		avatars: map[string]string{}, suspendDryRun: false}
 }
+
+// SetReviewStore wires the human-review copy store. Nil (the default) is
+// valid: suspensions execute without a receipt when unprovisioned.
+func SetReviewStore(f *Facade, st *review.Store) { f.review = st }
+
+// SetGeoASN wires the ASN range table. Nil (the default) is valid:
+// velocity analysis abstains without it.
+func SetGeoASN(f *Facade, db *geoasn.DB) { f.geoasn = db }
+
+// SetBus wires the inspection wake-up stream. Nil (the default) is
+// valid: the database sweep stands alone.
+func SetBus(f *Facade, b *bus.Bus) { f.bus = b }
 
 // SetDevicesStore wires the anti-abuse device store. Nil (the default) is
 // valid: device checks fail open without it.
@@ -295,6 +335,8 @@ func (f *Facade) Mount(mux *http.ServeMux, throttle func(http.Handler) http.Hand
 
 // sessionUser resolves the caller from the Stoat X-Session-Token header. The
 // raw token never leaves this function; only its hash touches storage.
+// Suspended accounts resolve to nothing: a token minted before the wave
+// must not survive on this door either.
 func (f *Facade) sessionUser(r *http.Request) (*domain.User, bool) {
 	raw := r.Header.Get("X-Session-Token")
 	if raw == "" {
@@ -302,6 +344,15 @@ func (f *Facade) sessionUser(r *http.Request) (*domain.User, bool) {
 	}
 	u, err := f.store.UserBySessionHash(r.Context(), f.auth.Hash(raw))
 	if err != nil {
+		return nil, false
+	}
+	if u.Suspended {
+		return nil, false
+	}
+	// Device quarantine, mirroring the first-party middleware: a pending
+	// session resolves to nothing on this door (the first-party status
+	// endpoint, which accepts X-Session-Token, is the poll target).
+	if q, qerr := f.store.SessionQuarantined(r.Context(), f.auth.Hash(raw)); qerr == nil && q {
 		return nil, false
 	}
 	return u, true

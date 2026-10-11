@@ -52,16 +52,16 @@ func loadLinkvertiseConfig() LinkvertiseConfig {
 	}
 
 	return LinkvertiseConfig{
-		Enabled:          getEnvBool("PLATFORM_LV_ENABLED", false),
-		APIKey:           secretFrom("PLATFORM_LV_API_KEY_FILE", "PLATFORM_LV_API_KEY"),
-		VerifyURL:        getEnv("PLATFORM_LV_VERIFY_URL", "https://publisher.linkvertise.com/api/v1/anti_bypassing"),
-		BaseURL:          getEnv("PLATFORM_LV_BASE_URL", "https://linkvertise.com"),
-		CallbackSecret:   secretFrom("PLATFORM_LV_CALLBACK_SECRET_FILE", "PLATFORM_LV_CALLBACK_SECRET"),
-		MinDwellSecs:     getEnvInt("PLATFORM_LV_MIN_DWELL", 30),
-		SessionTTL:       time.Duration(getEnvInt("PLATFORM_LV_SESSION_TTL_MIN", 10)) * time.Minute,
-		PowBits:          getEnvInt("PLATFORM_LV_POW_BITS", 21),
-		PowBitsFast:      getEnvInt("PLATFORM_LV_POW_BITS_FAST", 24),
-		FastLandingSecs:  getEnvInt("PLATFORM_LV_FAST_LANDING_SECS", 15),
+		Enabled:         getEnvBool("PLATFORM_LV_ENABLED", false),
+		APIKey:          secretFrom("PLATFORM_LV_API_KEY_FILE", "PLATFORM_LV_API_KEY"),
+		VerifyURL:       getEnv("PLATFORM_LV_VERIFY_URL", "https://publisher.linkvertise.com/api/v1/anti_bypassing"),
+		BaseURL:         getEnv("PLATFORM_LV_BASE_URL", "https://linkvertise.com"),
+		CallbackSecret:  secretFrom("PLATFORM_LV_CALLBACK_SECRET_FILE", "PLATFORM_LV_CALLBACK_SECRET"),
+		MinDwellSecs:    getEnvInt("PLATFORM_LV_MIN_DWELL", 30),
+		SessionTTL:      time.Duration(getEnvInt("PLATFORM_LV_SESSION_TTL_MIN", 10)) * time.Minute,
+		PowBits:         getEnvInt("PLATFORM_LV_POW_BITS", 21),
+		PowBitsFast:     getEnvInt("PLATFORM_LV_POW_BITS_FAST", 24),
+		FastLandingSecs: getEnvInt("PLATFORM_LV_FAST_LANDING_SECS", 15),
 		// RequireHash disables the proof-of-work fallback: credit requires a
 		// Linkvertise anti-bypass hash verified against their API. Only
 		// enable once the auth token is configured, otherwise NOTHING can

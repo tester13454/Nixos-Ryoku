@@ -15,6 +15,7 @@ package api
 import (
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/mst/charplatform/internal/domain"
@@ -124,14 +125,15 @@ func (s *Server) handleCompleteCheckpoint(w http.ResponseWriter, r *http.Request
 	// refusing with 409 while the ad had genuinely been watched.
 	if !passed {
 		// A failed grade is recorded but not paid, and the checkpoint stays due
-		// so the user can retry with a genuine watch.
+		// so the user can retry with a genuine watch. The message is generic
+		// on purpose: the sub-reason names grading thresholds, and the full
+		// checkpoint (with its reward amounts) is not echoed back on failure.
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
 			"error": map[string]any{
-				"message": "human verification failed: " + reason,
+				"message": "human verification failed",
 				"type":    "verification_failed",
 			},
-			"checkpoint": cp,
-			"graded":     false,
+			"graded": false,
 		})
 		return
 	}
@@ -163,7 +165,17 @@ func (s *Server) handleCompleteCheckpoint(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	if s.claimAnomalyHold(ctx, u.ID) {
+		s.recordClaim(ctx, u.ID, store.ClaimFlowCheckpoint, store.ClaimRejected, "anomaly_hold", s.claimIPHash(r), cpID)
+		writeAnomalyHold(w)
+		return
+	}
+
+	// awarded echoes exactly what the ledger received. The reward row
+	// carries the base amount; the credit applies the market multiplier,
+	// so reporting the base as "awarded" would lie about what landed.
 	balance := u.Coins
+	awarded := int64(0)
 	if completed.RewardCoins > 0 {
 		// Apply the same geo multiplier the direct ad path uses. This credit
 		// hardcoded a 1.0 multiplier and the registration-time tier, so a
@@ -175,13 +187,15 @@ func (s *Server) handleCompleteCheckpoint(w http.ResponseWriter, r *http.Request
 			payout = 1
 		}
 		bal, err := s.store.CreditCoins(ctx, u.ID, payout,
-			domain.LedgerAdReward, sourceOr(req.Network, "rewarded"), gt.Tier, gt.Multiplier, &cpID)
+			domain.LedgerAdReward, checkpointLedgerSource(req.Network), gt.Tier, gt.Multiplier, &cpID)
 		if err != nil {
 			s.log.Error("credit checkpoint reward", "err", err)
 			openAIErr(w, http.StatusInternalServerError, "could not credit reward", "server_error")
 			return
 		}
 		balance = bal
+		awarded = payout
+		s.recordClaim(ctx, u.ID, store.ClaimFlowCheckpoint, store.ClaimCompleted, "", s.claimIPHash(r), cpID)
 	}
 
 	var budget int
@@ -198,7 +212,7 @@ func (s *Server) handleCompleteCheckpoint(w http.ResponseWriter, r *http.Request
 		"checkpoint":     completed,
 		"graded":         true,
 		"coins":          balance,
-		"awarded":        completed.RewardCoins,
+		"awarded":        awarded,
 		"session_budget": budget,
 	})
 }
@@ -208,6 +222,19 @@ func sourceOr(s, fallback string) string {
 		return fallback
 	}
 	return s
+}
+
+// checkpointLedgerSource allowlists the ledger source for checkpoint
+// credits. The network name arrives from the client, so letting it flow
+// verbatim into coin_ledger would let anyone write arbitrary source
+// strings into the financial audit trail.
+func checkpointLedgerSource(network string) string {
+	switch strings.ToLower(strings.TrimSpace(network)) {
+	case "rewarded", "linkvertise", "mock":
+		return strings.ToLower(strings.TrimSpace(network))
+	default:
+		return "rewarded"
+	}
 }
 
 func (s *Server) handleAdRewardHistory(w http.ResponseWriter, r *http.Request, u *domain.User) {

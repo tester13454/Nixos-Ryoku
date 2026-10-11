@@ -165,6 +165,23 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request, u
 	}
 
 	created := time.Now().Unix()
+
+	// --- BYOK (WS-B): per-request adapter + full zero-log -----------------
+	// A valid stored key + unexpired 50-coin entitlement routes this
+	// turn to the user's own endpoint. Nothing about the turn is
+	// persisted: no messages, no memory recall (their prompts never
+	// reach our store), no training/feedback capture. The gate still
+	// counted the turn above, and the coin ledger still records the
+	// monthly unlock -- payment needs its audit trail either way.
+	if userModel, ok, berr := s.buildUserModel(ctx, u.ID); berr == nil && ok {
+		if req.Stream {
+			s.streamCompletionWith(w, r, u, userModel, creq, req, created, decision, checkpoint, true)
+			return
+		}
+		s.completeSyncWith(w, r, u, userModel, creq, req, created, checkpoint, true)
+		return
+	}
+
 	if req.Stream {
 		s.streamCompletion(w, r, u, creq, req, created, decision, checkpoint)
 		return
@@ -172,17 +189,24 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request, u
 	s.completeSync(w, r, u, creq, req, created, decision, checkpoint)
 }
 
-func (s *Server) completeSync(w http.ResponseWriter, r *http.Request, u *domain.User,
-	creq adapters.CompletionRequest, req chatCompletionRequest, created int64,
-	decision *domain.GateDecision, checkpoint *domain.AdCheckpoint) {
+// completeSyncWith is completeSync against an injected model with an
+// optional zero-log switch (BYOK turns persist nothing but still
+// answer in the OpenAI shape). decision is nil on BYOK turns (the
+// gate ran, but no server-model debit applies); platformMeta handles
+// a nil decision with a zeroed platform block.
+func (s *Server) completeSyncWith(w http.ResponseWriter, r *http.Request, u *domain.User,
+	model adapters.ModelPort, creq adapters.CompletionRequest, req chatCompletionRequest,
+	created int64, checkpoint *domain.AdCheckpoint, zeroLog bool) {
 	ctx := r.Context()
-	res, err := s.models.Complete(ctx, creq)
+	res, err := model.Complete(ctx, creq)
 	if err != nil {
 		s.log.Error("completion", "err", err, "model", creq.Model)
 		openAIErr(w, http.StatusBadGateway, "model backend failed: "+err.Error(), "server_error")
 		return
 	}
-	s.persistTurn(r, u, req, creq.Model, res.Content, res.Usage.InputTokens, res.Usage.OutputTokens)
+	if !zeroLog {
+		s.persistTurn(r, u, req, creq.Model, res.Content, res.Usage.InputTokens, res.Usage.OutputTokens)
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"id":      "chatcmpl-" + newID(),
@@ -199,13 +223,33 @@ func (s *Server) completeSync(w http.ResponseWriter, r *http.Request, u *domain.
 			"completion_tokens": res.Usage.OutputTokens,
 			"total_tokens":      res.Usage.InputTokens + res.Usage.OutputTokens,
 		},
-		"platform": platformMeta(u, decision, checkpoint),
+		"platform": platformMeta(u, nil, checkpoint),
 	})
+}
+
+func (s *Server) completeSync(w http.ResponseWriter, r *http.Request, u *domain.User,
+	creq adapters.CompletionRequest, req chatCompletionRequest, created int64,
+	decision *domain.GateDecision, checkpoint *domain.AdCheckpoint) {
+	s.completeSyncWith(w, r, u, s.models, creq, req, created, checkpoint, false)
+	if decision != nil {
+		// decision was already applied by the caller's gate; nothing
+		// further to do here. Kept in the signature for call-site parity.
+		_ = decision
+	}
 }
 
 func (s *Server) streamCompletion(w http.ResponseWriter, r *http.Request, u *domain.User,
 	creq adapters.CompletionRequest, req chatCompletionRequest, created int64,
 	decision *domain.GateDecision, checkpoint *domain.AdCheckpoint) {
+	s.streamCompletionWith(w, r, u, s.models, creq, req, created, decision, checkpoint, false)
+}
+
+// streamCompletionWith streams against an injected model with an
+// optional zero-log switch (BYOK turns persist nothing but still
+// emit the same SSE shape).
+func (s *Server) streamCompletionWith(w http.ResponseWriter, r *http.Request, u *domain.User,
+	model adapters.ModelPort, creq adapters.CompletionRequest, req chatCompletionRequest,
+	created int64, decision *domain.GateDecision, checkpoint *domain.AdCheckpoint, zeroLog bool) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		openAIErr(w, http.StatusInternalServerError, "streaming unsupported", "server_error")
@@ -226,7 +270,7 @@ func (s *Server) streamCompletion(w http.ResponseWriter, r *http.Request, u *dom
 	}
 
 	var full string
-	chunks, errs := s.models.Stream(r.Context(), creq)
+	chunks, errs := model.Stream(r.Context(), creq)
 
 	// Token accounting for the stream path. Every streamed turn used to persist
 	// 0/0, and streaming is the SillyTavern path, so the numbers were dead.
@@ -250,7 +294,9 @@ func (s *Server) streamCompletion(w http.ResponseWriter, r *http.Request, u *dom
 		})
 	}
 	finish := func() {
-		s.persistTurn(r, u, req, creq.Model, full, inTok, outTok)
+		if !zeroLog {
+			s.persistTurn(r, u, req, creq.Model, full, inTok, outTok)
+		}
 	}
 
 	for {
@@ -308,11 +354,17 @@ func (s *Server) streamCompletion(w http.ResponseWriter, r *http.Request, u *dom
 // the balance and checkpoint signals used to be invisible there.
 func platformMeta(u *domain.User, decision *domain.GateDecision, checkpoint any) map[string]any {
 	m := map[string]any{
-		"coins_spent": decision.CostCoins,
+		"coins_spent": 0,
 		"balance":     u.Coins,
-		"needs_ad":    decision.NeedsAd,
-		"quiet_hours": decision.QuietHours,
+		"needs_ad":    false,
+		"quiet_hours": false,
 		"geo_tier":    u.GeoTier,
+		"byok":        decision == nil,
+	}
+	if decision != nil {
+		m["coins_spent"] = decision.CostCoins
+		m["needs_ad"] = decision.NeedsAd
+		m["quiet_hours"] = decision.QuietHours
 	}
 	if checkpoint != nil {
 		m["checkpoint"] = checkpoint

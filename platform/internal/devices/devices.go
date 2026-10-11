@@ -115,6 +115,40 @@ func (s *Store) DeviceHashesForUser(ctx context.Context, userID string) ([]strin
 	return out, rows.Err()
 }
 
+// Fingerprint records one (user, device) observation for inspection:
+// the stable hash plus its persisted class payload.
+type Fingerprint struct {
+	StableHash string
+	Full       map[string]any
+}
+
+// FingerprintsForUser lists every device observation for an opaque id,
+// newest-touch first. The quarantine worker reads the known-device
+// profile from these; ban paths keep using DeviceHashesForUser.
+func (s *Store) FingerprintsForUser(ctx context.Context, userID string) ([]Fingerprint, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT stable_hash, full_json FROM device_fingerprints
+		  WHERE user_id = $1 ORDER BY last_seen DESC`, userID)
+	if err != nil {
+		return nil, fmt.Errorf("fingerprints: %w", err)
+	}
+	defer rows.Close()
+	var out []Fingerprint
+	for rows.Next() {
+		var f Fingerprint
+		var raw []byte
+		if err := rows.Scan(&f.StableHash, &raw); err != nil {
+			return nil, fmt.Errorf("fingerprint scan: %w", err)
+		}
+		f.Full = map[string]any{}
+		if err := json.Unmarshal(raw, &f.Full); err != nil {
+			return nil, fmt.Errorf("fingerprint payload scan: %w", err)
+		}
+		out = append(out, f)
+	}
+	return out, rows.Err()
+}
+
 // IsBannedDevice reports whether a device hash is blacklisted.
 func (s *Store) IsBannedDevice(ctx context.Context, deviceHash string) (bool, error) {
 	if deviceHash == "" {
@@ -155,6 +189,62 @@ func (s *Store) IsBannedIP(ctx context.Context, ipHash string) (bool, error) {
 		return false, fmt.Errorf("banned ip lookup: %w", err)
 	}
 	return exists, nil
+}
+
+// LinkedAccounts reports the opaque account ids observed on any of the
+// given device or network hashes. This is the ban-evasion linkage surface:
+// after moderation bans a hash, the other opaque ids seen on it are the
+// candidate evasion population for human review. The ids are the same
+// opaque one-directional identifiers used everywhere in this store — no
+// email, no join key back to the account database lives here.
+func (s *Store) LinkedAccounts(ctx context.Context, hashes []string) ([]string, error) {
+	if len(hashes) == 0 {
+		return nil, nil
+	}
+	rows, err := s.pool.Query(ctx, `
+SELECT DISTINCT user_id FROM device_fingerprints
+WHERE stable_hash = ANY($1) LIMIT 500`, hashes)
+	if err != nil {
+		return nil, fmt.Errorf("linked accounts: %w", err)
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("linked accounts scan: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// UnbanDevice removes a device hash from the blacklist. Appeal grants
+// call this; nothing else may. Idempotent.
+func (s *Store) UnbanDevice(ctx context.Context, deviceHash string) error {
+	if deviceHash == "" {
+		return nil
+	}
+	_, err := s.pool.Exec(ctx,
+		`DELETE FROM banned_devices WHERE device_hash = $1`, deviceHash)
+	if err != nil {
+		return fmt.Errorf("unban device: %w", err)
+	}
+	return nil
+}
+
+// UnbanIP removes an IP hash from the blacklist. Appeal grants call this;
+// nothing else may. Idempotent.
+func (s *Store) UnbanIP(ctx context.Context, ipHash string) error {
+	if ipHash == "" {
+		return nil
+	}
+	_, err := s.pool.Exec(ctx,
+		`DELETE FROM banned_ips WHERE ip_hash = $1`, ipHash)
+	if err != nil {
+		return fmt.Errorf("unban ip: %w", err)
+	}
+	return nil
 }
 
 // BanIP blacklists an IP hash. Idempotent.

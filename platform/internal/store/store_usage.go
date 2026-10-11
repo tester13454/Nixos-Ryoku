@@ -937,7 +937,33 @@ func (s *Store) DeleteMemoryCard(ctx context.Context, userID, cardID string) err
 	if tag.RowsAffected() == 0 {
 		return ErrNotFound
 	}
+	// Meter subtraction (WS-C): the embedding row and its bytes leave
+	// the user's meter. A missing embedding (failed embed) still
+	// releases the flat row allowance.
+	if _, err := s.pool.Exec(ctx, `
+SELECT bump_memory_bytes($1, -memory_card_bytes(content, e.card_id IS NOT NULL))
+  FROM memory_cards c
+  LEFT JOIN memory_embeddings e ON e.card_id = c.id
+ WHERE c.id = $2`, userID, cardID); err != nil {
+		// Metering must never fail a delete: log-level concern only.
+		return nil
+	}
 	return nil
+}
+
+// MemoryUsage returns the account's metered bytes (WS-C).
+func (s *Store) MemoryUsage(ctx context.Context, userID string) (int64, error) {
+	var b int64
+	err := s.pool.QueryRow(ctx,
+		`SELECT COALESCE(bytes, 0) FROM user_memory_bytes WHERE user_id = $1`,
+		userID).Scan(&b)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("memory usage: %w", err)
+	}
+	return b, nil
 }
 
 // CountMemoryCards reports a user's active card count (WS7 metering).

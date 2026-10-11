@@ -52,7 +52,6 @@ func TestEveryExclusionAppliesOnItsOwn(t *testing.T) {
 		{"byok tier", func(s *Subject) { s.User.Tier = domain.TierPower }, TierPromisesNoTrain},
 		{"temporal tier", func(s *Subject) { s.User.Tier = domain.TierTemporal }, TierPromisesNoTrain},
 		{"imported history", func(s *Subject) { s.ConversationFromImport = true }, ImportedHistory},
-		{"third-party card", func(s *Subject) { s.CharacterIsOwn = false }, ThirdPartyCard},
 		{"moderation flagged", func(s *Subject) { s.ModerationFlagged = true }, ModerationFlagged},
 	}
 	for _, tc := range cases {
@@ -66,6 +65,18 @@ func TestEveryExclusionAppliesOnItsOwn(t *testing.T) {
 				t.Fatalf("reason = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// Since 2026-10-09, third-party cards are capturable: only the reader's
+// consent governs, and the scrubber de-identifies what is written. The
+// CharacterIsOwn flag no longer gates anything — a third-party subject with
+// every other fact in order must be Eligible, not ThirdPartyCard.
+func TestThirdPartyCardIsNowCapturable(t *testing.T) {
+	c := New(nil, &training.Store{}, true)
+	third := Subject{User: consenting(), CharacterIsOwn: false}
+	if got := c.Eligible(third); got != Eligible {
+		t.Fatalf("third-party conversation excluded: %s", got)
 	}
 }
 

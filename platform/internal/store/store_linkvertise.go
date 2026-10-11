@@ -26,7 +26,7 @@ var (
 	ErrLVInvalidHMAC      = errors.New("invalid callback signature")
 	ErrLVGeoBlocked       = errors.New("linkvertise not available in your region")
 	ErrLVAnubisRequired   = errors.New("anubis verification required")
-	ErrLVAttemptsSpent   = errors.New("proof attempts exhausted")
+	ErrLVAttemptsSpent    = errors.New("proof attempts exhausted")
 )
 
 type LinkvertiseSession struct {

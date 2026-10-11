@@ -323,6 +323,32 @@ func (o *OpenAI) Models(_ context.Context) ([]string, error) {
 	return []string{o.providerModel}, nil
 }
 
+// Ping validates an endpoint+key pair cheaply: a HEAD/GET on /models.
+// Used by the BYOK key PUT so a wrong key fails at storage time, not
+// on the user's first paid turn.
+func (o *OpenAI) Ping(ctx context.Context) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, o.base+"/v1/models", nil)
+	if err != nil {
+		return err
+	}
+	if o.key != "" {
+		req.Header.Set("Authorization", "Bearer "+o.key)
+	}
+	resp, err := o.hc.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, resp.Body)
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return fmt.Errorf("provider rejected the key (status %d)", resp.StatusCode)
+	}
+	if resp.StatusCode >= 400 {
+		return fmt.Errorf("provider answered status %d", resp.StatusCode)
+	}
+	return nil
+}
+
 func truncate(b []byte, n int) string {
 	s := strings.TrimSpace(string(b))
 	if len(s) <= n {

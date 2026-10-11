@@ -54,11 +54,24 @@ type User struct {
 	// Suspended is the account-level kill switch (strike enforcement).
 	// Suspended accounts cannot log in, earn, or chat; sessions revoked.
 	Suspended bool `json:"suspended"`
+	// AgeHold is the escalated underage hold (18+ enforcement): earning
+	// AND bot creation freeze, but sessions, chat, and appeals stay open
+	// so the heavy monitor has behavior to judge. Harsher than
+	// CoinEarningBlocked, milder than Suspended.
+	AgeHold      bool       `json:"age_hold"`
+	AgeHoldSince *time.Time `json:"age_hold_since,omitempty"`
+	// Role is the operator role. Plain accounts are 'user'; reviewers
+	// decide appeals. Promoted by direct UPDATE only, never by signup.
+	Role string `json:"role"`
 	// TosAgreedAt records when the owner accepted the ToS/Privacy/AUP.
 	// NULL for accounts predating the signup gate (accepted under prior
 	// terms). PolicyVersion names the text that was shown.
-	TosAgreedAt  *time.Time `json:"tos_agreed_at,omitempty"`
+	TosAgreedAt   *time.Time `json:"tos_agreed_at,omitempty"`
 	PolicyVersion *string    `json:"policy_version,omitempty"`
+	// EmailVerifiedAt records when the owner proved receipt at the
+	// account address. NULL means self-asserted only: nothing may be
+	// *sent* there (appeal outcomes especially) until this is set.
+	EmailVerifiedAt *time.Time `json:"email_verified_at,omitempty"`
 
 	CreatedAt time.Time `json:"created_at"`
 }

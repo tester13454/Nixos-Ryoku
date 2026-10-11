@@ -49,6 +49,13 @@ let
   # and must not depend on an operator remembering to create it.
   devicesDbName = "platform_devices";
   devicesDbUser = "platform_devices";
+  # The human-review copy store. Same isolation rationale as devices: a
+  # separate database and role so snapshot reads can never reach the join
+  # that identifies an account. Always provisioned like devices: every
+  # automated suspension writes a receipt, and a missing drawer must be a
+  # deployment choice, not an accident.
+  reviewDbName = "platform_review";
+  reviewDbUser = "platform_review";
   port = 8088;
 
   # Memory worker runtime: psycopg3 + httpx, nothing else. The script is
@@ -349,6 +356,99 @@ in
       '';
     };
 
+    # --- Message bus (Redis jobs, RabbitMQ events) -------------------------
+    # Both brokers run loopback-only; both are optional at runtime (empty
+    # URLs degrade to database-only operation). They are on by default
+    # because the quarantine worker's wake-up latency and the enforcement
+    # audit tail are worth two small local services.
+    redisUrl = lib.mkOption {
+      type = lib.types.str;
+      default = "redis://127.0.0.1:6380/0";
+      description = "Redis URL for inspection job wake-ups. Empty disables the stream; the hourly database sweep remains the backstop.";
+    };
+
+    rabbitmqUrl = lib.mkOption {
+      type = lib.types.str;
+      default = "amqp://guest:guest@127.0.0.1:5672/";
+      description = ''
+        RabbitMQ URL for enforcement event notifications (holds, releases,
+        waves, verdicts). Empty disables notifications; the database
+        receipts are unaffected. The default guest credential is
+        loopback-restricted by RabbitMQ itself -- never expose the broker
+        past loopback with it.
+      '';
+    };
+
+    # --- SMTP relay for account-address mail --------------------------------
+    # Verification links and appeal-outcome notices go through an
+    # operator relay. Host empty (the default) disables sending: the
+    # outbox queues but never drains, and verdicts stay in-app only.
+    # Password arrives via file, never the Nix store -- same pattern as
+    # the Linkvertise callback secret.
+    smtpHost = lib.mkOption {
+      type = lib.types.str;
+      default = "";
+      description = "SMTP relay hostname. Empty disables outbound mail.";
+    };
+
+    smtpPort = lib.mkOption {
+      type = lib.types.port;
+      default = 587;
+      description = "SMTP relay port (587 submission with STARTTLS, or 465 for direct TLS).";
+    };
+
+    smtpUser = lib.mkOption {
+      type = lib.types.str;
+      default = "";
+      description = "SMTP username. Empty means no authentication.";
+    };
+
+    smtpPassFile = lib.mkOption {
+      type = lib.types.nullOr lib.types.path;
+      default = null;
+      description = "File holding the SMTP password. Kept out of the Nix store.";
+    };
+
+    smtpFrom = lib.mkOption {
+      type = lib.types.str;
+      default = "";
+      description = "Envelope sender address (must be deliverable on the relay).";
+    };
+
+    # --- TLS termination for JA3/JA4 ----------------------------------------
+    # The platform terminates TLS itself by default (self-signed pair
+    # generated on first activation, see platform-tls-init below), so it
+    # can fingerprint ClientHellos for the quarantine worker. One port
+    # serves both: TLS handshakes terminate, plaintext passes through
+    # byte-identical, so loopback curl, health checks, and the tailnet
+    # funnel keep working unchanged. Browsers will warn on the
+    # self-signed chain until the operator installs a real certificate
+    # here; fingerprints behind a terminating edge proxy describe the
+    # proxy, not the client, regardless. Set either to null to serve
+    # plaintext only.
+    tlsCertFile = lib.mkOption {
+      type = lib.types.nullOr lib.types.path;
+      default = "/var/lib/platform/tls/platform.crt";
+      description = "PEM certificate for native TLS termination (JA3/JA4 capture). Auto-generated self-signed on first activation.";
+    };
+
+    tlsKeyFile = lib.mkOption {
+      type = lib.types.nullOr lib.types.path;
+      default = "/var/lib/platform/tls/platform.key";
+      description = "PEM key for native TLS termination (JA3/JA4 capture). Auto-generated with the certificate.";
+    };
+
+    # --- ASN range data for Tier-2 velocity ----------------------------------
+    # Path to a CSV (cidr,asn,org,country,lat,lon,datacenter,proxy) used
+    # to resolve login IPs to network identity. Null (the default)
+    # disables lookups: velocity analysis abstains everywhere and
+    # quarantine rows keep zero coordinates.
+    geoAsnCsv = lib.mkOption {
+      type = lib.types.nullOr lib.types.path;
+      default = null;
+      description = "ASN range CSV for quarantine Tier-2 velocity analysis.";
+    };
+
     apiRateLimit = lib.mkOption {
       type = lib.types.int;
       default = 120;
@@ -587,9 +687,93 @@ in
       };
     };
 
+    systemd.services.platform-review-init = {
+      description = "Provision the human-review copy database and role";
+      after = [ "postgresql.service" ];
+      before = [ "platform.service" ];
+      wantedBy = [ "platform.service" ];
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        User = "postgres";
+        ExecStart = pkgs.writeShellScript "platform-review-init" ''
+          set -euo pipefail
+          PSQL="${pkgs.postgresql_17}/bin/psql -tA"
+          # No dollar-quoting anywhere here: $$ would expand to the shell
+          # PID. Existence checks run first as plain SELECTs (psql -c does
+          # not process \gexec), keeping the unit idempotent.
+          if [ -z "$($PSQL -d postgres -c "SELECT 1 FROM pg_roles WHERE rolname = '${reviewDbUser}'")" ]; then
+            $PSQL -d postgres -c "CREATE ROLE ${reviewDbUser} WITH LOGIN"
+          fi
+          if [ -z "$($PSQL -d postgres -c "SELECT 1 FROM pg_database WHERE datname = '${reviewDbName}'")" ]; then
+            $PSQL -d postgres -c "CREATE DATABASE ${reviewDbName} OWNER ${reviewDbUser}"
+          fi
+          $PSQL -d ${reviewDbName} -c "REVOKE ALL ON DATABASE ${reviewDbName} FROM PUBLIC"
+          $PSQL -d ${reviewDbName} -c "GRANT CONNECT ON DATABASE ${reviewDbName} TO ${reviewDbUser}"
+          $PSQL -d ${reviewDbName} -c "GRANT CREATE, USAGE ON SCHEMA public TO ${reviewDbUser}"
+        '';
+      };
+    };
+
+    # --- Message bus services -------------------------------------------
+    # Redis: inspection job wake-ups (Streams). RabbitMQ: enforcement
+    # event notifications (topic exchange). Both loopback-only; both
+    # optional at runtime (the service degrades to database-only when
+    # unreachable), so neither is on any critical startup path.
+    services.redis.servers."platform" = {
+      enable = true;
+      # 6379 on loopback is held by a QEMU guest forward on this host;
+      # use 6380 so the platform instance can bind. Matches redisUrl above.
+      port = 6380;
+      bind = "127.0.0.1";
+    };
+
+    services.rabbitmq = {
+      enable = true;
+    };
+
+    # --- TLS identity (self-signed, first boot) ---------------------------
+    # Generated once and kept out of the Nix store. The pair exists so
+    # TLS termination (and JA3/JA4 capture) is on from the first boot
+    # without operator action; replace both paths with a real
+    # certificate to silence client warnings. Written only if either
+    # half is missing, like the token secret below, and never
+    # overwritten on a rebuild.
+    systemd.services.platform-tls-init = {
+      description = "Create the platform TLS certificate and key if missing";
+      before = [ "platform.service" ];
+      wantedBy = [ "multi-user.target" ];
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        ExecStart = pkgs.writeShellScript "platform-tls-init" ''
+          set -euo pipefail
+          # Service-owned directory, not /etc/secrets: the platform
+          # process reads both files directly as user `platform`, and
+          # /etc/secrets is root-traversal-only.
+          install -d -m 0750 -o platform -g platform /var/lib/platform/tls
+          CRT=/var/lib/platform/tls/platform.crt
+          KEY=/var/lib/platform/tls/platform.key
+          if [ -f "$CRT" ] && [ -f "$KEY" ]; then
+            exit 0
+          fi
+          umask 0077
+          # openssl with native -out/-keyout flags rather than shell
+          # redirects: systemd does not run ExecStart through a shell.
+          ${pkgs.openssl}/bin/openssl req -x509 -newkey rsa:2048 -nodes \
+            -keyout "$KEY" -out "$CRT" -days 825 \
+            -subj "/CN=platform.local" \
+            -addext "subjectAltName=DNS:localhost,DNS:platform.local,IP:127.0.0.1"
+          chown platform:platform "$CRT" "$KEY"
+          chmod 0400 "$CRT" "$KEY"
+        '';
+      };
+    };
+
     systemd.tmpfiles.rules = [
       "d /etc/secrets 0750 root root -"
       "d /var/lib/platform 0750 platform platform -"
+      "d /var/lib/platform/tls 0750 platform platform -"
     ];
 
     # --- Training-subject pepper (WS13 §4) ---------------------------------
@@ -606,9 +790,12 @@ in
       serviceConfig = {
         Type = "oneshot";
         RemainAfterExit = true;
-        # openssl rather than a shell pipeline: `sh` does not live in coreutils,
-        # and a pipeline here would also depend on umask surviving the subshell.
-        ExecStart = "${pkgs.openssl}/bin/openssl rand -hex 32 > ${cfg.trainingPepperFile}";
+        # openssl with its native -out flag rather than a shell redirect:
+        # systemd does not run ExecStart through a shell, so `>` would be
+        # passed to openssl as literal arguments (observed in
+        # platform-training-pepper-init failing with "rand: Extra option").
+        # No pipeline, so no umask-survival concern either.
+        ExecStart = "${pkgs.openssl}/bin/openssl rand -hex -out ${cfg.trainingPepperFile} 32";
       };
     };
 
@@ -689,7 +876,10 @@ in
           "PLATFORM_DB_URL=postgres:///${dbName}?host=/run/postgresql&user=${dbUser}"
           "PLATFORM_ADAPTER_ADS=mock"
           "PLATFORM_ADAPTER_PAYMENTS=mock"
-          "PLATFORM_ADAPTER_GEO=mock"
+          # Real geo tiering over the operator ASN CSV (WS-D). The CSV
+          # is loaded for quarantine velocity already; geoasn reads the
+          # same table. Unmapped IPs fail open to tier B, never A.
+          "PLATFORM_ADAPTER_GEO=geoasn"
           "PLATFORM_ADAPTER_MODEL=${cfg.modelBackend}"
           "PLATFORM_MODEL_URL=${if cfg.modelBackend == "openai" then cfg.remoteModel.url else "http://127.0.0.1:11434"}"
           # Per-request model residency, so the backend keeps the cached prefix
@@ -708,6 +898,15 @@ in
           "PLATFORM_EMBED_BACKEND=sidecar"
           "PLATFORM_EMBED_URL=http://127.0.0.1:8090"
           "PLATFORM_RERANK_URL=http://127.0.0.1:8091"
+          # Laya decision sidecar (shadow mode) and classify encoder sidecar
+          # (profiling heads). Both optional at runtime: empty/unreachable
+          # disables the shadow log and the model-backed heads, leaving the
+          # heuristic profiler running.
+          "PLATFORM_DECISION_URL=http://127.0.0.1:8093"
+          "PLATFORM_CLASSIFY_URL=http://127.0.0.1:8094"
+          # Shadow laya-age classifier (log-only; age_shadow_verdicts).
+          # Unreachable service degrades to heuristic-only profiling.
+          "PLATFORM_AGECLASS_URL=http://127.0.0.1:8095"
           "PLATFORM_RECALL_CANDIDATES=20"
           "PLATFORM_RECALL_FINAL=5"
           "PLATFORM_MODEL_DEFAULT=${cfg.modelDefault}"
@@ -799,18 +998,53 @@ in
           # Anti-abuse device store (always provisioned; the service carries
           # on without correlation if it is unreachable).
           "PLATFORM_DEVICES_DB_URL=postgres:///${devicesDbName}?host=/run/postgresql&user=${devicesDbUser}"
-          # Strike enforcement starts in dry-run: strikes are recorded and
-          # would-be suspensions logged, nothing executed.
-          "PLATFORM_SUSPEND_DRYRUN=1"
+          # Human-review copy store (always provisioned; suspensions still
+          # execute if it is unreachable, minus the receipt).
+          "PLATFORM_REVIEW_DB_URL=postgres:///${reviewDbName}?host=/run/postgresql&user=${reviewDbUser}"
+          # Message bus. Empty either URL to degrade that half to
+          # database-only operation; the service never blocks on either.
+          "PLATFORM_REDIS_URL=${cfg.redisUrl}"
+          "PLATFORM_RABBITMQ_URL=${cfg.rabbitmqUrl}"
+          # SMTP relay. Host empty disables outbound mail; the outbox
+          # queues but never drains.
+          "PLATFORM_SMTP_HOST=${cfg.smtpHost}"
+          "PLATFORM_SMTP_PORT=${toString cfg.smtpPort}"
+          "PLATFORM_SMTP_USER=${cfg.smtpUser}"
+          "PLATFORM_SMTP_FROM=${cfg.smtpFrom}"
+          # Enforcement is live on both lanes. PLATFORM_SUSPEND_DRYRUN
+          # remains only as an emergency kill-switch for the legacy
+          # immediate lane; the appeal lifecycle (not a pre-fire gate) is
+          # the remedy for a wrong call.
+          "PLATFORM_SUSPEND_DRYRUN=0"
+          # Enforcement v2: delayed wave bans. Waves are auto-approved by
+          # design; review copies plus appeals are the safety net.
+          "PLATFORM_ENFORCEMENT_MODE=enforce"
+          # Escalated underage holds: reviewer SLA in hours before an
+          # untouched hold suspends (appealable like any suspension).
+          "PLATFORM_AGE_HOLD_SLA_HOURS=168"
           # Training store (WS13). Both settings are required together: an empty
           # DSN means capture is off, and the service refuses to open the store
           # without the pepper rather than writing rows keyed by a guessable
           # value. The pepper arrives as a file path so the secret never appears
           # in the process environment.
         ]
+        ++ lib.optionals (cfg.tlsCertFile != null && cfg.tlsKeyFile != null) [
+          # Native TLS termination for JA3/JA4 capture. Both or neither:
+          # a lone cert with no key (or vice versa) fails closed at
+          # startup rather than serving half a handshake.
+          "PLATFORM_TLS_CERT_FILE=${cfg.tlsCertFile}"
+          "PLATFORM_TLS_KEY_FILE=${cfg.tlsKeyFile}"
+        ]
+        ++ lib.optional (cfg.geoAsnCsv != null) "PLATFORM_GEOASN_CSV=${cfg.geoAsnCsv}"
+        ++ lib.optional (cfg.smtpPassFile != null) "PLATFORM_SMTP_PASS_FILE=${cfg.smtpPassFile}"
         ++ lib.optional cfg.training.enable [
           "PLATFORM_TRAINING_DB_URL=postgres:///${trainingDbName}?host=/run/postgresql&user=${trainingDbUser}"
-          "PLATFORM_TRAINING_PEPPER_FILE=${cfg.trainingPepperFile}"
+          # The pepper lives under /etc/secrets (0700 root:root), which the
+          # service account cannot traverse. Bind it read-only into PrivateTmp
+          # space and point the file env at the bind: the secret is exposed to
+          # this unit alone, not to the directory containing every other
+          # secret.
+          "PLATFORM_TRAINING_PEPPER_FILE=/run/platform-training-pepper"
           "PLATFORM_TRAINING_ENABLED=1"
         ];
         NoNewPrivileges = true;
@@ -818,6 +1052,8 @@ in
         ProtectSystem = "strict";
         ProtectHome = true;
         ReadWritePaths = [ "/var/lib/platform" ];
+        BindReadOnlyPaths = lib.optional cfg.training.enable
+          "${cfg.trainingPepperFile}:/run/platform-training-pepper";
       };
     };
 
@@ -842,6 +1078,9 @@ in
           # and every write would fail the dimension check.
           "MEM_EMBED_URL=http://127.0.0.1:8090"
           "MEM_EMBED_DIM=1024"
+          # Laya decision sidecar for the relation shadow log. Unset/empty
+          # disables shadow queries; slot assignment never depends on it.
+          "MEM_DECISION_URL=http://127.0.0.1:8093"
           "MEM_MODEL=${cfg.memoryWorker.model}"
           "MEM_TRIGGER_EVERY=${toString cfg.memoryWorker.triggerEvery}"
           "MEM_ONCE=1"

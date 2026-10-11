@@ -78,7 +78,8 @@ func TestVerifyAntiBypassNoKeyClosed(t *testing.T) {
 	}
 }
 
-func TestCheckProofRoundTrip(t *testing.T) {	const nonce = "00112233445566778899aabbccddeeff"
+func TestCheckProofRoundTrip(t *testing.T) {
+	const nonce = "00112233445566778899aabbccddeeff"
 	const bits = 12
 	var found uint64
 	foundIt := false

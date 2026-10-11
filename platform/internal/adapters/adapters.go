@@ -147,6 +147,12 @@ type StreamChunk struct {
 
 // ModelPort is the inference backend (WS1). Implementations include Ollama
 // locally and a future vLLM/SGLang cluster.
+// Pinger is implemented by adapters that can validate credentials
+// cheaply. BYOK key storage uses it to reject wrong keys at PUT time.
+type Pinger interface {
+	Ping(ctx context.Context) error
+}
+
 type ModelPort interface {
 	// Complete performs a blocking completion.
 	Complete(ctx context.Context, req CompletionRequest) (*CompletionResult, error)
