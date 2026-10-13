@@ -129,12 +129,6 @@
   # Make the F2FS kernel module available during early boot.
   boot.initrd.kernelModules = [ "f2fs" ];
 
-  # Mount options for the F2FS root filesystem.
-  fileSystems."/".options = [
-    "noatime"
-    "compress_algorithm=zstd:6"
-    "compress_chksum"
-  ];
 
   # Bootloader — Limine (ESP on /boot is left in place, never reformatted).
   # Old Arch Limine entries (root=UUID=93a6… subvol=@) die with the btrfs wipe by design.
@@ -262,7 +256,7 @@ services.avahi = {
 
   swapDevices = [
     {
-      device = "/var/lib/swapfile";
+      device = "/swap/swapfile";
       size = 16 * 1024;
       priority = 10;
     }
