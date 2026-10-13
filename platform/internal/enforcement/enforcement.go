@@ -96,6 +96,8 @@ type CaseStore interface {
 	CaseMembers(ctx context.Context, caseID string) ([]string, error)
 	SuspendedAccounts(ctx context.Context, userIDs []string) (map[string]bool, error)
 	BumpSpared(ctx context.Context, caseID, userID string) (int, error)
+	BumpSparedStreak(ctx context.Context, userID string) (int, error)
+	ResetSparedStreak(ctx context.Context, userID string) error
 	UpdateCaseStatus(ctx context.Context, caseID, status string) error
 	OpenCases(ctx context.Context) ([]string, error)
 	OpenWave(ctx context.Context, firesAt time.Time) (string, error)

@@ -45,6 +45,27 @@ func (s *Store) SetSuspended(ctx context.Context, userID string, suspended bool)
 	return nil
 }
 
+// SetSuspendedIP records the peer IP hash a suspension banned, so a
+// later grant can unban exactly what the suspend banned. Empty clears.
+func (s *Store) SetSuspendedIP(ctx context.Context, userID, ipHash string) error {
+	if _, err := s.pool.Exec(ctx,
+		`UPDATE users SET suspended_ip_hash = $2 WHERE id = $1`, userID, ipHash); err != nil {
+		return fmt.Errorf("set suspended ip: %w", err)
+	}
+	return nil
+}
+
+// SuspendedIP reads the recorded suspend-time IP hash ("" when none).
+func (s *Store) SuspendedIP(ctx context.Context, userID string) (string, error) {
+	var h string
+	err := s.pool.QueryRow(ctx,
+		`SELECT COALESCE(suspended_ip_hash, '') FROM users WHERE id = $1`, userID).Scan(&h)
+	if err != nil {
+		return "", fmt.Errorf("suspended ip: %w", err)
+	}
+	return h, nil
+}
+
 // DeleteSessionsForUser revokes every live token for an account.
 func (s *Store) DeleteSessionsForUser(ctx context.Context, userID string) (int64, error) {
 	tag, err := s.pool.Exec(ctx,

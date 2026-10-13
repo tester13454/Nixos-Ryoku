@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
@@ -1222,4 +1223,160 @@ func (s *Store) ConversationScoped(ctx context.Context, userID, idOrCompat strin
 		return nil, fmt.Errorf("resolve compat conversation: %w", err)
 	}
 	return s.ConversationForUser(ctx, userID, platformID)
+}
+
+// MemoryOverageCharge asks the billing gate whether a write bringing
+// the account to newTotalBytes may proceed: within quota, or the
+// overage debit succeeded. False means DEFER (caller skips the write;
+// the card/embedding stays pending for a later pass), never drop.
+// Quota/block/price arrive from config so economics stay tunable
+// without touching SQL.
+func (s *Store) MemoryOverageCharge(ctx context.Context, userID string, newTotalBytes, quota, block int64, price int) (bool, error) {
+	var ok bool
+	err := s.pool.QueryRow(ctx,
+		`SELECT memory_overage_charge($1,$2,$3,$4,$5)`,
+		userID, newTotalBytes, quota, block, price).Scan(&ok)
+	if err != nil {
+		return false, fmt.Errorf("memory overage charge: %w", err)
+	}
+	return ok, nil
+}
+
+// MemoryDeferred counts active cards with no embedding yet: writes
+// deferred for lack of overage coins, waiting for top-up.
+func (s *Store) MemoryDeferred(ctx context.Context, userID string) (int, error) {
+	var n int
+	err := s.pool.QueryRow(ctx, `
+SELECT COUNT(*) FROM memory_cards c
+  LEFT JOIN memory_embeddings e ON e.card_id = c.id
+ WHERE c.user_id = $1 AND c.is_active AND e.card_id IS NULL`, userID).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("memory deferred: %w", err)
+	}
+	return n, nil
+}
+
+// MemorySubState reads the subscription row (nil when the account has
+// never gone over quota: free accounts have no row at all).
+type MemorySubState struct {
+	ActiveUntil time.Time
+	GraceSince  *time.Time
+	PromptEarn  bool
+	HasRow      bool
+}
+
+func (s *Store) MemorySub(ctx context.Context, userID string) (*MemorySubState, error) {
+	st := &MemorySubState{}
+	var au time.Time
+	var gs sql.NullTime
+	var pe bool
+	err := s.pool.QueryRow(ctx,
+		`SELECT active_until, grace_since, prompt_earn FROM memory_overage_subs WHERE user_id = $1`,
+		userID).Scan(&au, &gs, &pe)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return st, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("memory sub: %w", err)
+	}
+	st.HasRow = true
+	st.ActiveUntil = au
+	if gs.Valid {
+		t := gs.Time
+		st.GraceSince = &t
+	}
+	st.PromptEarn = pe
+	return st, nil
+}
+
+// MemoryOverQuotaUsers lists accounts whose meter exceeds quota (the
+// sweeper's working set), oldest grace first.
+func (s *Store) MemoryOverQuotaUsers(ctx context.Context, quota int64, limit int) ([]string, error) {
+	rows, err := s.pool.Query(ctx, `
+SELECT b.user_id::text FROM user_memory_bytes b
+  LEFT JOIN memory_overage_subs s ON s.user_id = b.user_id
+ WHERE b.bytes > $1
+ ORDER BY s.grace_since NULLS LAST LIMIT $2`, quota, limit)
+	if err != nil {
+		return nil, fmt.Errorf("memory over-quota users: %w", err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var uid string
+		if err := rows.Scan(&uid); err != nil {
+			return nil, fmt.Errorf("memory over-quota scan: %w", err)
+		}
+		out = append(out, uid)
+	}
+	return out, rows.Err()
+}
+
+// SweepMemorySubs runs one billing pass: renew covered subs, start
+// grace + prompt on shortfall, trim past-grace accounts to quota.
+// Returns (renewed, graced, trimmed, freed_bytes). Fail-open for the
+// caller; per-account errors are skipped, never aborting the sweep.
+func (s *Store) SweepMemorySubs(ctx context.Context, quota, block int64, price int, grace time.Duration) (renewed, graced, trimmed int, freed int64, err error) {
+	users, err := s.MemoryOverQuotaUsers(ctx, quota, 500)
+	if err != nil {
+		return 0, 0, 0, 0, err
+	}
+	now := time.Now().UTC()
+	for _, uid := range users {
+		var bytes int64
+		if err := s.pool.QueryRow(ctx,
+			`SELECT COALESCE(bytes,0) FROM user_memory_bytes WHERE user_id=$1`, uid).Scan(&bytes); err != nil {
+			continue
+		}
+		before, _ := s.MemorySub(ctx, uid)
+		wasGraced := before != nil && before.GraceSince != nil
+		// Renewal attempt also re-checks affordability (the charge
+		// function mints/extends the window when coins cover it).
+		ok, cerr := s.MemoryOverageCharge(ctx, uid, bytes, quota, block, price)
+		if cerr != nil {
+			continue
+		}
+		if ok {
+			// Count genuine transitions only: grace cleared, or a
+			// first window where none was live. Steady-state paid
+			// accounts re-confirm silently every sweep.
+			if wasGraced || !before.HasRow {
+				renewed++
+			}
+			continue
+		}
+		// Unaffordable: grace clock already stamped by the charge
+		// function. Past grace (and no live window — mid-window
+		// growth deferrals never start the clock) -> trim to quota.
+		sub, serr := s.MemorySub(ctx, uid)
+		if serr != nil || sub.GraceSince == nil {
+			continue
+		}
+		if !now.After(sub.ActiveUntil) {
+			continue
+		}
+		if now.Sub(*sub.GraceSince) < grace {
+			graced++
+			continue
+		}
+		var del, fr int64
+		if terr := s.pool.QueryRow(ctx,
+			`SELECT deleted, freed FROM memory_trim_to_quota($1,$2)`, uid, quota).Scan(&del, &fr); terr != nil {
+			continue
+		}
+		trimmed++
+		freed += fr
+		// Grace clears only when the meter is actually back within
+		// quota. A stale meter with no backing rows (nothing to
+		// delete) stays in grace instead of flapping clear → re-grace
+		// every sweep.
+		var now_bytes int64
+		if berr := s.pool.QueryRow(ctx,
+			`SELECT COALESCE(bytes,0) FROM user_memory_bytes WHERE user_id=$1`, uid).Scan(&now_bytes); berr == nil && now_bytes <= quota {
+			_, _ = s.pool.Exec(ctx,
+				`UPDATE memory_overage_subs SET grace_since=NULL, prompt_earn=FALSE, updated_at=now() WHERE user_id=$1`, uid)
+		}
+		_ = del
+	}
+	return renewed, graced, trimmed, freed, nil
 }

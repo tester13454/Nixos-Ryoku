@@ -38,11 +38,15 @@ type Engine struct {
 	st      *store.Store
 	devices Devices
 	embed   *retrieval.Embedder
-	// shadow is the log-only laya-age classifier. Nil/disabled runs
-	// the heuristic profiler alone. The shadow writer has NO emitter
-	// handle -- shadow verdicts can never enter the flag pipeline.
+	// shadow is the laya-age classifier. Nil/disabled runs the
+	// heuristic profiler alone. ageModelEnforce=false keeps verdicts
+	// log-only (no emitter handle in the shadow path); =true releases
+	// the model per Privacy v2026.8 §44: high-confidence verdicts
+	// drive the reversible hold, the mid band emits age-family flags.
 	shadow *retrieval.AgeClassifier
-	log    *slog.Logger
+	// ageModelEnforce releases the classifier from shadow (§44).
+	ageModelEnforce bool
+	log             *slog.Logger
 	// OnHoldPlaced fires after store-level hold placement so the API
 	// layer can write the age_hold review copy (needs the review store
 	// and device hashes, which this package does not own).
@@ -64,9 +68,12 @@ func New(st *store.Store, devices Devices, embed *retrieval.Embedder, log *slog.
 	return &Engine{st: st, devices: devices, embed: embed, log: log}
 }
 
-// SetShadow attaches the log-only classifier (injection after New so
-// main.go can build it from config without a constructor break).
+// SetShadow attaches the classifier (injection after New so main.go
+// can build it from config without a constructor break).
 func (e *Engine) SetShadow(ac *retrieval.AgeClassifier) { e.shadow = ac }
+
+// SetAgeModelEnforce releases the classifier from shadow mode (§44).
+func (e *Engine) SetAgeModelEnforce(on bool) { e.ageModelEnforce = on }
 
 // Run loops passes until ctx is cancelled. Fail-open throughout.
 func (e *Engine) Run(ctx context.Context) {
@@ -150,10 +157,29 @@ func (e *Engine) pass(ctx context.Context) {
 		"shadowed", shadowed)
 }
 
-// shadowPass scores a bounded sample of recent chatters with the
-// shadow classifier and writes LOG-ONLY verdicts. Returns the count.
-// Every failure path is silent (shadow must never disturb the real
-// pass); the daily-unique index keeps actives from hot-looping.
+// Model-enforce thresholds (measured, corpus v5 eval: clean + typo'd
+// unseen recall 100%/100%, false-ban 0/600 at every cut; separation
+// minors >=0.82 vs adults <=0.03). Holds fire at HighCut — 0 measured
+// false holds; the mid band emits age-family flags only (wave
+// pipeline's 2-family rule still gates anything heavier).
+//
+// ModelName MUST name the checkpoint actually served on :8095
+// (modules/age-serve.nix). A stale label misattributes every verdict
+// row; TestShadowVerdictModelLabel pins the two together via the
+// shared constant (bump both in the same commit).
+const (
+	ModelHoldCut   = 0.80
+	ModelFlagCut   = 0.30
+	ModelName      = "laya-age-v6"
+	ModelFlagScore = 85 // evidence score for a >=HighCut model vote
+)
+
+// shadowPass scores a bounded sample of recent chatters and either
+// logs verdicts (shadow mode) or enforces them (AgeModelEnforce):
+// >=HighCut places the reversible age hold (identical lifecycle to
+// rung0 holds — review copy, watchlist, 14-day clean auto-release,
+// appeal), mid-band emits age-family flags, everything else logs.
+// Returns the count classified. Fail-open throughout.
 func (e *Engine) shadowPass(ctx context.Context, users []string) int {
 	if e.shadow == nil || !e.shadow.Enabled() {
 		return 0
@@ -162,6 +188,7 @@ func (e *Engine) shadowPass(ctx context.Context, users []string) int {
 		users = users[:ShadowSampleCap]
 	}
 	since := time.Now().UTC().Add(-SampleWindow)
+	age := &flags.AgeEmitter{Base: flags.New(e.st)}
 	n := 0
 	for _, uid := range users {
 		rows, err := e.st.UserChatSample(ctx, uid, since, 12)
@@ -181,6 +208,12 @@ func (e *Engine) shadowPass(ctx context.Context, users []string) int {
 		pSR := ans["speaker_role"].Confidence
 		pSA := ans["states_own_age"].Confidence
 		pAE := ans["adult_evidence"].Confidence
+		// pMinor is minor-CLASS-gated: only the confidence of a won
+		// minor/under_18 option counts. Raw max-confidence (of
+		// whatever won, e.g. adult@0.95) must never read as a minor
+		// signal — that bug emitted spurious model_minor_vote flags
+		// on confident-adult accounts (2026-10-11/12 window).
+		pMinor := minorClassP(ans)
 		prof, _ := e.st.GetProfile(ctx, uid)
 		rung0 := 0
 		if v, ok := prof["age_score"].(float64); ok {
@@ -189,13 +222,72 @@ func (e *Engine) shadowPass(ctx context.Context, users []string) int {
 		if err := e.st.RecordShadowVerdict(ctx, store.ShadowVerdict{
 			UserID: uid, Verdict: string(verdict),
 			PSpeaker: pSR, PAge: pSA, PAdult: pAE,
-			Reasons: reasons, Model: "laya-age-1k", Rung0: rung0,
+			Reasons: reasons, Model: ModelName, Rung0: rung0,
 		}); err != nil {
 			continue
 		}
 		n++
+		if !e.ageModelEnforce {
+			continue
+		}
+		// Enforcement lane (Privacy v2026.8 §44): high-confidence
+		// model verdicts place the reversible hold; the mid band
+		// feeds the wave pipeline as a normal age-family flag.
+		prof["age_model_p"] = pMinor
+		// Fresh-hold path: a high-confidence minor vote holds ANY
+		// account, restricted or not. (The old `ver(prof)` gate
+		// accidentally limited model holds to already-held accounts.)
+		if pMinor >= ModelHoldCut {
+			prof["age_model_hold"] = true
+			prof["age_score"] = ModelFlagScore
+			if restrictedAt, ok := prof["age_restricted_at"].(string); !ok || restrictedAt == "" {
+				prof["age_restricted_at"] = time.Now().UTC().Format(time.RFC3339)
+				if err := e.st.SetProfile(ctx, uid, prof); err == nil {
+					if err := e.st.SetAgeHold(ctx, uid, true); err == nil {
+						_ = e.st.WatchlistAdd(ctx, uid, "model_minor_vote", 1)
+						if e.OnHoldPlaced != nil {
+							e.OnHoldPlaced(ctx, uid, ModelFlagScore, append(reasons, "model_minor_vote"))
+						}
+						e.log.Info("profile: model age hold", "user", uid, "p", pMinor)
+					}
+				}
+			} else if err := e.st.SetProfile(ctx, uid, prof); err != nil {
+				continue
+			}
+			_ = age.FlagAge(ctx, uid, "model_minor_vote", ModelFlagScore, map[string]any{
+				"p_minor": pMinor, "model": ModelName,
+			})
+		} else if pMinor >= ModelFlagCut {
+			_ = e.st.SetProfile(ctx, uid, prof)
+			_ = age.FlagAge(ctx, uid, "model_minor_vote", int(pMinor*100), map[string]any{
+				"p_minor": pMinor, "model": ModelName,
+			})
+		} else {
+			_ = e.st.SetProfile(ctx, uid, prof)
+		}
 	}
 	return n
+}
+
+// minorClassP returns the minor-class probability: the confidence of
+// a won minor/under_18 option, else 0. Mirrors shadowVerdictFrom's
+// minorSig gating in continuous form for the enforce branch.
+func minorClassP(ans map[string]retrieval.Answer) float64 {
+	p := 0.0
+	if a, ok := ans["speaker_role"]; ok && a.Choice == "minor" && a.Confidence > p {
+		p = a.Confidence
+	}
+	if a, ok := ans["states_own_age"]; ok && a.Choice == "under_18" && a.Confidence > p {
+		p = a.Confidence
+	}
+	return p
+}
+
+func max2(a, b float64) float64 {
+	if b > a {
+		return b
+	}
+	return a
 }
 
 // agePass scores minor-likelihood and manages the restrict-first

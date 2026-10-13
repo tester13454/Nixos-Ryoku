@@ -22,7 +22,7 @@ import (
 // the alias keeps call sites readable.
 const CurrentPolicyVersion = store.PolicyVersion
 
-const policyTerms = `Terms of Service (v2026.5)
+const policyTerms = `Terms of Service (v2026.10)
 
 These Terms of Service ("Terms") govern your access to and use of the
 Dramatis character-conversation service, including its web application,
@@ -64,7 +64,13 @@ Statements declaring that
 the owner of an Account is under 18, made on account-level surfaces
 such as usernames or display names, are treated as self-declarations
 under the Acceptable Use Policy. You may not misrepresent your age or
-use any technique to circumvent the age requirement.
+use any technique to circumvent the age requirement. This is a hard
+boundary that extends to roleplay: an adult must not adopt a minor
+persona in conversation, and roleplaying as a person under 18 is a
+violation regardless of framing. Statements in conversation that
+declare the speaker is under 18, made in the speaker's own voice,
+trigger the same age-hold regime described above as account-surface
+declarations do.
 3. Accounts and registration. You must provide a reachable email
 address when registering; it is the address to which we send
 notifications about data requests, enforcement reviews, and appeals.
@@ -291,9 +297,43 @@ submitting it does not create a confidential relationship.
 38. Acknowledgment of independence. The Service is an independent
 work. Nothing in these Terms creates a partnership, employment, or
 agency relationship between you and the Service operator.
+39. BYOK unlock. You may supply your own OpenAI-compatible inference
+endpoint and API key ("BYOK"). Unlocking BYOK costs 50 coins per
+30-day window; the window is extended, not restarted, when you repay
+before expiry. Your key is stored encrypted at rest, is never
+displayed after you save it, and is validated against your endpoint
+before storage; you can delete it at any time, which erases it
+immediately. While BYOK is active and your key is present, your
+conversation turns are processed by your endpoint and are NOT stored
+by us: no transcript, no memory cards, no model-training capture.
+The unlock debit itself remains in the coin ledger, because payment
+requires an auditable trail. BYOK does not exempt you from any other
+term: the Acceptable Use Policy, enforcement, strikes, and this
+agreement apply to BYOK usage exactly as they apply to
+server-model usage. We do not access your endpoint except to route
+the turns you send and to validate the key when you save it.
+40. Memory metering. The memory cards you keep are byte-metered per
+Account; the current meter is readable from your settings at any
+time. Metering records the size of stored memory, not its contents,
+and exists to keep storage fair across accounts. The first 50MB per
+Account is free; past that, each started 50MB block costs 6 coins
+per 30 days, debited automatically with a ledger row you can
+inspect, and renewed the same way while you stay over quota. If a
+renewal finds too few coins, you enter a 72-hour grace: earning and
+bot creation keep working, but only the free 50MB of memory is
+readable, and your settings show the countdown with a way to earn
+the coins — which are taken the moment your balance covers them.
+Unpaid past 72 hours, memory is trimmed back to the free quota,
+oldest re-derivable summaries first and hand-kept or pinned cards
+last, until the meter fits; trimming removes cards and is
+irreversible, which is why the grace, the countdown, and the
+earn prompt come first. Writes your balance cannot cover are
+deferred until you top up — never dropped and never partially
+stored. This section is the section 19 notice for that pricing: it
+takes effect with this version.
 `
 
-const policyPrivacy = `Privacy Policy (v2026.5)
+const policyPrivacy = `Privacy Policy (v2026.10)
 
 This Privacy Policy describes how Dramatis ("we", "us", "our")
 collects, uses, shares, and retains information in connection with the
@@ -674,18 +714,83 @@ Support communications: three (3) years. Training copies: erased
 per the rotation windows of section 8. Behavior pools: retained
 while the Service operates, as aggregates that are not personal
 data (sections 36 and 37).
-41. Effective version. This text is version 2026.5 and supersedes
-all earlier versions of the Dramatis Privacy Policy. Version 2026.5
+41. Effective version. This text is version 2026.10 and supersedes
+all earlier versions of the Dramatis Privacy Policy. Version 2026.10
 added the escalated age-hold regime (sections 2 and 38 of the Terms):
 suspected-minor holds freezing earning and bot creation, heavier
 monitoring of held Accounts, human review with release-or-ban
-verdicts, and the 7-day reviewer clock. It removes no right granted
-under an earlier version.
+verdicts, and the 7-day reviewer clock. Version 2026.10 added
+sections 42 through 44: BYOK key storage and zero-log turn
+processing, country resolution for tiers over the operator network
+table, and log-only shadow age classification. Version 2026.10
+recorded the minor-persona hard boundary in the Terms and this
+Policy's age sections, and the exception in section 44 for explicit
+first-person age statements. Version 2026.10 amended section 44: the
+minor-likelihood classifier acts on high-confidence verdicts by
+placing the (reversible) age hold, with lower-confidence verdicts
+staying log-only. Version 2026.10 activates the pricing anticipated
+in section 40 of the Terms: 50MB free per Account, then 6 coins per
+started 50MB block, with unaffordable writes deferred — and records
+overage debits as financial records under this section's seven-year
+coin-ledger retention. Version 2026.10 converts overage to a monthly
+subscription (6 coins per 50MB per 30 days, auto-renewed while over
+quota), adds the 72-hour unpaid grace with quota-only reads and the
+earn prompt, and the trim-to-quota rule with its deletion order. It removes no right granted under an
+earlier version.
 Earlier agreement records remain bound to the text that was shown
 when they were made, as described in section 23.
+42. BYOK key storage and zero-log processing. If you unlock BYOK
+(section 39 of the Terms), we store your API key encrypted with a
+server-held secret and a per-write random nonce, together with your
+endpoint address and the entitlement window. The key is write-only:
+it is never displayed, logged, or exported after you save it, and
+deleting it from settings erases it immediately. Conversation turns
+routed to your endpoint are processed zero-log: we store no
+transcript, no memory cards, no embeddings, and no training copies
+for those turns. We do record that the unlock was paid (in the coin
+ledger), that the turn happened and counted toward rate limits, and
+the metering and security records that apply to every Account. Your
+endpoint provider processes your turns under your arrangement with
+them, not ours; section 18 applies to that relationship.
+43. Country resolution for tiers. To set payout and pricing tiers we
+resolve your country from your network address using an
+operator-maintained network-range table (ASN data), the same table
+described in section 14. The country recorded on your Account at
+registration takes precedence; the table serves new Accounts and
+unpinned fallbacks. An address the table cannot map is treated as
+the middle tier, never the highest: unmapped traffic is unpriced,
+not penalized. The table is maintained by converting public
+GeoLite2 exports; coverage gaps are expected and fail open as
+described above. Country resolution never feeds advertising
+profiling (section 29) and is retained under the schedule in
+section 40.
+44. Shadow age classification. To evaluate an automated minor-
+likelihood classifier, recent message samples from Accounts that
+have been active may be scored by the classifier and the outcome
+recorded with its probability values and reason codes. These
+verdicts are recorded for evaluation, and most of them remain
+log-only. As of this version the classifier also acts on its
+high-confidence verdicts: when it concludes with high probability
+that the speaker is under 18, the Account enters the age-hold
+regime described in the Terms of Service (earning and bot creation
+frozen, chat and appeals open, heavier monitoring), exactly as it
+would on other corroborated signals. Lower-confidence verdicts stay
+log-only and can never affect an Account on their own. Explicit
+first-person statements that the speaker is under 18 continue to
+trigger the hold regime directly. Every hold remains reversible:
+release restores the Account, the fourteen-day clean-behavior
+auto-release stands, and the appeal path is unchanged. A reviewer
+sees the model's probabilities and reasons alongside the rest of
+the case. They exist so that a future
+classifier can be measured against real review outcomes before any
+automated action would ever be considered; any such action would be
+a material change described here first. Shadow verdicts follow the
+180-day retention of section 40, are covered by the profiling rights
+in section 20, and samples are drawn under the same message-scope
+limits as section 14 (player messages only, never character prose).
 `
 
-const policyAUP = `Acceptable Use Policy (v2026.5)
+const policyAUP = `Acceptable Use Policy (v2026.10)
 
 This Acceptable Use Policy ("AUP") is part of the Terms of Service
 and governs what you may do on and with the Dramatis service (the
@@ -706,7 +811,12 @@ misrepresent your age, use the Service while under 18, or help
 anyone else do so. Claiming to be a minor in your username, display
 name, or profile counts as a self-declaration and is treated as a
 breach under this AUP. Accounts found to belong to minors are
-suspended, with appeal.
+suspended, with appeal. Adults must not adopt minor personas
+in conversation either: roleplaying as a person under 18 is a
+violation of this Policy regardless of framing, disclosure, or
+fictional context, and corroborated persona use adds strikes under
+section 11.
+
 3. Automation and technical abuse. Do not automate abuse: no mass
 account creation, no credential stuffing, no rate-limit evasion, no
 scraping of other users' content, no forging of the computational
@@ -828,6 +938,15 @@ final decisions name their reasons; and appeal outcomes are
 communicated to the email on the Account. If an outcome you
 received does not name its reason, ask — the obligation to explain
 is part of this AUP.
+25. BYOK conduct. Routing turns through your own endpoint does not
+change what conduct is prohibited: this Policy applies to BYOK
+usage in full, and zero-log processing (Terms section 39) does not
+mean zero-accountability. Do not point your endpoint at infrastructure
+that attacks, probes, or harvests the Service or its users; do not
+use BYOK to automate abuse that the server models would have
+refused; and do not resell or share access obtained through your
+key. Endpoint misbehavior that harms the Service is interference
+under section 5.
 `
 
 type policiesResponse struct {

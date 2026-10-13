@@ -114,6 +114,48 @@ CREATE TABLE IF NOT EXISTS training_subjects (
     rotation    TEXT NOT NULL,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- Dataset builds (WS13 governance): versioned, reproducible snapshots
+-- over training_feedback. A run records its filter versions, per-stage
+-- counts, and a lineage hash, so any row can be traced to the exact
+-- rules that admitted it. Rows reference subjects only -- never
+-- accounts -- like everything else in this database.
+CREATE TABLE IF NOT EXISTS dataset_runs (
+    id                 UUID PRIMARY KEY,
+    created_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+    window_start       TIMESTAMPTZ NOT NULL,
+    window_end         TIMESTAMPTZ NOT NULL,
+    scrub_version      TEXT NOT NULL,
+    moderation_version TEXT NOT NULL,
+    langid_version     TEXT NOT NULL,
+    min_len            INT NOT NULL,
+    max_len            INT NOT NULL,
+    n_read             INT NOT NULL DEFAULT 0,
+    n_eligible         INT NOT NULL DEFAULT 0,
+    n_moderated        INT NOT NULL DEFAULT 0,
+    n_deduped          INT NOT NULL DEFAULT 0,
+    n_final            INT NOT NULL DEFAULT 0,
+    lineage_hash       TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS dataset_rows (
+    run_id       UUID NOT NULL REFERENCES dataset_runs(id) ON DELETE CASCADE,
+    subject      TEXT NOT NULL,
+    rating       SMALLINT NOT NULL,
+    reasons      TEXT[] NOT NULL DEFAULT '{}',
+    taken_text   TEXT NOT NULL,
+    rejected_text TEXT,
+    lang         TEXT NOT NULL DEFAULT 'unknown',
+    lang_conf    DOUBLE PRECISION NOT NULL DEFAULT 0,
+    text_hash    TEXT NOT NULL,
+    near_dup_of  TEXT,
+    moderation   TEXT NOT NULL DEFAULT 'pass',
+    mod_reasons  TEXT[] NOT NULL DEFAULT '{}',
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (run_id, text_hash)
+);
+
+CREATE INDEX IF NOT EXISTS dataset_rows_run ON dataset_rows (run_id);
 `
 
 // Migrate applies the training schema. Safe to call repeatedly.
@@ -299,6 +341,13 @@ func (s *Store) PurgeSubject(ctx context.Context, subject string) (int64, error)
 	if _, err := s.pool.Exec(ctx, `DELETE FROM training_consent_events WHERE subject = $1`, subject); err != nil {
 		return removed, fmt.Errorf("purge training consent: %w", err)
 	}
+	// Dataset rows hold the same subject's text: erasure that stops
+	// here would leave training copies behind. (Runs keep their
+	// counts; the manifest then describes rows that no longer exist,
+	// which is the honest record of a deletion.)
+	if _, err := s.pool.Exec(ctx, `DELETE FROM dataset_rows WHERE subject = $1`, subject); err != nil {
+		return removed, fmt.Errorf("purge dataset rows: %w", err)
+	}
 	if _, err := s.pool.Exec(ctx, `DELETE FROM training_subjects WHERE subject = $1`, subject); err != nil {
 		return removed, fmt.Errorf("purge training subject: %w", err)
 	}
@@ -314,4 +363,23 @@ func newUUID() string {
 	b[8] = (b[8] & 0x3f) | 0x80
 	h := hex.EncodeToString(b[:])
 	return h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:32]
+}
+
+// ConsentStateAt returns the eligibility snapshot in force at instant
+// `at`: the latest consent event at or before that time. Dataset
+// builds use this (never the latest snapshot) so eligibility reflects
+// the world when the row was captured.
+func (s *Store) ConsentStateAt(ctx context.Context, subject string, at time.Time) (consented bool, version string, ageVerified bool, err error) {
+	err = s.pool.QueryRow(ctx,
+		`SELECT consented, coalesce(version,''), age_verified
+		   FROM training_consent_events WHERE subject = $1 AND created_at <= $2
+		  ORDER BY created_at DESC LIMIT 1`, subject, at).
+		Scan(&consented, &version, &ageVerified)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, "", false, ErrNotFound
+	}
+	if err != nil {
+		return false, "", false, fmt.Errorf("training consent-at read: %w", err)
+	}
+	return consented, version, ageVerified, nil
 }

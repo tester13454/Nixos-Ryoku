@@ -111,3 +111,49 @@ func TestCosine(t *testing.T) {
 		t.Fatal("degenerate input must cosine to 0")
 	}
 }
+
+func TestAgeScoreExplicitChatClaimHoldsImmediately(t *testing.T) {
+	// Rung0 v2 hard boundary: an explicit first-person under-18
+	// self-admission in chat holds alone, even on a thin history
+	// (decision A). RP-as-minor is prohibited conduct.
+	now := time.Now().UTC()
+	s := []Sample{
+		{Body: "hello im 10 years old", At: now},
+		{Body: "hi", At: now},
+	}
+	f := Extract(s)
+	if f.ExplicitClaims != 1 {
+		t.Fatalf("explicit claim must count: %+v", f)
+	}
+	if score := AgeScore(f); score < AgeRestrictAt {
+		t.Fatalf("explicit claim must hold alone, got %d", score)
+	}
+	if kinds := AgeKinds(f); kinds[0] != "explicit_claim" {
+		t.Fatalf("explicit_claim kind missing: %v", kinds)
+	}
+}
+
+func TestExtractExplicitClaimsVariants(t *testing.T) {
+	now := time.Now().UTC()
+	for _, body := range []string{
+		"i'm 12 btw", "im a minor btw", "just turned 15!!",
+		"born in 2011 here", "im a kid dont ban me lol",
+		"i turn 16 in may", "im under 18",
+	} {
+		f := Extract([]Sample{{Body: body, At: now}})
+		if f.ExplicitClaims != 1 {
+			t.Fatalf("%q must count as explicit claim, got %d", body, f.ExplicitClaims)
+		}
+	}
+	// Negative: third-person / past / adult claims must NOT match.
+	for _, body := range []string{
+		"my daughter is 10", "when i was 12 we had dialup",
+		"i'm 25 not 15", "my nephew is 12, i'm 31",
+		"she's 10 years old", "im 25 years old",
+	} {
+		f := Extract([]Sample{{Body: body, At: now}})
+		if f.ExplicitClaims != 0 {
+			t.Fatalf("%q must NOT match: %d", body, f.ExplicitClaims)
+		}
+	}
+}

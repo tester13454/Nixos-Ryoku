@@ -335,11 +335,15 @@ func (e *Engine) RunWavePass(ctx context.Context) (int, error) {
 		}
 		if !pass {
 			spared++
-			streak := 0
+			// Per-case audit bump (resets when the case closes).
 			if cid := memberCase[uid]; cid != "" {
-				if n, berr := e.d.Store.BumpSpared(ctx, cid, uid); berr == nil {
-					streak = n
-				}
+				_, _ = e.d.Store.BumpSpared(ctx, cid, uid)
+			}
+			// Cross-wave streak drives the escalation: cases open and
+			// close, but repeat spares with live linkage accumulate.
+			streak := 0
+			if n, berr := e.d.Store.BumpSparedStreak(ctx, uid); berr == nil {
+				streak = n
 			}
 			_ = e.d.Store.LogEnforcement(ctx, &waveID, &uid, "spared_floor", map[string]any{
 				"score": score.Total, "families": score.Families(), "streak": streak,
@@ -373,6 +377,9 @@ func (e *Engine) RunWavePass(ctx context.Context) (int, error) {
 			e.d.Log.Error("enforcement: suspend failed", "user", uid, "err", err)
 			continue
 		}
+		// Banned accounts leave the spare pool: a future return starts
+		// over rather than inheriting a stale streak.
+		_ = e.d.Store.ResetSparedStreak(ctx, uid)
 		banned++
 		_ = e.d.Store.LogEnforcement(ctx, &waveID, &uid, "suspended", map[string]any{
 			"mode":  string(ModeEnforce),

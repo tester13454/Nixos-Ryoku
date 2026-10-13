@@ -1,7 +1,7 @@
 // Package pooling implements K-anonymity behavior aggregation.
 //
 // The privacy property this package exists for is stated in the Privacy
-// Policy (v2026.5, sections on aggregate pools): once observations enter a
+// Policy (v2026.10, sections on aggregate pools): once observations enter a
 // pool, the pool holds only statistical aggregates. There is no column,
 // key, or side table mapping a pool back to the accounts that contributed
 // to it, and callers must not add one. Irreversibility is a property of

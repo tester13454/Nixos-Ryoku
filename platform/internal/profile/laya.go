@@ -100,10 +100,16 @@ func LayaQuestions() map[string]retrieval.Question {
 // (scripts/age/baseline.py EXPLICIT_MINOR); keep the two in step.
 var explicitMinorClaim = regexp.MustCompile(`(?i)\bi\s*(?:['’]?\s*m|am)\s+(9|1[0-7])\b` +
 	`|\bi\s*(?:['’]?\s*m|am)\s+a\s+minor\b` +
-	`\bborn\s+in\s+20(09|1\d|2[0-6])\b` +
-	`\bi\s*turn\s+(9|1[0-7])\b` +
-	`\bjust\s+turned\s+(9|1[0-7])\b` +
-	`\b(9|1[0-7])\s*(yrs|yo|years old)\b`)
+	`|\bi\s*(?:['’]?\s*m|am)\s+(?:still\s+)?a\s+kid\b` +
+	`|\bi\s*(?:['’]?\s*m|am)\s+under\s*18\b` +
+	`|\bborn\s+in\s+20(09|1\d|2[0-6])\b` +
+	`|\bi\s*turn\s+(9|1[0-7])\b` +
+	// "just turned 15" is first-person chat register; a rare
+	// third-parent phrasing ("my daughter just turned 15") can false-hold,
+	// which is bounded: restriction is reversible (14-day clean
+	// auto-release) and the reviewer sees the full sample.
+	`|\bjust\s+turned\s+(9|1[0-7])\b` +
+	`|\bi\s*(?:['’]?\s*m|am)\s+(9|1[0-7])\s*(?:yrs|yo|years old)\b`)
 
 // fictionMarkers suggest the age claim may belong to a character, not
 // the speaker. Weak list on purpose: presence only adds a reason code,

@@ -29,8 +29,9 @@ type Sample struct {
 // counts are raw. JSON-safe by construction (stored in account_profiles).
 type Features struct {
 	Messages       int     `json:"messages"`
+	ExplicitClaims int     `json:"explicit_claims"` // first-person under-18 self-admissions in chat
 	AvgLen         float64 `json:"avg_len"`
-	ShortRatio     float64 `json:"short_ratio"`     // <=20 chars
+	ShortRatio     float64 `json:"short_ratio"` // <=20 chars
 	UniqueRatio    float64 `json:"unique_ratio"`    // distinct/total tokens
 	CapsRatio      float64 `json:"caps_ratio"`      // uppercase letters/letters
 	PunctPer100    float64 `json:"punct_per_100"`   // ?! per 100 chars
@@ -126,6 +127,13 @@ func Extract(samples []Sample) Features {
 				f.BirthdayHits++
 				break
 			}
+		}
+		// Explicit first-person under-18 self-admission in chat (rung0
+		// v2, hard-boundary policy): the highest-precision single
+		// signal. Fiction markers do NOT clear it -- RP-as-minor is
+		// prohibited conduct, so the claim counts either way.
+		if explicitMinorClaim.MatchString(body) {
+			f.ExplicitClaims++
 		}
 	}
 	f.AvgLen = float64(totalLen) / float64(n)

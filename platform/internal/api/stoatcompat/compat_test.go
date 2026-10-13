@@ -44,6 +44,8 @@ type fakeStore struct {
 	affinity   map[string]map[string]float64      // user id -> key -> score
 	served     map[string]int                     // user id -> cards served
 	strikes    map[string]int                     // user id -> strike count
+	isTest     map[string]bool                    // user id -> operator immunity tag
+	enforceLog []string                           // enforcement-log actions, in order
 }
 
 func newFakeStore() *fakeStore {
@@ -655,9 +657,22 @@ func TestWebSocketRejects(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	if _, _, err := websocket.Dial(ctx, base+"?format=json&token=bogus", nil); err == nil {
-		t.Fatal("bad token should fail the handshake")
+	// A bogus token completes the handshake and is rejected inside the
+	// protocol with an InvalidSession Error frame (see
+	// TestWebSocketRevokedTokenGetsInvalidSessionFrame for the why).
+	ws, _, err := websocket.Dial(ctx, base+"?format=json&token=bogus", nil)
+	if err != nil {
+		t.Fatalf("bad token dial must succeed: %v", err)
 	}
+	defer ws.Close(websocket.StatusNormalClosure, "")
+	_, raw, err := ws.Read(ctx)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if !strings.Contains(string(raw), "InvalidSession") {
+		t.Fatalf("expected InvalidSession frame, got: %s", raw)
+	}
+
 	if _, _, err := websocket.Dial(ctx, base+"?format=msgpack&token=x", nil); err == nil {
 		t.Fatal("non-json format should fail the handshake")
 	}
@@ -700,5 +715,126 @@ func TestCharacterlessRoomStaysUsable(t *testing.T) {
 	}
 	if ch["name"] != "Old notes" {
 		t.Fatalf("legacy room keeps its title, got %v", ch["name"])
+	}
+}
+
+// A revoked/unknown session token must be rejected INSIDE the websocket
+// protocol (an InvalidSession Error frame), never as an HTTP handshake
+// 401: a handshake rejection reaches the client as a generic socket
+// error, which its lifecycle reads as TemporaryFailure — the endless
+// reconnect loop that strands a suspended user on the connecting
+// screen with no path back to login.
+func TestWebSocketRevokedTokenGetsInvalidSessionFrame(t *testing.T) {
+	st := newFakeStore()
+	u := seedUser(t, st)
+	seedWorld(st, u)
+	f := newTestFacade(st)
+	srv := serveFacade(f)
+	defer srv.Close()
+
+	sess := login(t, srv, `{"email":"ada@example.com","password":"correct-horse"}`)
+	// Revoke every session server-side, mirroring suspension.
+	if _, err := st.DeleteSessionsForUser(context.Background(), u.ID); err != nil {
+		t.Fatalf("revoke: %v", err)
+	}
+
+	wsURL := "ws://" + strings.TrimPrefix(srv.URL, "http://") +
+		"/api/stoat/events?format=json&token=" + sess["token"].(string)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	ws, _, err := websocket.Dial(ctx, wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial must succeed (rejection happens in-protocol): %v", err)
+	}
+	defer ws.Close(websocket.StatusNormalClosure, "")
+
+	_, raw, err := ws.Read(ctx)
+	if err != nil {
+		t.Fatalf("read error frame: %v", err)
+	}
+	var frame struct {
+		Type string `json:"type"`
+		Data struct {
+			Type string `json:"type"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &frame); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if frame.Type != "Error" || frame.Data.Type != "InvalidSession" {
+		t.Fatalf("expected Error/InvalidSession frame, got: %s", raw)
+	}
+}
+
+// A live token on a suspended account gets the same frame treatment.
+func TestWebSocketSuspendedUserGetsInvalidSessionFrame(t *testing.T) {
+	st := newFakeStore()
+	u := seedUser(t, st)
+	seedWorld(st, u)
+	f := newTestFacade(st)
+	srv := serveFacade(f)
+	defer srv.Close()
+
+	sess := login(t, srv, `{"email":"ada@example.com","password":"correct-horse"}`)
+	if err := st.SetSuspended(context.Background(), u.ID, true); err != nil {
+		t.Fatalf("suspend: %v", err)
+	}
+
+	wsURL := "ws://" + strings.TrimPrefix(srv.URL, "http://") +
+		"/api/stoat/events?format=json&token=" + sess["token"].(string)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	ws, _, err := websocket.Dial(ctx, wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer ws.Close(websocket.StatusNormalClosure, "")
+
+	_, raw, err := ws.Read(ctx)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if !strings.Contains(string(raw), "InvalidSession") {
+		t.Fatalf("expected InvalidSession frame, got: %s", raw)
+	}
+}
+
+// Both doors must refuse test accounts identically: the facade used to
+// lack the choke, so it would ban accounts the first party spared.
+func TestFacadeSuspendRefusesTestAccount(t *testing.T) {
+	st := newFakeStore()
+	u := seedUser(t, st)
+	f := newTestFacade(st)
+	st.SetTestAccount(u.ID, true)
+
+	f.suspend(context.Background(), u.ID, "iphash-x", "underage_self_report")
+	if u.Suspended {
+		t.Fatal("facade must not suspend test accounts")
+	}
+	found := false
+	for _, a := range st.enforceLog {
+		if a == "test_account_would_suspend" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("refusal must be logged: %v", st.enforceLog)
+	}
+}
+
+// Facade suspend happy path still bans, flags linkage, and files the
+// appeal receipt (devices nil here: the ban/IP/flag chain is covered
+// by the first-party integration test with a real devices store).
+func TestFacadeSuspendHappyPath(t *testing.T) {
+	st := newFakeStore()
+	u := seedUser(t, st)
+	f := newTestFacade(st)
+
+	f.suspend(context.Background(), u.ID, "iphash-y", "underage_self_report")
+	if !u.Suspended {
+		t.Fatal("facade must suspend normal accounts")
+	}
+	if !u.CoinEarningBlocked {
+		t.Fatal("facade must block earning")
 	}
 }

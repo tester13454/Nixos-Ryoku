@@ -730,3 +730,22 @@ func (f *fakeStore) SetCompatSetting(_ context.Context, _ string, key string, re
 	}
 	return nil
 }
+
+// Test-immunity + audit fakes: per-user test tags and an enforcement log.
+func (f *fakeStore) IsTestAccount(_ context.Context, userID string) (bool, error) {
+	return f.isTest[userID], nil
+}
+
+func (f *fakeStore) SetTestAccount(userID string, v bool) {
+	if f.isTest == nil {
+		f.isTest = map[string]bool{}
+	}
+	f.isTest[userID] = v
+}
+
+func (f *fakeStore) LogEnforcement(_ context.Context, _ *string, _ *string, action string, _ map[string]any) error {
+	f.enforceLog = append(f.enforceLog, action)
+	return nil
+}
+
+func (f *fakeStore) SetSuspendedIP(_ context.Context, _ string, _ string) error { return nil }

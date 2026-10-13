@@ -44,6 +44,7 @@ type CompatStore interface {
 	// Narrow on purpose — the facade can record and enforce, never audit.
 	RecordStrike(ctx context.Context, userID, reason string) (int, error)
 	SetSuspended(ctx context.Context, userID string, suspended bool) error
+	SetSuspendedIP(ctx context.Context, userID, ipHash string) error
 	DeleteSessionsForUser(ctx context.Context, userID string) (int64, error)
 	SetAttestation(ctx context.Context, userID string, score int, blocked bool, flagsJSON string) error
 	// Suspension-audit surface: the facade's own suspend path files the
@@ -54,6 +55,10 @@ type CompatStore interface {
 	FlagsForUser(ctx context.Context, userID string, since time.Time) ([]flags.Flag, error)
 	RecordFlag(ctx context.Context, f flags.Flag) error
 	RecordAppealWithRef(ctx context.Context, userID string, waveID, caseID *string) (string, error)
+	// Test-account immunity + audit parity with the first-party door:
+	// the facade refuses test accounts exactly like suspendAccount.
+	IsTestAccount(ctx context.Context, userID string) (bool, error)
+	LogEnforcement(ctx context.Context, waveID, userID *string, action string, reasons map[string]any) error
 	// Quarantine surface: the facade evaluates the same ingress gate and
 	// enforces the same pending-session restriction as the first party.
 	CreateQuarantine(ctx context.Context, userID, sessionTokenHash, deviceHash, subnetHash, ipHash, userAgent, ja3, ja4 string, buckets map[string]string) error

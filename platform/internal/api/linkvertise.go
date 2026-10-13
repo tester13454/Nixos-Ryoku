@@ -338,6 +338,9 @@ func (s *Server) creditLVReward(r *http.Request, userID, sessionToken string, co
 	if err != nil {
 		return 0, 0, err
 	}
+	// A top-up is a top-up whatever the source: over-quota balances
+	// recover the moment they can afford to.
+	s.maybeRecoverOverage(r.Context(), userID)
 	s.trackLVEvent(r.Context(), userID, "linkvertise_completed", map[string]any{
 		"coins": payout, "balance": balance,
 	})

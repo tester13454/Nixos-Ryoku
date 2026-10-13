@@ -110,6 +110,12 @@ func (s *Server) handleGrantAppeal(w http.ResponseWriter, r *http.Request, revie
 					_ = s.devices.UnbanIP(ctx, h)
 				}
 			}
+			// Plus the exact suspend-time peer IP (recorded at ban
+			// time; a differing peer IP otherwise lingers banned).
+			if sip, serr := s.store.SuspendedIP(ctx, a.UserID); serr == nil && sip != "" {
+				_ = s.devices.UnbanIP(ctx, sip)
+				_ = s.store.SetSuspendedIP(ctx, a.UserID, "")
+			}
 		}
 	}
 	if err := s.store.UpdateAppealStatus(ctx, id, "granted", reviewer.ID, reason); err != nil {

@@ -230,9 +230,17 @@ func run() error {
 		ConnContext:       tlsfp.ConnContextFunc,
 	}
 
-	// Weekly behavior pooling (Privacy Policy v2026.5 §36): aggregates
+	// Weekly behavior pooling (Privacy Policy v2026.10 §36): aggregates
 	// only, K>=10, no identity ever written. Analytics job — fail-open.
 	go pooling.Run(ctx, st, cfg.TokenSecret, log)
+
+	// Governed dataset builds (WS13): versioned snapshots over
+	// consented training captures with lineage, moderation filtering,
+	// dedupe, and language ID. Subjects only, never accounts.
+	// Fail-open like pooling; a failed build only logs.
+	if trainingStore != nil {
+		go training.Run(ctx, trainingStore, log)
+	}
 
 	// Macro-pattern claim scoring: sweep expired telemetry, score every
 	// recent claimant's 90-day cadence, flag rigid or burn-heavy accounts
@@ -257,7 +265,15 @@ func run() error {
 	// to heuristic-only profiling. Wire after New like the embedder.
 	if cfg.AgeClassURL != "" {
 		peng.SetShadow(retrieval.NewAgeClassifier(cfg.AgeClassURL, cfg.RetrievalTimeout))
-		log.Info("age shadow classifier configured", "url", cfg.AgeClassURL)
+		if cfg.AgeModelEnforce {
+			// Released from shadow per Privacy v2026.10 §44: published
+			// before enabling. High-confidence verdicts hold; mid band
+			// flags; rest log-only.
+			peng.SetAgeModelEnforce(true)
+			log.Info("age classifier ENFORCING (v2026.10 §44)", "url", cfg.AgeClassURL)
+		} else {
+			log.Info("age shadow classifier configured (log-only)", "url", cfg.AgeClassURL)
+		}
 	}
 	// Hold lifecycle callbacks into the API layer: the review copy
 	// needs the review store + device hashes, and the SLA clock needs
@@ -296,6 +312,37 @@ func run() error {
 		Host: cfg.SMTPHost, Port: cfg.SMTPPort,
 		Username: cfg.SMTPUser, Password: cfg.SMTPPass, From: cfg.SMTPFrom,
 	}, log).Run(ctx)
+
+	// Memory subscription sweeper: renew covered overage windows,
+	// start grace + billing prompts on shortfall, trim past-grace
+	// accounts to quota. Hourly like enforcement; per-account errors
+	// skip, never abort. Fail-open: billing must never take down chat.
+	go func() {
+		run := func() {
+			renewed, graced, trimmed, freed, err := st.SweepMemorySubs(ctx,
+				cfg.MemoryQuotaBytes, cfg.MemoryOverageBlock, cfg.MemoryOveragePrice,
+				72*time.Hour)
+			if err != nil {
+				log.Warn("memory sweep failed", "error", err)
+				return
+			}
+			if renewed+graced+trimmed > 0 {
+				log.Info("memory sweep", "renewed", renewed, "graced", graced,
+					"trimmed", trimmed, "freed_bytes", freed)
+			}
+		}
+		run()
+		t := time.NewTicker(time.Hour)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				run()
+			}
+		}
+	}()
 
 	// Enforcement v2 waves: score flags → grow case rosters → execute
 	// due waves. Runs at startup and hourly (waves fire on their own

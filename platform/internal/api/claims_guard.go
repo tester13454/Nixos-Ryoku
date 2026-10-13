@@ -61,3 +61,24 @@ func (s *Server) claimAnomalyHold(ctx context.Context, userID string) bool {
 func writeAnomalyHold(w http.ResponseWriter) {
 	openAIErr(w, http.StatusUnprocessableEntity, anomalyHoldMessage, "anomaly_detected")
 }
+
+// maybeRecoverOverage sweeps one account's memory subscription after
+// any coin credit: the moment a graced balance reaches the price, the
+// debit fires and the hold lifts without waiting for the hourly
+// sweeper. Best-effort and silent by design: a billing sweep must
+// never fail the credit it follows.
+func (s *Server) maybeRecoverOverage(ctx context.Context, userID string) {
+	bytes, err := s.store.MemoryUsage(ctx, userID)
+	if err != nil || bytes <= s.cfg.MemoryQuotaBytes {
+		return
+	}
+	ok, err := s.store.MemoryOverageCharge(ctx, userID, bytes,
+		s.cfg.MemoryQuotaBytes, s.cfg.MemoryOverageBlock, s.cfg.MemoryOveragePrice)
+	if err != nil {
+		s.log.Warn("overage auto-take failed", "error", err, "user", userID)
+		return
+	}
+	if ok {
+		s.log.Info("overage auto-take succeeded", "user", userID)
+	}
+}

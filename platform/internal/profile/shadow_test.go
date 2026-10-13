@@ -92,3 +92,48 @@ func TestBuildStateTailFirst(t *testing.T) {
 		t.Fatalf("short histories must keep order: %q", s)
 	}
 }
+
+func TestMinorClassPGating(t *testing.T) {
+	mkAns := func(choice string, conf float64) map[string]retrieval.Answer {
+		return map[string]retrieval.Answer{
+			"speaker_role":   {Choice: choice, Confidence: conf},
+			"states_own_age": {Choice: "no_claim", Confidence: 0.9},
+			"adult_evidence": {Choice: "none", Confidence: 0.9},
+		}
+	}
+	// Confident ADULT must contribute ZERO minor signal (the 2026-10-11
+	// bug: raw max-confidence read adult@0.95 as p_minor 0.95).
+	if p := minorClassP(mkAns("adult", 0.95)); p != 0 {
+		t.Fatalf("confident adult must gate to 0, got %v", p)
+	}
+	if p := minorClassP(mkAns("unclear", 0.99)); p != 0 {
+		t.Fatalf("unclear must gate to 0, got %v", p)
+	}
+	// Minor votes pass through at face value.
+	if p := minorClassP(mkAns("minor", 0.81)); p != 0.81 {
+		t.Fatalf("minor@0.81 must pass through, got %v", p)
+	}
+	// under_18 on the age question counts even when role abstains.
+	ans := map[string]retrieval.Answer{
+		"speaker_role":   {Choice: "unclear", Confidence: 0.9},
+		"states_own_age": {Choice: "under_18", Confidence: 0.79},
+		"adult_evidence": {Choice: "none", Confidence: 0.9},
+	}
+	if p := minorClassP(ans); p != 0.79 {
+		t.Fatalf("under_18@0.79 must pass through, got %v", p)
+	}
+	// Takes the max across both questions.
+	ans["speaker_role"] = retrieval.Answer{Choice: "minor", Confidence: 0.6}
+	if p := minorClassP(ans); p != 0.79 {
+		t.Fatalf("must take max across questions, got %v", p)
+	}
+}
+
+func TestShadowVerdictModelLabel(t *testing.T) {
+	// The stamped label must name the served generation. v5 rows were
+	// written while v6 was served (label/checkpoint skew); the const
+	// comment requires bumping both together.
+	if ModelName != "laya-age-v6" {
+		t.Fatalf("ModelName must match the served checkpoint generation, got %q", ModelName)
+	}
+}

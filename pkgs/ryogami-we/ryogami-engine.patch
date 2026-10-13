@@ -215,10 +215,10 @@ index 569f9f0e..f410219a 100644
  	d.rescan(true)
 diff --git a/daemon/engine.go b/daemon/engine.go
 new file mode 100644
-index 00000000..214b04e1
+index 00000000..2fcef268
 --- /dev/null
 +++ b/daemon/engine.go
-@@ -0,0 +1,860 @@
+@@ -0,0 +1,919 @@
 +package main
 +
 +// The Wallpaper Engine scene provider: scene (and detected web) Workshop
@@ -545,6 +545,17 @@ index 00000000..214b04e1
 +// sibling plus the normalized scene.json. "" when unusable.
 +func ensureEngineDir(dir, assetsDir string) string {
 +	_ = assetsDir
++	// Prefer a manually repaired copy (we-patch-scenes): full real-file
++	// extraction including nested fixes the overlay path may not cover.
++	// Stale copies (older than the workshop pkg) fall through to the overlay.
++	if id := sceneID(dir); id != "" {
++		manual := filepath.Join(cacheHome(), "wallpaper-engine-patched", id)
++		if fileExists(filepath.Join(manual, "scene.json")) && fileExists(filepath.Join(manual, "project.json")) {
++			if newerThan(manual, filepath.Join(dir, "scene.pkg")) {
++				return manual
++			}
++		}
++	}
 +	sj := filepath.Join(dir, "scene.json")
 +	raw, err := os.ReadFile(sj)
 +	if err != nil {
@@ -608,18 +619,46 @@ index 00000000..214b04e1
 +	if blob, err := os.ReadFile(filepath.Join(dir, "project.json")); err == nil {
 +		_ = os.WriteFile(filepath.Join(out, "project.json"), blob, 0o644)
 +	}
++	// 4. Nested repair: strict parsers (the backend's) reject trailing
++	// commas in effect/material/model files too. Normalize any JSON that
++	// only parses after stripping them; clean files stay byte-identical.
++	_ = filepath.Walk(out, func(p string, fi os.FileInfo, err error) error {
++		if err != nil || fi.IsDir() || !strings.HasSuffix(strings.ToLower(fi.Name()), ".json") {
++			return nil
++		}
++		blob, err := os.ReadFile(p)
++		if err != nil {
++			return nil
++		}
++		var probe interface{}
++		if json.Unmarshal(blob, &probe) == nil {
++			return nil
++		}
++		if fixed := trailingCommaRe.ReplaceAll(blob, []byte("$1")); json.Unmarshal(fixed, &probe) == nil {
++			_ = os.Remove(p)
++			if err := os.WriteFile(p, fixed, 0o644); err == nil {
++				fmt.Fprintf(os.Stderr, "ryogami: engine normalized %s\n", p)
++			}
++		}
++		return nil
++	})
 +	return out
 +}
 +
 +// copyPath copies a file or directory tree (real bytes, no symlinks).
-+// Existing destinations are removed first so stale overlay symlinks can
-+// never redirect a write into the original workshop files.
++// Stale overlay symlinks are removed first so a write can never follow one
++// into the original workshop files; directories merge (an overlay subdir may
++// already hold pkg-extracted files the sidecar tree must not wipe).
 +func copyPath(src, dst string) error {
 +	st, err := os.Stat(src)
 +	if err != nil {
 +		return err
 +	}
-+	_ = os.RemoveAll(dst)
++	if dstSt, err := os.Lstat(dst); err == nil {
++		if dstSt.Mode()&os.ModeSymlink != 0 || !dstSt.IsDir() {
++			_ = os.RemoveAll(dst)
++		}
++	}
 +	if !st.IsDir() {
 +		blob, err := os.ReadFile(src)
 +		if err != nil {
@@ -661,6 +700,26 @@ index 00000000..214b04e1
 +		return 0
 +	}
 +	return st.ModTime().Unix()
++}
++
++// newerThan reports whether every file under dir is at least as new as ref
++// (used to reject stale manual repair caches).
++func newerThan(dir, ref string) bool {
++	rm, err := os.Stat(ref)
++	if err != nil {
++		return true
++	}
++	ok := true
++	_ = filepath.Walk(dir, func(p string, fi os.FileInfo, err error) error {
++		if err != nil || fi.IsDir() {
++			return nil
++		}
++		if fi.ModTime().Before(rm.ModTime()) {
++			ok = false
++		}
++		return nil
++	})
++	return ok
 +}
 +
 +// engineCacheDir is the normalized-scene overlay root.
@@ -1081,10 +1140,10 @@ index 00000000..214b04e1
 +}
 diff --git a/daemon/engine_test.go b/daemon/engine_test.go
 new file mode 100644
-index 00000000..05e0b2d5
+index 00000000..6dfb15bf
 --- /dev/null
 +++ b/daemon/engine_test.go
-@@ -0,0 +1,550 @@
+@@ -0,0 +1,663 @@
 +package main
 +
 +import (
@@ -1633,6 +1692,119 @@ index 00000000..05e0b2d5
 +	slots := liveSlots()
 +	if len(slots) != 2 || slots[0] != "DP-2" || slots[1] != "HDMI-A-1" {
 +		t.Fatalf("IPC fallback slots = %v", slots)
++	}
++}
++
++// pkgParse handles the v0012 packed layout too (no name padding, data
++// sequential from the table end) — same code path as v0024.
++func TestPkgParseV0012(t *testing.T) {
++	var head []byte
++	putU32 := func(v uint32) {
++		head = append(head, byte(v), byte(v>>8), byte(v>>16), byte(v>>24))
++	}
++	putStr := func(s string) {
++		putU32(uint32(len(s)))
++		head = append(head, s...)
++	}
++	scene := []byte(`{"objects":[],"general":{"orthogonalprojection":{"auto":true}}}`)
++	model := []byte(`{"material":"x"}`)
++	putStr("PKGV0012")
++	putU32(2)
++	putStr("scene.json")
++	putU32(0)
++	putU32(uint32(len(scene)))
++	putStr("models/m.json")
++	putU32(uint32(len(scene)))
++	putU32(uint32(len(model)))
++	blob := append(head, scene...)
++	blob = append(blob, model...)
++	f := filepath.Join(t.TempDir(), "scene.pkg")
++	if err := os.WriteFile(f, blob, 0o644); err != nil {
++		t.Fatal(err)
++	}
++	if got := pkgSceneJSON(f); string(got) != string(scene) {
++		t.Fatalf("v0012 extract = %q", got)
++	}
++}
++
++// ensureEngineDir prefers a fresh manual repair cache over building an overlay.
++func TestEnsureEngineDirPrefersManualCache(t *testing.T) {
++	root := t.TempDir()
++	t.Setenv("XDG_CACHE_HOME", filepath.Join(root, "cache"))
++	t.Setenv("HOME", root)
++	src := filepath.Join(root, "ws", "444")
++	if err := os.MkdirAll(src, 0o755); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.WriteFile(filepath.Join(src, "scene.pkg"), []byte("x"), 0o644); err != nil {
++		t.Fatal(err)
++	}
++	manual := filepath.Join(root, "cache", "wallpaper-engine-patched", "444")
++	if err := os.MkdirAll(manual, 0o755); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.WriteFile(filepath.Join(manual, "scene.json"), []byte(`{}`), 0o644); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.WriteFile(filepath.Join(manual, "project.json"), []byte(`{}`), 0o644); err != nil {
++		t.Fatal(err)
++	}
++	// Touch manual files newer than the pkg so the freshness gate passes.
++	now := time.Now().Add(time.Minute)
++	for _, f := range []string{"scene.json", "project.json"} {
++		if err := os.Chtimes(filepath.Join(manual, f), now, now); err != nil {
++			t.Fatal(err)
++		}
++	}
++	if out := ensureEngineDir(src, ""); out != manual {
++		t.Fatalf("expected manual cache, got %q", out)
++	}
++}
++
++// Nested repair: a trailing comma in an effect file is normalized in the
++// overlay while clean files stay byte-identical.
++func TestEnsureEngineDirNestedRepair(t *testing.T) {
++	root := t.TempDir()
++	t.Setenv("XDG_CACHE_HOME", filepath.Join(root, "cache"))
++	t.Setenv("HOME", root)
++	src := filepath.Join(root, "ws", "555")
++	if err := os.MkdirAll(filepath.Join(src, "effects"), 0o755); err != nil {
++		t.Fatal(err)
++	}
++	var head []byte
++	putU32 := func(v uint32) {
++		head = append(head, byte(v), byte(v>>8), byte(v>>16), byte(v>>24))
++	}
++	putStr := func(s string) {
++		putU32(uint32(len(s)))
++		head = append(head, s...)
++	}
++	scene := []byte(`{"objects":[{"id":1,"padding":"2 2"}],"general":{}}`)
++	effect := []byte("{\n\"a\": 1,\n}\n")
++	putStr("PKGV0024")
++	putU32(2)
++	putStr("scene.json")
++	putU32(0)
++	putU32(uint32(len(scene)))
++	putStr("effects/e.json")
++	putU32(uint32(len(scene)))
++	putU32(uint32(len(effect)))
++	blob := append(head, scene...)
++	blob = append(blob, effect...)
++	if err := os.WriteFile(filepath.Join(src, "scene.pkg"), blob, 0o644); err != nil {
++		t.Fatal(err)
++	}
++	out := ensureEngineDir(src, "")
++	if out == "" {
++		t.Fatal("expected overlay dir")
++	}
++	fixed, err := os.ReadFile(filepath.Join(out, "effects", "e.json"))
++	if err != nil {
++		t.Fatal(err)
++	}
++	var probe interface{}
++	if err := json.Unmarshal(fixed, &probe); err != nil {
++		t.Fatalf("nested file not repaired: %v", err)
 +	}
 +}
 diff --git a/daemon/process.go b/daemon/process.go

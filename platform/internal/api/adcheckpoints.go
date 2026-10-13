@@ -196,6 +196,7 @@ func (s *Server) handleCompleteCheckpoint(w http.ResponseWriter, r *http.Request
 		balance = bal
 		awarded = payout
 		s.recordClaim(ctx, u.ID, store.ClaimFlowCheckpoint, store.ClaimCompleted, "", s.claimIPHash(r), cpID)
+		s.maybeRecoverOverage(ctx, u.ID)
 	}
 
 	var budget int

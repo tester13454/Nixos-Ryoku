@@ -291,7 +291,7 @@ func (s *Server) handleDataExport(w http.ResponseWriter, r *http.Request, u *dom
 	}
 	out["data_requests"] = requests
 
-	// Privacy Policy v2026.5 §37: the export must state which pool
+	// Privacy Policy v2026.10 §37: the export must state which pool
 	// categories the account may have contributed to. Pools themselves are
 	// deliberately absent — they are not personal data and hold no
 	// per-account mapping (see internal/pooling), so there is nothing to
@@ -306,7 +306,7 @@ func (s *Server) handleDataExport(w http.ResponseWriter, r *http.Request, u *dom
 			"attributed back to you, and they are not part of this export.",
 		"k_threshold":       pooling.MinK,
 		"bucket_vocabulary": []string{"device class", "platform family", "coarse region"},
-		"policy_reference":  "Privacy Policy v2026.5, sections 36-37",
+		"policy_reference":  "Privacy Policy v2026.10, sections 36-37",
 	}
 
 	w.Header().Set("Content-Disposition", `attachment; filename="dramatis-data.json"`)

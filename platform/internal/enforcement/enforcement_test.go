@@ -2,6 +2,7 @@ package enforcement
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -18,6 +19,7 @@ type fakeCaseStore struct {
 	nextID     int
 	deletedMem []string
 	spared     map[string]int
+	streaks    map[string]int // user -> cross-wave spare streak
 	suspended  map[string]bool
 }
 
@@ -422,4 +424,192 @@ func TestExecutionSweepSparesZeroFlagLateAlt(t *testing.T) {
 	if !sawSpared {
 		t.Fatal("no spared_floor receipt for E")
 	}
+}
+
+// Cap-hit: 510 qualifying members in one wave. The executor must ban
+// exactly MaxPerRun, leave the tail unvisited, and keep the case
+// scheduled (not closed) so the tail rides the next wave.
+func TestMaxPerRunCapHitLeavesTailScheduled(t *testing.T) {
+	store := newFakeStore()
+	devs := &fakeDevices{hashes: map[string][]string{}, linked: map[string][]string{}}
+	var bans []string
+	ban := func(_ context.Context, uid, _, _, _ string) error {
+		bans = append(bans, uid)
+		return nil
+	}
+	day0 := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	e := New(Deps{Store: store, Device: devs, Flags: store, Ban: ban, Mode: ModeEnforce, Now: func() time.Time { return day0 }})
+
+	const n = MaxPerRun + 10
+	for i := 0; i < n; i++ {
+		uid := "cap-" + string(rune('a'+i%26)) + "-" + string(rune('a'+(i/26)%26)) + string(rune('0'+(i/676)%10))
+		store.flags = append(store.flags,
+			flags.Flag{UserID: uid, Family: flags.FamilyDevice, Kind: "h", Weight: 40, ObservedAt: day0},
+			flags.Flag{UserID: uid, Family: flags.FamilyAttestation, Kind: "c", Weight: 25, ObservedAt: day0},
+		)
+	}
+	if err := e.RunScorePass(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	day4 := day0.Add(4 * 24 * time.Hour)
+	e.d.Now = func() time.Time { return day4 }
+	banned, err := e.RunWavePass(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if banned != MaxPerRun {
+		t.Fatalf("cap must stop at %d, banned %d", MaxPerRun, banned)
+	}
+	if len(bans) != MaxPerRun {
+		t.Fatalf("ban func must fire %d times, got %d", MaxPerRun, len(bans))
+	}
+	// The tail was never visited: its case must still be scheduled.
+	for _, c := range store.cases {
+		if c.status == "executed" {
+			t.Fatalf("case %s must not close with an unvisited tail", c.id)
+		}
+	}
+	var executed int
+	for _, w := range store.waves {
+		if w.status == "executed" {
+			executed++
+		}
+	}
+	if executed != 1 {
+		t.Fatalf("wave must still complete with a partial roster: %+v", store.waves)
+	}
+}
+
+// Persistent linkage: the same linkage-only member spared across three
+// waves must earn the corroborating persistent_linkage flag (which
+// still needs a second family to schedule anything).
+func TestPersistentLinkageAfterThreeSpares(t *testing.T) {
+	store := newFakeStore()
+	devs := &fakeDevices{
+		hashes: map[string][]string{"A": {"h1"}, "E": {"h1"}},
+		linked: map[string][]string{"h1": {"A", "E"}},
+	}
+	ban := func(_ context.Context, uid, _, _, _ string) error {
+		store.suspended[uid] = true
+		return nil
+	}
+	day0 := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	e := New(Deps{Store: store, Device: devs, Flags: store, Ban: ban, Mode: ModeEnforce, Now: func() time.Time { return day0 }})
+
+	// A qualifies (device 40 + attestation 25); E has no flags of its
+	// own and joins purely through the h1 linkage sweep.
+	store.flags = []flags.Flag{
+		{UserID: "A", Family: flags.FamilyDevice, Kind: "h", Weight: 40, ObservedAt: day0},
+		{UserID: "A", Family: flags.FamilyAttestation, Kind: "c", Weight: 25, ObservedAt: day0},
+	}
+	// Each cycle scores at T and fires at T+4d (WaveDelay), so every
+	// wave is due when its pass runs. E joins each cycle through the
+	// h1 sweep with no flags of its own and is spared each time.
+	for wave := 0; wave < 3; wave++ {
+		base := day0.Add(time.Duration(wave*5) * 24 * time.Hour)
+		e.d.Now = func() time.Time { return base }
+		if err := e.RunScorePass(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		fire := base.Add(4 * 24 * time.Hour)
+		e.d.Now = func() time.Time { return fire }
+		if _, err := e.RunWavePass(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	found := false
+	for _, f := range store.flags {
+		if f.UserID == "E" && f.Kind == "persistent_linkage" && f.Weight == PersistentLinkageWeight {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("three spares must escalate to a persistent_linkage flag")
+	}
+	if store.suspended["E"] {
+		t.Fatal("escalation is attention, never a ban: E must stay unsuspended")
+	}
+}
+
+// Zero-member wave: a due wave with no roster must complete cleanly
+// with zero bans and a wave_report, not error or hang.
+func TestZeroMemberWaveCompletes(t *testing.T) {
+	store := newFakeStore()
+	devs := &fakeDevices{hashes: map[string][]string{}, linked: map[string][]string{}}
+	calls := 0
+	ban := func(_ context.Context, _, _, _, _ string) error {
+		calls++
+		return nil
+	}
+	day0 := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	e := New(Deps{Store: store, Device: devs, Flags: store, Ban: ban, Mode: ModeEnforce, Now: func() time.Time { return day0 }})
+	store.waves = append(store.waves, &fakeWave{id: "wave-empty", firesAt: day0, status: "open"})
+
+	banned, err := e.RunWavePass(context.Background())
+	if err != nil {
+		t.Fatalf("empty wave must not error: %v", err)
+	}
+	if banned != 0 || calls != 0 {
+		t.Fatalf("empty wave must ban nothing: %d %d", banned, calls)
+	}
+	if store.waves[0].status != "executed" {
+		t.Fatal("empty wave must still complete")
+	}
+	found := false
+	for _, l := range store.logs {
+		if l.action == "wave_report" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("empty wave must still write its wave_report receipt")
+	}
+}
+
+// Ban-error continue: one failing suspension must not abort the wave;
+// the rest ban and the wave completes.
+func TestBanErrorContinuesWave(t *testing.T) {
+	store := newFakeStore()
+	devs := &fakeDevices{hashes: map[string][]string{}, linked: map[string][]string{}}
+	var bans []string
+	ban := func(_ context.Context, uid, _, _, _ string) error {
+		if uid == "bad" {
+			return fmt.Errorf("backend down")
+		}
+		bans = append(bans, uid)
+		return nil
+	}
+	day0 := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	e := New(Deps{Store: store, Device: devs, Flags: store, Ban: ban, Mode: ModeEnforce, Now: func() time.Time { return day0 }})
+	for _, uid := range []string{"good1", "bad", "good2"} {
+		store.flags = append(store.flags,
+			flags.Flag{UserID: uid, Family: flags.FamilyDevice, Kind: "h", Weight: 40, ObservedAt: day0},
+			flags.Flag{UserID: uid, Family: flags.FamilyAttestation, Kind: "c", Weight: 25, ObservedAt: day0},
+		)
+	}
+	if err := e.RunScorePass(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	day4 := day0.Add(4 * 24 * time.Hour)
+	e.d.Now = func() time.Time { return day4 }
+	banned, err := e.RunWavePass(context.Background())
+	if err != nil {
+		t.Fatalf("ban error must not abort the wave: %v", err)
+	}
+	if banned != 2 || len(bans) != 2 {
+		t.Fatalf("wave must ban the healthy two: %d %v", banned, bans)
+	}
+}
+
+func (f *fakeCaseStore) BumpSparedStreak(_ context.Context, userID string) (int, error) {
+	if f.streaks == nil {
+		f.streaks = map[string]int{}
+	}
+	f.streaks[userID]++
+	return f.streaks[userID], nil
+}
+
+func (f *fakeCaseStore) ResetSparedStreak(_ context.Context, userID string) error {
+	delete(f.streaks, userID)
+	return nil
 }

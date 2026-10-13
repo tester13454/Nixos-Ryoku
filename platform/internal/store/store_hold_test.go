@@ -155,3 +155,303 @@ SELECT bump_memory_bytes($1, mcb)
 		t.Fatalf("delete must release bytes: before=%d after=%d", b, b2)
 	}
 }
+
+func TestIsTestAccountDefaultsFalse(t *testing.T) {
+	s := testStore(t)
+	defer s.Close()
+	ctx := context.Background()
+	u := seedUser(t, s)
+	v, err := s.IsTestAccount(ctx, u)
+	if err != nil || v {
+		t.Fatalf("fresh account must not be test: %v %v", v, err)
+	}
+	if _, err := s.pool.Exec(ctx, `UPDATE users SET is_test = TRUE WHERE id = $1`, u); err != nil {
+		t.Fatal(err)
+	}
+	v, err = s.IsTestAccount(ctx, u)
+	if err != nil || !v {
+		t.Fatalf("tagged account must read true: %v %v", v, err)
+	}
+}
+
+func TestMemoryOverageCharge(t *testing.T) {
+	s := testStore(t)
+	defer s.Close()
+	ctx := context.Background()
+	u := seedUser(t, s)
+	const quota, block int64 = 1000, 1000
+	const price = 6
+
+	// Within quota: always allowed, no debit.
+	ok, err := s.MemoryOverageCharge(ctx, u, 900, quota, block, price)
+	if err != nil || !ok {
+		t.Fatalf("within quota must allow: %v %v", ok, err)
+	}
+
+	// Fund 6 coins, push 1 block over: debit exactly 6, ledger row.
+	if _, err := s.CreditCoins(ctx, u, 6, "test fund", "test", "B", 1.0, nil); err != nil {
+		t.Fatalf("fund: %v", err)
+	}
+	ok, err = s.MemoryOverageCharge(ctx, u, 1500, quota, block, price)
+	if err != nil || !ok {
+		t.Fatalf("affordable overage must allow: %v %v", ok, err)
+	}
+	var coins int64
+	if err := s.pool.QueryRow(ctx, `SELECT coins FROM users WHERE id=$1`, u).Scan(&coins); err != nil {
+		t.Fatal(err)
+	}
+	if coins != 0 {
+		t.Fatalf("must debit exactly one block (6): balance %d", coins)
+	}
+	var n int
+	if err := s.pool.QueryRow(ctx,
+		`SELECT count(*) FROM coin_ledger WHERE user_id=$1 AND source='memory_overage' AND delta=-6`,
+		u).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("ledger must carry the overage row: %v %d", err, n)
+	}
+
+	// Second block over with empty balance: refused, no partial debit.
+	ok, err = s.MemoryOverageCharge(ctx, u, 2500, quota, block, price)
+	if err != nil || ok {
+		t.Fatalf("unaffordable overage must refuse: %v %v", ok, err)
+	}
+	if err := s.pool.QueryRow(ctx, `SELECT coins FROM users WHERE id=$1`, u).Scan(&coins); err != nil {
+		t.Fatal(err)
+	}
+	if coins != 0 {
+		t.Fatalf("refusal must not move coins: %d", coins)
+	}
+
+	// Already-paid blocks are not double-charged: fund again, same
+	// total still allows (1 block owed, 1 paid).
+	if _, err := s.CreditCoins(ctx, u, 100, "test fund2", "test", "B", 1.0, nil); err != nil {
+		t.Fatalf("refund: %v", err)
+	}
+	ok, err = s.MemoryOverageCharge(ctx, u, 1500, quota, block, price)
+	if err != nil || !ok {
+		t.Fatalf("paid block must not recharge: %v %v", ok, err)
+	}
+	if err := s.pool.QueryRow(ctx, `SELECT coins FROM users WHERE id=$1`, u).Scan(&coins); err != nil {
+		t.Fatal(err)
+	}
+	if coins != 100 {
+		t.Fatalf("no double charge: balance %d", coins)
+	}
+}
+
+func TestMemorySubLifecycle(t *testing.T) {
+	s := testStore(t)
+	defer s.Close()
+	ctx := context.Background()
+	u := seedUser(t, s)
+
+	// No row for free accounts.
+	sub, err := s.MemorySub(ctx, u)
+	if err != nil || sub.HasRow {
+		t.Fatalf("free account must have no sub row: %+v %v", sub, err)
+	}
+
+	// Fund and force over quota via the charge gate: subscribes.
+	if _, err := s.CreditCoins(ctx, u, 50, "test fund", "test", "B", 1.0, nil); err != nil {
+		t.Fatalf("fund: %v", err)
+	}
+	ok, err := s.MemoryOverageCharge(ctx, u, 1500, 1000, 1000, 6)
+	if err != nil || !ok {
+		t.Fatalf("charge must subscribe: %v %v", ok, err)
+	}
+	sub, err = s.MemorySub(ctx, u)
+	if err != nil || !sub.HasRow || sub.GraceSince != nil {
+		t.Fatalf("fresh sub must be live, no grace: %+v %v", sub, err)
+	}
+
+	// Sweep with an expired window and empty balance: grace starts.
+	if _, err := s.pool.Exec(ctx,
+		`UPDATE memory_overage_subs SET active_until = now() - interval '1 hour' WHERE user_id = $1`, u); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.pool.Exec(ctx, `UPDATE users SET coins = 0 WHERE id = $1`, u); err != nil {
+		t.Fatal(err)
+	}
+	// Meter must read TWO blocks over (one paid, one not) for the
+	// sweep to grace: the window payment covers its own block only.
+	if _, err := s.pool.Exec(ctx,
+		`INSERT INTO user_memory_bytes (user_id, bytes) VALUES ($1, 2500)
+		 ON CONFLICT (user_id) DO UPDATE SET bytes = 2500`, u); err != nil {
+		t.Fatal(err)
+	}
+	renewed, graced, trimmed, _, err := s.SweepMemorySubs(ctx, 1000, 1000, 6, 72*time.Hour)
+	if err != nil {
+		t.Fatalf("sweep: %v", err)
+	}
+	if renewed != 0 || graced != 1 || trimmed != 0 {
+		t.Fatalf("want grace, got r=%d g=%d t=%d", renewed, graced, trimmed)
+	}
+	sub, _ = s.MemorySub(ctx, u)
+	if sub.GraceSince == nil || !sub.PromptEarn {
+		t.Fatalf("grace must stamp + prompt: %+v", sub)
+	}
+
+	// Top up + sweep: renews, clears grace.
+	if _, err := s.CreditCoins(ctx, u, 50, "test topup", "test", "B", 1.0, nil); err != nil {
+		t.Fatalf("topup: %v", err)
+	}
+	renewed, graced, trimmed, _, err = s.SweepMemorySubs(ctx, 1000, 1000, 6, 72*time.Hour)
+	if err != nil {
+		t.Fatalf("sweep2: %v", err)
+	}
+	if renewed != 1 || graced != 0 {
+		t.Fatalf("want renew, got r=%d g=%d", renewed, graced)
+	}
+	sub, _ = s.MemorySub(ctx, u)
+	if sub.GraceSince != nil || sub.PromptEarn {
+		t.Fatalf("renew must clear grace: %+v", sub)
+	}
+}
+
+func TestMemorySubRenewalChargesAgain(t *testing.T) {
+	s := testStore(t)
+	defer s.Close()
+	ctx := context.Background()
+	u := seedUser(t, s)
+	const quota, block int64 = 1000, 1000
+	const price = 6
+
+	// First window: fund + charge.
+	if _, err := s.CreditCoins(ctx, u, 50, "t1", "test", "B", 1.0, nil); err != nil {
+		t.Fatalf("fund: %v", err)
+	}
+	if ok, err := s.MemoryOverageCharge(ctx, u, 1500, quota, block, price); err != nil || !ok {
+		t.Fatalf("first charge: %v %v", ok, err)
+	}
+	// Grow to 2 blocks over with an empty balance: the first block is
+	// paid for this window, the second is not — must refuse.
+	if _, err := s.pool.Exec(ctx,
+		`INSERT INTO user_memory_bytes (user_id, bytes) VALUES ($1, 2500)
+		 ON CONFLICT (user_id) DO UPDATE SET bytes = 2500`, u); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.pool.Exec(ctx, `UPDATE users SET coins = 0 WHERE id = $1`, u); err != nil {
+		t.Fatal(err)
+	}
+	ok, err := s.MemoryOverageCharge(ctx, u, 2500, quota, block, price)
+	if err != nil || ok {
+		t.Fatalf("unpaid growth must refuse: %v %v", ok, err)
+	}
+	// Fund the second block: allowed, balance back to the remainder.
+	if _, err := s.CreditCoins(ctx, u, 6, "t2", "test", "B", 1.0, nil); err != nil {
+		t.Fatalf("fund2: %v", err)
+	}
+	ok, err = s.MemoryOverageCharge(ctx, u, 2500, quota, block, price)
+	if err != nil || !ok {
+		t.Fatalf("funded growth must allow: %v %v", ok, err)
+	}
+	var coins int64
+	if err := s.pool.QueryRow(ctx, `SELECT coins FROM users WHERE id=$1`, u).Scan(&coins); err != nil {
+		t.Fatal(err)
+	}
+	if coins != 0 {
+		t.Fatalf("growth top-up must debit exactly 6: balance %d", coins)
+	}
+	// Expire the window entirely AND age the payments out of it:
+	// backdate both the window and the ledger rows 90d, so the old
+	// payments fall outside the new window start. Renewal then costs
+	// again even though the lifetime total shows 12 paid.
+	if _, err := s.pool.Exec(ctx,
+		`UPDATE memory_overage_subs SET active_until = now() - interval '60 days' WHERE user_id = $1`, u); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.pool.Exec(ctx,
+		`UPDATE coin_ledger SET created_at = now() - interval '91 days'
+		  WHERE user_id = $1 AND source = 'memory_overage'`, u); err != nil {
+		t.Fatal(err)
+	}
+	ok, err = s.MemoryOverageCharge(ctx, u, 2500, quota, block, price)
+	if err != nil || ok {
+		t.Fatalf("new window must not honor old payments: %v %v", ok, err)
+	}
+}
+
+func TestMemoryTrimOrder(t *testing.T) {
+	s := testStore(t)
+	defer s.Close()
+	ctx := context.Background()
+	u := seedUser(t, s)
+
+	mkcard := func(layer string, pinned bool, content string, age time.Duration) string {
+		var id string
+		err := s.pool.QueryRow(ctx, `
+INSERT INTO memory_cards (id, user_id, layer, kind, subject, predicate, object, content,
+                          confidence, is_active, pinned, slot_key, object_key, multi_valued,
+                          valid_from, observed_at, created_at)
+VALUES (gen_random_uuid(), $1, $2, 'triple', 'user', 'p', 'o', $3,
+        0.9, true, $4, '', '', false, now(), now(), now() - $5::interval)
+RETURNING id::text`, u, layer, content, pinned, age.String()).Scan(&id)
+		if err != nil {
+			t.Fatalf("seed card: %v", err)
+		}
+		if _, err := s.pool.Exec(ctx, `
+INSERT INTO memory_embeddings (card_id, user_id, embedding, updated_at)
+SELECT id, user_id, ('[' || array_to_string(array(SELECT 0.1 FROM generate_series(1,1024)), ',') || ']')::vector, now()
+  FROM memory_cards WHERE id = $1`, id); err != nil {
+			t.Fatalf("seed embedding: %v", err)
+		}
+		if _, err := s.pool.Exec(ctx,
+			`SELECT bump_memory_bytes($1, memory_card_bytes(content, TRUE) FROM memory_cards WHERE id=$2)`,
+			u, id); err != nil {
+			// Measured via subselect form instead.
+			if _, err2 := s.pool.Exec(ctx, `
+SELECT bump_memory_bytes($1, mcb) FROM
+  (SELECT memory_card_bytes(content, TRUE) AS mcb FROM memory_cards WHERE id = $2) x`, u, id); err2 != nil {
+				t.Fatalf("meter: %v %v", err, err2)
+			}
+		}
+		return id
+	}
+
+	l2 := mkcard("L2", false, "old summary content here padding xxxxxxxxxxxxxxxxx", 72*time.Hour)
+	l1 := mkcard("L1", false, "hand fact content here padding xxxxxxxxxxxxxxxxxxx", 48*time.Hour)
+	pinned := mkcard("L1", true, "pinned keepsake content padding xxxxxxxxxxxxxxxxx", 96*time.Hour)
+	l3 := mkcard("L3", false, "triple fact content padding xxxxxxxxxxxxxxxxxxxxx", 24*time.Hour)
+
+	var before int64
+	if err := s.pool.QueryRow(ctx,
+		`SELECT bytes FROM user_memory_bytes WHERE user_id=$1`, u).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	// Quota that keeps exactly the pinned card + one more: L2 (oldest
+	// derived) must die first.
+	var pinnedBytes, oneMore int64
+	if err := s.pool.QueryRow(ctx,
+		`SELECT memory_card_bytes(content, TRUE) FROM memory_cards WHERE id=$1`, pinned).Scan(&pinnedBytes); err != nil {
+		t.Fatal(err)
+	}
+	quota := before - 5000 // forces multi-row trim
+	var del, freed int64
+	if err := s.pool.QueryRow(ctx,
+		`SELECT deleted, freed FROM memory_trim_to_quota($1,$2)`, u, quota).Scan(&del, &freed); err != nil {
+		t.Fatalf("trim: %v", err)
+	}
+	if del == 0 || freed == 0 {
+		t.Fatal("trim must remove rows")
+	}
+	var aliveL2, aliveL1, alivePinned, aliveL3 int
+	_ = s.pool.QueryRow(ctx, `SELECT count(*) FROM memory_cards WHERE id=$1`, l2).Scan(&aliveL2)
+	_ = s.pool.QueryRow(ctx, `SELECT count(*) FROM memory_cards WHERE id=$1`, l1).Scan(&aliveL1)
+	_ = s.pool.QueryRow(ctx, `SELECT count(*) FROM memory_cards WHERE id=$1`, pinned).Scan(&alivePinned)
+	_ = s.pool.QueryRow(ctx, `SELECT count(*) FROM memory_cards WHERE id=$1`, l3).Scan(&aliveL3)
+	if aliveL2 != 0 {
+		t.Fatal("oldest derived (L2) must trim first")
+	}
+	if alivePinned != 1 {
+		t.Fatal("pinned must survive until last")
+	}
+	_ = oneMore
+	var after int64
+	if err := s.pool.QueryRow(ctx,
+		`SELECT bytes FROM user_memory_bytes WHERE user_id=$1`, u).Scan(&after); err != nil {
+		t.Fatal(err)
+	}
+	if after > quota {
+		t.Fatalf("meter must be back within quota: %d > %d", after, quota)
+	}
+}

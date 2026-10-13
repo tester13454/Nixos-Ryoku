@@ -1097,6 +1097,7 @@ func (s *Server) handleEarn(w http.ResponseWriter, r *http.Request, u *domain.Us
 			return
 		}
 		s.recordClaim(ctx, u.ID, store.ClaimFlowAd, store.ClaimCompleted, "", s.claimIPHash(r), req.Token)
+		s.maybeRecoverOverage(ctx, u.ID)
 		usage, _ := s.gate.GrantFromAd(ctx, u, s.cfg.CheckpointEvery)
 		writeJSON(w, http.StatusOK, map[string]any{
 			"coins": bal, "awarded": payout, "geo_tier": gt.Tier,
@@ -1168,6 +1169,7 @@ func (s *Server) handleEarn(w http.ResponseWriter, r *http.Request, u *domain.Us
 			return
 		}
 		s.recordClaim(ctx, u.ID, req.Source, store.ClaimCompleted, "", s.claimIPHash(r), "")
+		s.maybeRecoverOverage(ctx, u.ID)
 		writeJSON(w, http.StatusOK, map[string]any{
 			"coins": bal, "awarded": amount, "source": req.Source,
 		})
@@ -1586,6 +1588,7 @@ func (s *Server) handlePurchaseCoins(w http.ResponseWriter, r *http.Request, u *
 		openAIErr(w, http.StatusInternalServerError, "could not credit coins", "server_error")
 		return
 	}
+	s.maybeRecoverOverage(r.Context(), u.ID)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"transaction_id": txn,
 		"pack":           pack.ID,
@@ -1597,13 +1600,42 @@ func (s *Server) handlePurchaseCoins(w http.ResponseWriter, r *http.Request, u *
 }
 
 // handleMemoryUsage reports the account's metered stored-memory bytes
-// (WS-C). Read-only; the quota lives in the client display layer until
-// overage billing goes live.
+// plus the pricing terms (WS-C overage): free quota, block size and
+// price, and how many writes are deferred for lack of overage coins.
+// Read-only; the client renders the meter from these fields.
 func (s *Server) handleMemoryUsage(w http.ResponseWriter, r *http.Request, u *domain.User) {
 	b, err := s.store.MemoryUsage(r.Context(), u.ID)
 	if err != nil {
 		openAIErr(w, http.StatusInternalServerError, "could not read memory usage", "server_error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"bytes": b})
+	deferred, err := s.store.MemoryDeferred(r.Context(), u.ID)
+	if err != nil {
+		openAIErr(w, http.StatusInternalServerError, "could not read memory usage", "server_error")
+		return
+	}
+	resp := map[string]any{
+		"bytes":              b,
+		"quota_bytes":        s.cfg.MemoryQuotaBytes,
+		"overage_block":      s.cfg.MemoryOverageBlock,
+		"overage_price":      s.cfg.MemoryOveragePrice,
+		"deferred_writes":    deferred,
+	}
+	// Subscription state for the billing prompt: active window, grace
+	// countdown, read lock, and whether the balance is short.
+	if sub, serr := s.store.MemorySub(r.Context(), u.ID); serr == nil && sub.HasRow {
+		resp["sub_active_until"] = sub.ActiveUntil.UTC().Format(time.RFC3339)
+		if sub.GraceSince != nil {
+			resp["grace_until"] = sub.GraceSince.Add(72 * time.Hour).UTC().Format(time.RFC3339)
+			resp["read_locked"] = time.Now().UTC().After(sub.ActiveUntil)
+			resp["prompt_earn"] = sub.PromptEarn
+			var owed int64
+			if b > s.cfg.MemoryQuotaBytes {
+				excess := b - s.cfg.MemoryQuotaBytes
+				owed = (excess + s.cfg.MemoryOverageBlock - 1) / s.cfg.MemoryOverageBlock
+			}
+			resp["blocks_owed"] = owed
+		}
+	}
+	writeJSON(w, http.StatusOK, resp)
 }

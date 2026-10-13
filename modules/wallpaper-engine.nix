@@ -76,10 +76,161 @@ let
     rm -f "$HOME/.cache/quickshell-scan-wallpaper"
   '';
 
+  # we-compat: validate a scene + record compatibility. Daemon self-heals
+  # these shapes at load; this records what was needed so we-list and
+  # we-on can refuse-or-warn instead of hitting a backend abort.
+  # Status file: ~/.cache/wallpaper-engine/compat.tsv (id, ok|patched|failed, reason).
+  we-compat = pkgs.writeShellScriptBin "we-compat" ''
+    set -euo pipefail
+    dir="''${WE_DIR:-$HOME/Wallpaper-Engine}"
+    statedir="$HOME/.cache/wallpaper-engine"
+    mkdir -p "$statedir"
+    if [ "$#" -ne 1 ]; then echo "usage: we-compat <workshop-id>" >&2; exit 2; fi
+    case "$1" in ""|*[!0-9]*) echo "we-compat: not a workshop id: $1" >&2; exit 2 ;; esac
+    id="$1"
+    d="$dir/$id"
+    record() { # record <status> <reason...>
+      printf '%s\t%s\t%s\n' "$id" "$1" "''${*:2}" >>"$statedir/compat.tsv.tmp"
+      grep -v "^$id"$'\t' "$statedir/compat.tsv" 2>/dev/null >"$statedir/compat.tsv.tmp2" || true
+      cat "$statedir/compat.tsv.tmp2" "$statedir/compat.tsv.tmp" 2>/dev/null | tail -n 200 >"$statedir/compat.tsv"
+      rm -f "$statedir/compat.tsv.tmp" "$statedir/compat.tsv.tmp2"
+      echo "$id: $1 ''${*:2}"
+    }
+    [ -d "$d" ] || { record failed "directory missing"; exit 1; }
+    [ -f "$d/scene.pkg" ] || { record failed "no scene.pkg (web wallpaper?)"; exit 1; }
+    report=$(${pkgs.python3}/bin/python3 - "$d" <<'PYEOF' 2>&1 || echo "PYFAIL"
+import json, re, struct, sys
+d = sys.argv[1]
+notes = []
+raw = open(d + "/scene.pkg", "rb").read()
+# PKGV (any version: 0012, 0024, ...): u32 len + magic, u32 count,
+# then per file: u32 namelen + name bytes (packed, no padding) +
+# u32 data-offset (from data base = table end) + u32 size.
+hlen = struct.unpack("<I", raw[0:4])[0]
+if raw[4:8] != b"PKGV":
+    print("FATAL:not a PKGV container"); sys.exit(0)
+o = 4 + hlen
+def u32():
+    global o
+    v = struct.unpack("<I", raw[o:o+4])[0]; o += 4; return v
+def sstr():
+    global o
+    n = u32(); s = raw[o:o+n]; o += n; return s
+names = []
+try:
+    n = u32()
+    entries = []
+    for _ in range(n):
+        name = sstr().decode(); off = u32(); ln = u32()
+        entries.append((name, off, ln))
+    base = o
+    # validate: offsets sequential from 0, sizes fit the file
+    expect = 0
+    for name, off, ln in entries:
+        if off != expect or base + off + ln > len(raw):
+            raise ValueError("table does not validate")
+        expect = off + ln
+    names = [name for name, _, _ in entries]
+except Exception:
+    print("FATAL:entry table unreadable"); sys.exit(0)
+if "scene.json" not in names:
+    print("FATAL:no scene.json in pkg"); sys.exit(0)
+print("OK:pkg container readable")
+for f in ("preview.gif", "preview.jpg", "preview.png"):
+    import os
+    if os.path.exists(d + "/" + f):
+        print("OK:preview " + f); break
+else:
+    print("WARN:no preview file (tile will be blank)")
+PYEOF
+)
+    echo "$report"
+    if echo "$report" | grep -q "^FATAL"; then
+      record failed "$(echo "$report" | grep '^FATAL' | head -n1 | cut -d: -f2-)"
+      exit 1
+    fi
+    # Repair scan on scene.json (mirrors the daemon normalizer): report only.
+    # scene.json usually lives inside scene.pkg — extract before analyzing.
+    fixes=$(${pkgs.python3}/bin/python3 - "$d" <<'PYEOF' 2>&1 || true
+import json, os, re, struct, sys
+d = sys.argv[1]
+sj = os.path.join(d, "scene.json")
+if os.path.isfile(sj):
+    raw = open(sj, "rb").read().decode("utf-8", "replace")
+else:
+    # scene.json usually lives inside scene.pkg: walk the entry table
+    # (header is a sized string: u32 len + magic, NOT a fixed offset;
+    # entries are packed [len][name][off][size], data sequential).
+    raw = ""
+    blob = open(d + "/scene.pkg", "rb").read()
+    o = 0
+    def u32():
+        global o
+        v = struct.unpack("<I", blob[o:o+4])[0]; o += 4; return v
+    def sstr():
+        global o
+        n = u32(); s = blob[o:o+n]; o += n; return s
+    try:
+        magic = sstr()
+        if magic[:4] != b"PKGV":
+            raise ValueError("bad magic")
+        n = u32()
+        entries = []
+        for _ in range(n):
+            name = sstr().decode(); off = u32(); ln = u32()
+            entries.append((name, off, ln))
+        base = o
+        for name, off, ln in entries:
+            if name == "scene.json":
+                raw = blob[base+off:base+off+ln].decode("utf-8", "replace")
+                break
+    except Exception:
+        raw = ""
+if not raw:
+    print("unparseable"); sys.exit(0)
+fixed = re.sub(r",(\s*[\}\]])", r"\1", raw)
+try:
+    doc = json.loads(fixed)
+except Exception:
+    print("unparseable"); sys.exit(0)
+out = []
+if fixed != raw:
+    out.append("trailing-commas")
+# nested effect/material files: strict parsers reject trailing commas too.
+for r, _, files in os.walk(d):
+    for fn in files:
+        if not fn.endswith(".json"):
+            continue
+        fp = os.path.join(r, fn)
+        try:
+            s = open(fp, encoding="utf-8", errors="replace").read()
+        except Exception:
+            continue
+        if re.sub(r",(\s*[\}\]])", r"\1", s) != s:
+            out.append("nested-comma:" + os.path.relpath(fp, d))
+            break
+    else:
+        continue
+    break
+for ob in doc.get("objects", []):
+    if isinstance(ob.get("padding"), str):
+        out.append("padding#%s" % ob.get("id"))
+if not doc.get("general", {}).get("orthogonalprojection"):
+    out.append("ortho-auto")
+print("+".join(out) if out else "clean")
+PYEOF
+)
+    # scene.json may live only inside the pkg; fall back to extracting it.
+    if [ "$fixes" = "unparseable" ]; then record failed "scene.json unparseable"; exit 1; fi
+    if [ -n "$fixes" ] && [ "$fixes" != "clean" ]; then record patched "$fixes (daemon self-heals)";
+    else record ok "clean"; fi
+  '';
+
   we-list = pkgs.writeShellScriptBin "we-list" ''
     we-sync-tiles >/dev/null 2>&1 || true
     dir="''${WE_DIR:-$HOME/Wallpaper-Engine}"
     pdir="$HOME/.cache/wallpaper-engine-patched"
+    compat="$HOME/.cache/wallpaper-engine/compat.tsv"
     for d in "$dir"/*/; do
       [ -d "$d" ] || continue
       id=$(basename "$d")
@@ -89,8 +240,70 @@ let
         if [ -f "$pdir/$id/scene.json" ]; then t="scene+patched"; else t="scene"; fi
       elif [ -f "$d/index.html" ]; then t="web(unsupported)";
       else t="unknown"; fi
+      cstat=$(grep "^$id"$'\t' "$compat" 2>/dev/null | tail -n1 | cut -f2 || true)
+      [ -n "$cstat" ] && t="$t [$cstat]"
       printf '%s\t%s\t%s\n' "$id" "$t" "$title"
     done
+  '';
+
+  # we-add: download a Workshop scene by URL/ID, save to the library,
+  # compat-check it, and apply it. Usage:
+  #   we-add <url|id> [--no-apply] [--force] [--user NAME]
+  # Steam login is interactive (Wallpaper Engine is paid; anonymous fails).
+  we-add = pkgs.writeShellScriptBin "we-add" ''
+    set -euo pipefail
+    dir="''${WE_DIR:-$HOME/Wallpaper-Engine}"
+    mkdir -p "$dir"
+    id=""
+    apply=1
+    force=0
+    user="''${WE_STEAM_USER:-}"
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --no-apply) apply=0; shift ;;
+        --force) force=1; shift ;;
+        --user) user="$2"; shift 2 ;;
+        --user=*) user="''${1#--user=}"; shift ;;
+        -*) echo "unknown flag: $1" >&2; exit 2 ;;
+        *)
+          arg="$1"
+          id=$(printf '%s' "$arg" | sed -E 's/^.*[?&]id=([0-9]+).*$/\1/;t;d' 2>/dev/null || true)
+          [ -z "$id" ] && id=$(printf '%s' "$arg" | grep -oE '^[0-9]+$' || true)
+          shift ;;
+      esac
+    done
+    case "$id" in ""|*[!0-9]*) echo "usage: we-add <workshop-url-or-id> [--no-apply] [--force] [--user NAME]" >&2; exit 2 ;; esac
+    if [ -d "$dir/$id" ] && [ "$force" -eq 0 ]; then
+      echo "we-add: $id already in library; running compat check"
+      we-compat "$id" || true
+      [ "$apply" -eq 1 ] && exec we-on "$id"
+      exit 0
+    fi
+    command -v steamcmd >/dev/null 2>&1 || { echo "we-add: steamcmd not installed (add it via packages.nix + switch)" >&2; exit 1; }
+    if [ -z "$user" ]; then
+      printf 'Steam username: '
+      read -r user
+      [ -n "$user" ] || { echo "we-add: username required (paid app, anonymous fails)" >&2; exit 1; }
+    fi
+    tmp=$(mktemp -d)
+    trap 'rm -rf "$tmp"' EXIT
+    echo "we-add: downloading $id via steamcmd (login $user; Guard code if asked)…"
+    if ! steamcmd +force_install_dir "$tmp" +login "$user" +workshop_download_item 431960 "$id" +quit; then
+      echo "we-add: steamcmd failed (bad login? Guard? not owned?)" >&2
+      exit 1
+    fi
+    src="$tmp/steamapps/workshop/content/431960/$id"
+    [ -d "$src" ] || { echo "we-add: download produced nothing at $src" >&2; exit 1; }
+    rm -rf "$dir/$id"
+    mkdir -p "$dir/$id"
+    cp -a "$src"/. "$dir/$id"/
+    echo "we-add: saved to $dir/$id"
+    if ! we-compat "$id"; then
+      echo "we-add: compat check failed — kept files for inspection; not applying" >&2
+      exit 1
+    fi
+    [ "$apply" -eq 1 ] && exec we-on "$id"
+    echo "we-add: done (not applied: --no-apply)"
   '';
 
   # we-on: thin native wrapper (daemon owns backend/transitions/matugen).
@@ -249,6 +462,8 @@ in
       we-pick
       we-patch-scenes
       we-doctor
+      we-add
+      we-compat
     ];
 
     # Backend + hyprctl on the daemon's PATH (the provider spawns the

@@ -27,7 +27,19 @@ const (
 // sessions AND compressed register (short, low-diversity, punctuated).
 // Any single channel firing alone scores low -- corroboration is
 // structural, not just policy.
+//
+// EXCEPT one channel: an explicit first-person under-18 self-admission
+// in chat clears the corroboration requirement by itself (rung0 v2,
+// hard-boundary policy). RP-as-minor is prohibited conduct, so a
+// self-admission is treated as genuine-or-prohibited either way and
+// holds immediately; the restrict-first lifecycle (reversible, 14-day
+// clean auto-release, appeal) is the safety net.
 func AgeScore(f Features) int {
+	// Explicit chat claims hold even on thin histories: the claim is
+	// the evidence, message volume is not required.
+	if f.ExplicitClaims > 0 {
+		return 85
+	}
 	if f.Messages < 5 {
 		return 0 // abstain on thin histories
 	}
@@ -80,6 +92,9 @@ func AgeScore(f Features) int {
 // AgeKinds names the dominant channels behind a score for evidence.
 func AgeKinds(f Features) []string {
 	var kinds []string
+	if f.ExplicitClaims > 0 {
+		kinds = append(kinds, "explicit_claim")
+	}
 	if f.SchoolPer1k >= 0.5 {
 		kinds = append(kinds, "school_markers")
 	}

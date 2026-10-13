@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/mst/charplatform/internal/domain"
 	"github.com/mst/charplatform/internal/reqctx"
 	"github.com/mst/charplatform/internal/retrieval"
+	"github.com/mst/charplatform/internal/store"
 )
 
 var _ stoatcompat.Generator = (*Server)(nil)
@@ -265,10 +267,46 @@ func (s *Server) recallMemoryCtx(ctx context.Context, u *domain.User, characterI
 	if len(cards) == 0 {
 		return ""
 	}
+	// Grace read-lock (overage subscription): unpaid past-due accounts
+	// read only the free quota's worth, most-recent-first. Paid and
+	// free accounts never reach this branch.
+	cards = s.capGraceRecall(ctx, u.ID, cards)
+	if len(cards) == 0 {
+		return ""
+	}
 	block := retrieval.Format(cards)
 	if block == "" {
 		return ""
 	}
 	s.log.Debug("memory recall", "user", u.ID, "cards", len(cards))
 	return block
+}
+
+// capGraceRecall enforces the overage read lock: accounts in unpaid
+// grace read at most quota bytes, most-recent-first (predictable,
+// matching the MemoryCards list order). Everyone else passes through
+// untouched. Fail-open: any lookup error returns the full list.
+func (s *Server) capGraceRecall(ctx context.Context, userID string, cards []store.RecalledCard) []store.RecalledCard {
+	sub, err := s.store.MemorySub(ctx, userID)
+	if err != nil || sub == nil || !sub.HasRow || sub.GraceSince == nil {
+		return cards
+	}
+	if time.Now().UTC().Before(sub.ActiveUntil) {
+		return cards
+	}
+	ordered := append([]store.RecalledCard(nil), cards...)
+	sort.Slice(ordered, func(i, j int) bool {
+		return ordered[i].MemoryCard.CreatedAt.After(ordered[j].MemoryCard.CreatedAt)
+	})
+	var total int64
+	out := ordered[:0]
+	for _, c := range ordered {
+		sz := int64(len(c.MemoryCard.Content)) + 4096
+		if total+sz > s.cfg.MemoryQuotaBytes && len(out) > 0 {
+			break
+		}
+		total += sz
+		out = append(out, c)
+	}
+	return out
 }

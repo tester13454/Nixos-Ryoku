@@ -67,6 +67,14 @@ ONCE = os.environ.get("MEM_ONCE", "1") == "1"
 EMBED_URL = os.environ.get("MEM_EMBED_URL", "http://127.0.0.1:8090").rstrip("/")
 EMBED_MODEL = os.environ.get("MEM_EMBED_MODEL", "nomic-embed-text")
 EMBED_DIM = int(os.environ.get("MEM_EMBED_DIM", "1024" if EMBED_URL else "768"))
+# Overage pricing (kept in step with PLATFORM_MEMORY_* in
+# modules/platform.nix): free quota, block size, coins per block.
+# Unaffordable embeds are deferred to a later pass, never dropped.
+MEM_QUOTA = int(os.environ.get("MEM_QUOTA_BYTES", str(50 * 1024 * 1024)))
+MEM_BLOCK = int(os.environ.get("MEM_OVERAGE_BLOCK_BYTES", str(50 * 1024 * 1024)))
+MEM_PRICE = int(os.environ.get("MEM_OVERAGE_PRICE", "6"))
+# Backfill sweep: un-embedded active cards retried per pass (bounded).
+EMBED_BACKFILL_LIMIT = int(os.environ.get("MEM_BACKFILL_LIMIT", "50"))
 
 # Laya decision sidecar for the relation shadow log. Unset/empty disables
 # shadow queries entirely; slot assignment never depends on it.
@@ -604,10 +612,63 @@ def embed(client, texts):
         return None
 
 
+def user_usage(conn, user_id):
+    """Current metered bytes for an account (0 when no meter row)."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT COALESCE(bytes,0) FROM user_memory_bytes WHERE user_id=%s", (user_id,))
+        row = cur.fetchone()
+        return row[0] if row else 0
+
+
+def overage_ok(conn, user_id, new_total):
+    """Billing gate: may a write bringing the meter to new_total land?
+    Within quota, or the overage debit succeeded. False = DEFER."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT memory_overage_charge(%s,%s,%s,%s,%s)",
+                    (user_id, new_total, MEM_QUOTA, MEM_BLOCK, MEM_PRICE))
+        row = cur.fetchone()
+        return bool(row and row[0])
+
+
 def store_embeddings(conn, cards, client):
-    """Upsert vectors for the given (card_id, text) pairs."""
+    """Upsert vectors for the given (card_id, text) pairs.
+
+    Overage-gated per account: cards whose bytes the balance cannot
+    cover stay un-embedded (deferred to a later pass via the backfill
+    sweep), never dropped and never partially billed.
+    """
     if not cards or not EMBED_MODEL:
         return 0
+    # Resolve owners first so the gate runs per account, not per card.
+    with conn.cursor() as cur:
+        owners = {}
+        for card_id, _text in cards:
+            cur.execute("SELECT user_id FROM memory_cards WHERE id=%s", (card_id,))
+            row = cur.fetchone()
+            if row:
+                owners.setdefault(str(row[0]), []).append(card_id)
+    total = 0
+    for user_id, cids in owners.items():
+        usage = user_usage(conn, user_id)
+        # Projected total if this batch lands (content + 4096/row).
+        with conn.cursor() as cur:
+            cur.execute(
+                """SELECT COALESCE(SUM(pg_column_size(content)),0) + 4096*COUNT(*)
+                     FROM memory_cards WHERE id = ANY(%s)""",
+                (cids,),
+            )
+            batch_bytes = cur.fetchone()[0] or 0
+        if not overage_ok(conn, user_id, usage + batch_bytes):
+            log(f"overage deferred: user {user_id} cannot cover {usage + batch_bytes} bytes")
+            continue
+        batch = [(c, t) for c, t in cards if c in set(cids)]
+        total += store_embedding_batch(conn, batch, client)
+    conn.commit()
+    return total
+
+
+def store_embedding_batch(conn, cards, client):
+    """The raw upsert for one affordable batch. Returns rows written."""
     vecs = embed(client, [t for _, t in cards])
     if not vecs:
         return 0
@@ -632,6 +693,35 @@ def store_embeddings(conn, cards, client):
                 )
     conn.commit()
     return len(vecs)
+
+
+def backfill_unembedded(conn, client):
+    """Retry previously deferred embeds (bounded per pass). Returns
+    rows written. Unaffordable accounts stay queued for later."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """SELECT c.id, c.user_id, LEFT(c.content, 2000)
+                 FROM memory_cards c
+                 LEFT JOIN memory_embeddings e ON e.card_id = c.id
+                WHERE c.is_active AND e.card_id IS NULL
+                ORDER BY c.created_at LIMIT %s""",
+            (EMBED_BACKFILL_LIMIT,),
+        )
+        rows = cur.fetchall()
+    if not rows:
+        return 0
+    by_user = {}
+    for cid, uid, text in rows:
+        by_user.setdefault(str(uid), []).append((str(cid), text or ""))
+    total = 0
+    for user_id, cards in by_user.items():
+        usage = user_usage(conn, user_id)
+        batch_bytes = sum(len((t or "").encode("utf-8")) + 4096 for _, t in cards)
+        if not overage_ok(conn, user_id, usage + batch_bytes):
+            continue
+        total += store_embedding_batch(conn, cards, client)
+    conn.commit()
+    return total
 
 
 def conversations_needing_work(conn):
@@ -776,6 +866,14 @@ def process_once(conn, client):
             f"triples, {rejected} time-object rejected, {embedded} embedded"
         )
         processed += 1
+    # Retry previously deferred embeds (bounded): accounts that topped
+    # up since the deferral land their backlog now.
+    try:
+        backfilled = backfill_unembedded(conn, client)
+        if backfilled:
+            log(f"backfill: {backfilled} deferred embeddings landed")
+    except Exception as e:  # noqa: BLE001 - backfill is best-effort
+        log(f"backfill failed: {e}")
     return processed
 
 

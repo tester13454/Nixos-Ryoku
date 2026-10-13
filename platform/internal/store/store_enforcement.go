@@ -182,9 +182,11 @@ func (s *Store) SuspendedAccounts(ctx context.Context, userIDs []string) (map[st
 }
 
 // BumpSpared records one more consecutive spare for a roster member and
-// returns the new streak. Spare counts live on the membership row: a
-// streak belongs to one case's life, and a member rejoining elsewhere
-// starts over rather than inheriting suspicion.
+// returns the new streak. Spare counts live on the membership row as a
+// per-case audit trail. NOTE: because CompleteWave closes processed
+// cases, this counter resets every wave and must NOT drive the
+// persistent-linkage escalation (see BumpSparedStreak); it exists so
+// the receipt shows what happened inside one case's life.
 func (s *Store) BumpSpared(ctx context.Context, caseID, userID string) (int, error) {
 	var n int
 	err := s.pool.QueryRow(ctx, `
@@ -319,6 +321,36 @@ INSERT INTO enforcement_log (wave_id, user_id, action, reasons)
 VALUES ($1, $2, $3, $4)`, waveID, userID, action, ev)
 	if err != nil {
 		return fmt.Errorf("enforcement log: %w", err)
+	}
+	return nil
+}
+
+// BumpSparedStreak records one more spare for an account ACROSS waves
+// and returns the new streak. Unlike BumpSpared (per case-member row,
+// reset when CompleteWave closes the case), this is the counter the
+// persistent-linkage escalation reads: repeat spares with still-active
+// linkage must accumulate even as cases open and close around them.
+func (s *Store) BumpSparedStreak(ctx context.Context, userID string) (int, error) {
+	var n int
+	err := s.pool.QueryRow(ctx, `
+INSERT INTO spared_streaks (user_id, streak, updated_at)
+VALUES ($1, 1, now())
+ON CONFLICT (user_id) DO UPDATE
+   SET streak = spared_streaks.streak + 1, updated_at = now()
+RETURNING streak`, userID).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("bump spared streak: %w", err)
+	}
+	return n, nil
+}
+
+// ResetSparedStreak clears an account's spare streak (on suspension the
+// account leaves the pool of the merely-linked; a future return starts
+// over rather than inheriting a stale streak).
+func (s *Store) ResetSparedStreak(ctx context.Context, userID string) error {
+	if _, err := s.pool.Exec(ctx,
+		`DELETE FROM spared_streaks WHERE user_id = $1`, userID); err != nil {
+		return fmt.Errorf("reset spared streak: %w", err)
 	}
 	return nil
 }

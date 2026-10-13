@@ -1,0 +1,11 @@
+-- Test-account immunity tag (operator-only).
+--
+-- is_test marks accounts the enforcement system must never suspend:
+-- E2E fixtures, canary accounts, red-team probes. The tag blocks ONLY
+-- the irreversible act (suspendAccount, all three lanes funnel through
+-- it). Everything visible still happens: flags, strikes, holds,
+-- review copies, shadow verdicts, watchlist rows — so operators can
+-- watch the system correctly "ban" fixtures without losing them.
+-- Set ONLY by direct SQL UPDATE (like the reviewer role): no API
+-- route writes this column, it is never serialized to clients.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS is_test BOOLEAN NOT NULL DEFAULT FALSE;

@@ -202,6 +202,31 @@ in
       '';
     };
 
+    memoryQuotaBytes = lib.mkOption {
+      type = lib.types.int;
+      default = 52428800;
+      description = ''
+        Free stored-memory allowance per account in bytes (50MB). Past it,
+        memoryOverageBlock-sized blocks cost memoryOveragePrice coins each;
+        writes the balance cannot cover are deferred, never dropped.
+      '';
+    };
+
+    memoryOverageBlock = lib.mkOption {
+      type = lib.types.int;
+      default = 52428800;
+      description = ''
+        Overage block size in bytes (50MB). Each started block past the
+        free quota costs memoryOveragePrice coins.
+      '';
+    };
+
+    memoryOveragePrice = lib.mkOption {
+      type = lib.types.int;
+      default = 6;
+      description = "Coins charged per overage block past the free quota.";
+    };
+
     quietHoursVerdictFile = lib.mkOption {
       type = lib.types.str;
       default = "/var/lib/inference-load/verdict.json";
@@ -924,6 +949,9 @@ in
           "PLATFORM_SHARE_BONUS=${toString cfg.shareBonus}"
           "PLATFORM_SHARE_EARN_LIMIT=${toString cfg.shareEarnLimit}"
           "PLATFORM_AD_EARN_LIMIT=${toString cfg.adEarnLimit}"
+          "PLATFORM_MEMORY_QUOTA_BYTES=${toString cfg.memoryQuotaBytes}"
+          "PLATFORM_MEMORY_OVERAGE_BLOCK_BYTES=${toString cfg.memoryOverageBlock}"
+          "PLATFORM_MEMORY_OVERAGE_PRICE=${toString cfg.memoryOveragePrice}"
           "PLATFORM_IMPORT_DAILY_LIMIT=${toString cfg.importDailyLimit}"
           # Watch-an-ad-to-earn and the mid-session ad checkpoint both need a
           # rewarded-video network with a verifiable completion event. AdSense is
@@ -1022,6 +1050,10 @@ in
           # Escalated underage holds: reviewer SLA in hours before an
           # untouched hold suspends (appealable like any suspension).
           "PLATFORM_AGE_HOLD_SLA_HOURS=168"
+          # laya-age released from shadow (Privacy v2026.8 §44, published
+          # before enabling): high-confidence minor verdicts place the
+          # reversible hold; mid band emits flags; rest log-only.
+          "PLATFORM_AGE_MODEL_ENFORCE=1"
           # Training store (WS13). Both settings are required together: an empty
           # DSN means capture is off, and the service refuses to open the store
           # without the pepper rather than writing rows keyed by a guessable
@@ -1078,6 +1110,11 @@ in
           # and every write would fail the dimension check.
           "MEM_EMBED_URL=http://127.0.0.1:8090"
           "MEM_EMBED_DIM=1024"
+          # Overage pricing, kept in step with PLATFORM_MEMORY_* above:
+          # unaffordable embeds defer to a later pass, never drop.
+          "MEM_QUOTA_BYTES=${toString cfg.memoryQuotaBytes}"
+          "MEM_OVERAGE_BLOCK_BYTES=${toString cfg.memoryOverageBlock}"
+          "MEM_OVERAGE_PRICE=${toString cfg.memoryOveragePrice}"
           # Laya decision sidecar for the relation shadow log. Unset/empty
           # disables shadow queries; slot assignment never depends on it.
           "MEM_DECISION_URL=http://127.0.0.1:8093"

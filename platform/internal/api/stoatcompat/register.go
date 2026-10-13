@@ -176,9 +176,24 @@ func (f *Facade) suspend(ctx context.Context, userID, ipHash, reason string) {
 		f.log.Warn("dry-run suspension skipped", "user", userID, "reason", reason)
 		return
 	}
+	// Test-account immunity, mirroring first-party suspendAccount:
+	// the ban label still lands everywhere visible (callers flag and
+	// file receipts before/after), but the irreversible act refuses.
+	if istest, terr := f.store.IsTestAccount(ctx, userID); terr == nil && istest {
+		f.log.Warn("test-account suspension refused", "user", userID, "reason", reason)
+		_ = f.store.LogEnforcement(ctx, nil, &userID, "test_account_would_suspend", map[string]any{
+			"reason": reason,
+		})
+		return
+	}
 	if err := f.store.SetSuspended(ctx, userID, true); err != nil {
 		f.log.Error("suspend account", "err", err)
 		return
+	}
+	// Same suspend-time IP record as the first-party path, so grant
+	// reversals unban exactly what the ban banned.
+	if err := f.store.SetSuspendedIP(ctx, userID, ipHash); err != nil {
+		f.log.Error("suspend record ip", "err", err)
 	}
 	if err := f.store.SetAttestation(ctx, userID, 100, true, `{"suspended":true}`); err != nil {
 		f.log.Error("suspend attestation", "err", err)
@@ -195,19 +210,13 @@ func (f *Facade) suspend(ctx context.Context, userID, ipHash, reason string) {
 		var err error
 		hashes, err = f.devices.DeviceHashesForUser(ctx, userID)
 		if err == nil {
+			em := &flags.DeviceEmitter{Base: flags.New(f.store), Lookup: f.devices}
 			for _, h := range hashes {
 				_ = f.devices.BanDevice(ctx, h, reason)
-				// Same F1 linkage as the first-party path: accounts
-				// observed on a newly banned hash are flagged for the
-				// wave scorer to weigh.
+				// Same F1 linkage as the first-party path, via the
+				// shared emitter (including the evasion premium).
 				if linked, lerr := f.devices.LinkedAccounts(ctx, []string{h}); lerr == nil {
-					for _, uid := range linked {
-						_ = f.store.RecordFlag(ctx, flags.Flag{
-							UserID: uid, Family: flags.FamilyDevice,
-							Kind: "hash_banned:" + h, Weight: 40,
-							Evidence: map[string]any{"reason": reason, "hash": h},
-						})
-					}
+					_ = em.FlagHashBanned(ctx, h, reason, linked)
 				}
 			}
 		} else {

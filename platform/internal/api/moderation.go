@@ -78,8 +78,26 @@ func (s *Server) suspendAccount(ctx context.Context, userID, ipHash, reason, cas
 		s.log.Warn("dry-run suspension skipped", "user", userID, "reason", reason, "strikes", n)
 		return nil
 	}
+	// Test-account immunity (operator-only is_test tag, direct-SQL):
+	// the ban label still lands everywhere visible (flags, strikes,
+	// review copies already written by callers), but the irreversible
+	// act is refused and logged as would-suspend. Single choke point
+	// for all three lanes (immediate, wave BanFunc, SLA clock).
+	if istest, terr := s.store.IsTestAccount(ctx, userID); terr == nil && istest {
+		s.log.Warn("test-account suspension refused", "user", userID, "reason", reason)
+		_ = s.store.LogEnforcement(ctx, nil, &userID, "test_account_would_suspend", map[string]any{
+			"reason": reason, "case": caseID,
+		})
+		return nil
+	}
 	if err := s.store.SetSuspended(ctx, userID, true); err != nil {
 		return err
+	}
+	// Record the suspend-time IP hash for grant reversals: grant only
+	// knew registration + attestation-logged hashes, so a differing
+	// peer IP lingered banned after successful appeals.
+	if err := s.store.SetSuspendedIP(ctx, userID, ipHash); err != nil {
+		s.log.Error("suspend record ip", "err", err)
 	}
 	if err := s.store.SetAttestation(ctx, userID, 100, true, `{"suspended":true}`); err != nil {
 		return err
@@ -92,19 +110,15 @@ func (s *Server) suspendAccount(ctx context.Context, userID, ipHash, reason, cas
 		var err error
 		hashes, err = s.devices.DeviceHashesForUser(ctx, userID)
 		if err == nil {
+			em := &flags.DeviceEmitter{Base: flags.New(s.store), Lookup: s.devices}
 			for _, h := range hashes {
 				_ = s.devices.BanDevice(ctx, h, reason)
-				// Enforcement v2 F1: every account observed on the newly
-				// banned hash is flagged. The wave scorer, not this line,
-				// decides what the flags mean.
+				// Enforcement v2 F1 via the emitter (not inlined): every
+				// account observed on the newly banned hash is flagged,
+				// with the evasion premium when the reason says so. The
+				// wave scorer, not this line, decides what flags mean.
 				if linked, lerr := s.devices.LinkedAccounts(ctx, []string{h}); lerr == nil {
-					for _, uid := range linked {
-						_ = s.store.RecordFlag(ctx, flags.Flag{
-							UserID: uid, Family: flags.FamilyDevice,
-							Kind: "hash_banned:" + h, Weight: 40,
-							Evidence: map[string]any{"reason": reason, "hash": h},
-						})
-					}
+					_ = em.FlagHashBanned(ctx, h, reason, linked)
 				}
 			}
 		} else {

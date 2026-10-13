@@ -347,3 +347,16 @@ SELECT verdict, COUNT(*) FROM age_shadow_verdicts
 	}
 	return out, rows.Err()
 }
+
+// IsTestAccount reports the operator-only immunity tag. The tag is
+// set only by direct SQL UPDATE (no API route writes it) and is never
+// serialized to clients.
+func (s *Store) IsTestAccount(ctx context.Context, userID string) (bool, error) {
+	var v bool
+	err := s.pool.QueryRow(ctx,
+		`SELECT COALESCE(is_test, false) FROM users WHERE id = $1`, userID).Scan(&v)
+	if err != nil {
+		return false, fmt.Errorf("is test account: %w", err)
+	}
+	return v, nil
+}

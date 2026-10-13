@@ -127,6 +127,12 @@ type Config struct {
 	// one redeems once, so an uncapped ad path is a coin faucet. Coins buy the
 	// heavy-model bypass, so the faucet defeats the whole economy.
 	AdEarnLimit int
+	// MemoryQuotaBytes is the free stored-memory allowance per account
+	// (WS-C meter). Past it, MemoryOverageBlock-sized blocks cost
+	// MemoryOveragePrice coins each; unaffordable writes defer.
+	MemoryQuotaBytes    int64
+	MemoryOverageBlock  int64
+	MemoryOveragePrice  int
 	// AdEarnEnabled gates the watch-an-ad-to-earn path.
 	//
 	// Off by default. A display network (AdSense) has no rewarded format, so
@@ -289,6 +295,12 @@ type Config struct {
 	// reason age_hold_expired (appealable through the normal lifecycle).
 	// Default 168 (7 days).
 	AgeHoldSLAHours int
+	// AgeModelEnforce releases the fine-tuned minor-likelihood
+	// classifier from shadow mode: high-confidence verdicts place the
+	// (reversible) age hold, mid-band verdicts emit age-family flags,
+	// everything else stays log-only. Published as Privacy Policy
+	// v2026.8 §44 before enabling.
+	AgeModelEnforce bool
 }
 
 func env(key, def string) string {
@@ -494,6 +506,9 @@ func Load() (*Config, error) {
 		ShareBonus:           envInt64("PLATFORM_SHARE_BONUS", 15),
 		ShareEarnLimit:       envInt("PLATFORM_SHARE_EARN_LIMIT", 3),
 		AdEarnLimit:          envInt("PLATFORM_AD_EARN_LIMIT", 3),
+		MemoryQuotaBytes:   int64(envInt("PLATFORM_MEMORY_QUOTA_BYTES", 52428800)),
+		MemoryOverageBlock: int64(envInt("PLATFORM_MEMORY_OVERAGE_BLOCK_BYTES", 52428800)),
+		MemoryOveragePrice: envInt("PLATFORM_MEMORY_OVERAGE_PRICE", 6),
 		ImportDailyLimit:     envInt("PLATFORM_IMPORT_DAILY_LIMIT", 50),
 		AdEarnEnabled:        envBool("PLATFORM_AD_EARN_ENABLED", false),
 		AdCheckpointsEnabled: envBool("PLATFORM_AD_CHECKPOINTS_ENABLED", false),
@@ -551,6 +566,7 @@ func Load() (*Config, error) {
 		SMTPFrom:      env("PLATFORM_SMTP_FROM", ""),
 		SuspendDryRun: envBool("PLATFORM_SUSPEND_DRYRUN", false),
 		AgeHoldSLAHours: envInt("PLATFORM_AGE_HOLD_SLA_HOURS", 168),
+		AgeModelEnforce: envBool("PLATFORM_AGE_MODEL_ENFORCE", false),
 		// Enforcement v2: waves. enforce = real wave suspensions, with
 		// review copies and appeals as the safety net.
 		EnforcementMode: env("PLATFORM_ENFORCEMENT_MODE", "enforce"),

@@ -46,6 +46,11 @@
     # (auto-installed via systemd.services.flatpak-manage in configuration.nix)
     
 
+    # Audio / mic diagnostics — Blue Yeti (b58e:9e84) is class-compliant,
+    # pattern dial is hardware; amixer/arecord prove it without extra drivers.
+    alsa-utils
+    pavucontrol
+
     # Media / Utils
     vlc
     mpv
@@ -54,6 +59,7 @@
     yt-dlp      # music playlists / TikTok fallback (2026.08.19 verified)
     deno        # yt-dlp JS-challenge (EJS) + spotDL "made for kids" fix
     spotdl      # Spotify playlist -> YouTube audio + tags (needs Spotify API keys)
+    steamcmd    # Wallpaper Engine workshop downloads for we-add (needs Steam login)
     podman-tui  # container status in terminal for the Podman Cobalt backend
     ariang
     imv

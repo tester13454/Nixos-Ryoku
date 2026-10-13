@@ -81,3 +81,31 @@ func TestAuthorshipEmitterBands(t *testing.T) {
 		t.Fatal("handoff must always emit")
 	}
 }
+
+func TestDeviceEmitterBands(t *testing.T) {
+	ms := &memStore{}
+	em := &DeviceEmitter{Base: New(ms)}
+	ctx := context.Background()
+	if err := em.FlagHashBanned(ctx, "h1", "ban_evasion_suspected", []string{"u1", "u2"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(ms.flags) != 2 {
+		t.Fatalf("must flag every linked account: %+v", ms.flags)
+	}
+	for _, f := range ms.flags {
+		if f.Family != FamilyDevice || f.Weight != 45 {
+			t.Fatalf("evasion reason must carry the 45 premium: %+v", f)
+		}
+		if f.Kind != "hash_banned:h1" {
+			t.Fatalf("kind must name the hash: %+v", f)
+		}
+	}
+	ms2 := &memStore{}
+	em2 := &DeviceEmitter{Base: New(ms2)}
+	if err := em2.FlagHashBanned(ctx, "h2", "manual_review", []string{"u3"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(ms2.flags) != 1 || ms2.flags[0].Weight != 40 {
+		t.Fatalf("plain ban must weigh 40: %+v", ms2.flags)
+	}
+}

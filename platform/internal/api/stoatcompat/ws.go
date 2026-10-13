@@ -24,9 +24,41 @@ func (f *Facade) handleEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	raw := r.URL.Query().Get("token")
-	u, err := f.store.UserBySessionHash(r.Context(), f.auth.Hash(raw))
-	if raw == "" || err != nil {
+	if raw == "" {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	u, err := f.store.UserBySessionHash(r.Context(), f.auth.Hash(raw))
+	if err != nil {
+		// Unknown/revoked token: reject INSIDE the websocket protocol,
+		// not as an HTTP handshake error. A handshake 401 reaches the
+		// client as a generic socket failure, which its lifecycle reads
+		// as TemporaryFailure — an endless reconnect loop on the
+		// connecting screen with no way back to login. The Error frame
+		// below is the vocabulary the client listens for
+		// (InvalidSession -> removeSession -> login screen), from
+		// where a suspended account's next login attempt gets
+		// AccountSuspended and routes to the appeal page.
+		ws, werr := websocket.Accept(w, r, nil)
+		if werr != nil {
+			return
+		}
+		_ = ws.Write(r.Context(), websocket.MessageText,
+			[]byte(`{"type":"Error","data":{"type":"InvalidSession"}}`))
+		ws.Close(websocket.StatusNormalClosure, "invalid session")
+		return
+	}
+	if u.Suspended {
+		// Live token on a suspended account: same treatment. The
+		// client drops the session; the login attempt then receives
+		// AccountSuspended (auth.go) and funnels to the appeal door.
+		ws, werr := websocket.Accept(w, r, nil)
+		if werr != nil {
+			return
+		}
+		_ = ws.Write(r.Context(), websocket.MessageText,
+			[]byte(`{"type":"Error","data":{"type":"InvalidSession"}}`))
+		ws.Close(websocket.StatusNormalClosure, "suspended")
 		return
 	}
 	ws, err := websocket.Accept(w, r, nil)

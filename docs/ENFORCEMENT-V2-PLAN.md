@@ -123,12 +123,16 @@ New `internal/enforcement` package + job loop (same pattern as
 ## 3. Config & dry-run
 
 ```
-PLATFORM_ENFORCEMENT_MODE = observe | enforce     (default observe initially)
-PLATFORM_WAVE_DELAY_HOURS = 96                    (4 days)
-PLATFORM_CASE_FLOOR       = 60
-PLATFORM_MIN_FAMILIES     = 2
+PLATFORM_ENFORCEMENT_MODE = observe | enforce     (default enforce; waves auto-approved)
+PLATFORM_WAVE_DELAY_HOURS = 96                    (4 days; the one tunable)
 PLATFORM_IMMEDIATE_LANE   = underage_self_report  (comma list)
 ```
+
+`PLATFORM_CASE_FLOOR` / `PLATFORM_MIN_FAMILIES` were removed as env
+knobs: the case floor (60) and family floor (2) are code constants in
+`internal/enforcement`, because no deployment should be able to
+configure a single-signal ban. `PLATFORM_SUSPEND_DRYRUN` remains only
+as an emergency kill-switch for the immediate lane.
 
 `modules/platform.nix`: replace the single `PLATFORM_SUSPEND_DRYRUN=1`
 with `PLATFORM_ENFORCEMENT_MODE` (env → `cfg.EnforcementMode`).
