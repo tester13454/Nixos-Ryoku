@@ -32,6 +32,7 @@ import (
 	"github.com/mst/charplatform/internal/gate"
 	"github.com/mst/charplatform/internal/geoasn"
 	"github.com/mst/charplatform/internal/ingress"
+	"github.com/mst/charplatform/internal/queue"
 	"github.com/mst/charplatform/internal/retrieval"
 	"github.com/mst/charplatform/internal/review"
 	"github.com/mst/charplatform/internal/store"
@@ -90,6 +91,10 @@ type Server struct {
 	// when the review database is not provisioned: suspensions still
 	// execute, but no receipt reaches the reviewer queue.
 	review *review.Store
+	// turnstile is the busy-hours priority queue for generation
+	// turns. Nil (never wired) means every turn takes the standard
+	// lane, which is also the idle-hours behavior.
+	turnstile *queue.Turnstile
 	// compat is the Stoat facade, retained so late-wired stores (review)
 	// propagate to it after construction.
 	compat *stoatcompat.Facade
@@ -341,6 +346,20 @@ func (s *Server) routes() {
 	// age_hold copies.
 	s.mux.Handle("POST /api/review/holds/{id}/release", s.throttleAPI(s.requireReviewer(s.handleReleaseHold)))
 	s.mux.Handle("POST /api/review/holds/{id}/ban", s.throttleAPI(s.requireReviewer(s.handleBanHold)))
+	// Premium (style packs v1): catalog with owned/active state,
+	// purchase (coin debit + entitlement in one transaction), and
+	// activation. Activation of the free default (empty) is ungated.
+	s.mux.Handle("GET /api/me/premium", s.authed(s.handleListPremium))
+	s.mux.Handle("POST /api/me/premium/style/{id}/purchase", s.throttleAPI(s.authed(s.handlePurchasePack)))
+	s.mux.Handle("POST /api/me/style-pack", s.throttleAPI(s.authed(s.handleSetActivePack)))
+	// Roster features: priority queue, Discover boosts, group capacity,
+	// memory intelligence. All coin-debit purchases on the entitlement
+	// pattern; per-feature gates read the rows at point of use.
+	s.mux.Handle("POST /api/me/premium/priority/monthly", s.throttleAPI(s.authed(s.handlePurchasePriorityMonthly)))
+	s.mux.Handle("POST /api/me/premium/priority/turns", s.throttleAPI(s.authed(s.handleBuyPriorityTurns)))
+	s.mux.Handle("POST /api/me/premium/boost/{id}", s.throttleAPI(s.authed(s.handleBuyBoost)))
+	s.mux.Handle("POST /api/me/premium/group-capacity", s.throttleAPI(s.authed(s.handleBuyGroupCapacity)))
+	s.mux.Handle("POST /api/me/premium/memory-intel", s.throttleAPI(s.authed(s.handleBuyMemoryIntel)))
 	// Canonical legal texts + the account's own agreement audit trail.
 	s.mux.Handle("GET /api/me/policies", s.authed(s.handleGetPolicies))
 	s.mux.Handle("POST /api/me/policies/acknowledge", s.throttleAPI(s.authed(s.handleAcknowledgePolicies)))
@@ -1622,12 +1641,18 @@ func (s *Server) handleMemoryUsage(w http.ResponseWriter, r *http.Request, u *do
 		"deferred_writes":    deferred,
 	}
 	// Subscription state for the billing prompt: active window, grace
-	// countdown, read lock, and whether the balance is short.
+	// countdown, read lock, partial coverage (covered bytes), and
+	// whether the balance is short.
 	if sub, serr := s.store.MemorySub(r.Context(), u.ID); serr == nil && sub.HasRow {
 		resp["sub_active_until"] = sub.ActiveUntil.UTC().Format(time.RFC3339)
+		covered := s.cfg.MemoryQuotaBytes + sub.CoveredExtraBytes
+		if covered < s.cfg.MemoryQuotaBytes {
+			covered = s.cfg.MemoryQuotaBytes
+		}
+		resp["covered_bytes"] = covered
 		if sub.GraceSince != nil {
 			resp["grace_until"] = sub.GraceSince.Add(72 * time.Hour).UTC().Format(time.RFC3339)
-			resp["read_locked"] = time.Now().UTC().After(sub.ActiveUntil)
+			resp["read_locked"] = time.Now().UTC().After(sub.ActiveUntil) && b > covered
 			resp["prompt_earn"] = sub.PromptEarn
 			var owed int64
 			if b > s.cfg.MemoryQuotaBytes {

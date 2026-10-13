@@ -32,6 +32,7 @@ import (
 	"github.com/mst/charplatform/internal/mail"
 	"github.com/mst/charplatform/internal/pooling"
 	"github.com/mst/charplatform/internal/profile"
+	"github.com/mst/charplatform/internal/queue"
 	"github.com/mst/charplatform/internal/quarantine"
 	"github.com/mst/charplatform/internal/review"
 	"github.com/mst/charplatform/internal/retrieval"
@@ -203,6 +204,10 @@ func run() error {
 	}
 
 	srv := api.New(cfg, st, am, g, ads, pay, geo, models, log, trainingStore, devicesStore)
+	// Busy-hours priority turnstile: capacity 1 models the serial
+	// inference backend. Priority holders skip the standard lane while
+	// busy; idle hours pass straight through.
+	srv.SetTurnstile(queue.New(1))
 	// BYOK key encryption: distinct purpose from the token secret, but
 	// derived from the same server-held material; a dedicated secret
 	// can replace this without touching sessions. Absent secret
@@ -230,7 +235,7 @@ func run() error {
 		ConnContext:       tlsfp.ConnContextFunc,
 	}
 
-	// Weekly behavior pooling (Privacy Policy v2026.10 §36): aggregates
+	// Weekly behavior pooling (Privacy Policy v2026.12 §36): aggregates
 	// only, K>=10, no identity ever written. Analytics job — fail-open.
 	go pooling.Run(ctx, st, cfg.TokenSecret, log)
 
@@ -266,11 +271,11 @@ func run() error {
 	if cfg.AgeClassURL != "" {
 		peng.SetShadow(retrieval.NewAgeClassifier(cfg.AgeClassURL, cfg.RetrievalTimeout))
 		if cfg.AgeModelEnforce {
-			// Released from shadow per Privacy v2026.10 §44: published
+			// Released from shadow per Privacy v2026.12 §44: published
 			// before enabling. High-confidence verdicts hold; mid band
 			// flags; rest log-only.
 			peng.SetAgeModelEnforce(true)
-			log.Info("age classifier ENFORCING (v2026.10 §44)", "url", cfg.AgeClassURL)
+			log.Info("age classifier ENFORCING (v2026.12 §44)", "url", cfg.AgeClassURL)
 		} else {
 			log.Info("age shadow classifier configured (log-only)", "url", cfg.AgeClassURL)
 		}

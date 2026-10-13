@@ -1027,10 +1027,11 @@ var userEditableKinds = map[string]bool{"L1": true}
 
 // CreateMemoryCard writes a user-authored memory card.
 //
-// Confined to L1 on purpose. The user writes facts about themselves; anything
-// the character infers belongs to the engine, and letting the two mix would make
-// "what the character remembers" impossible to reason about -- a pinned
-// inference and a stated preference would be indistinguishable downstream.
+// CreateMemoryCard writes a user-authored memory card. The
+// per-account length cap comes from MemoryCardCap: 400 runes free,
+// 800 with the memory-intelligence pack (roster #8). The cap fn is
+// fail-open to the free limit, so a store error tightens rather than
+// loosens.
 func (s *Store) CreateMemoryCard(ctx context.Context, c *domain.MemoryCard) error {
 	if !userEditableKinds[c.Layer] {
 		return ErrNotEditable
@@ -1039,7 +1040,8 @@ func (s *Store) CreateMemoryCard(ctx context.Context, c *domain.MemoryCard) erro
 	if content == "" {
 		return ErrEmptyMemory
 	}
-	if len([]rune(content)) > maxUserMemoryRunes {
+	cap := s.MemoryCardCap(ctx, c.UserID)
+	if len([]rune(content)) > cap {
 		return ErrMemoryTooLong
 	}
 	kind := strings.TrimSpace(c.Kind)
@@ -1096,7 +1098,7 @@ func (s *Store) UpdateMemoryCard(ctx context.Context, userID, cardID, content, k
 	if content == "" {
 		return ErrEmptyMemory
 	}
-	if len([]rune(content)) > maxUserMemoryRunes {
+	if cap := s.MemoryCardCap(ctx, userID); len([]rune(content)) > cap {
 		return ErrMemoryTooLong
 	}
 	kind = strings.TrimSpace(kind)
@@ -1262,7 +1264,10 @@ type MemorySubState struct {
 	ActiveUntil time.Time
 	GraceSince  *time.Time
 	PromptEarn  bool
-	HasRow      bool
+	// CoveredExtraBytes is the byte amount of overage the account's
+	// coins bought this window, on top of the free quota.
+	CoveredExtraBytes int64
+	HasRow            bool
 }
 
 func (s *Store) MemorySub(ctx context.Context, userID string) (*MemorySubState, error) {
@@ -1270,9 +1275,10 @@ func (s *Store) MemorySub(ctx context.Context, userID string) (*MemorySubState, 
 	var au time.Time
 	var gs sql.NullTime
 	var pe bool
+	var ceb int64
 	err := s.pool.QueryRow(ctx,
-		`SELECT active_until, grace_since, prompt_earn FROM memory_overage_subs WHERE user_id = $1`,
-		userID).Scan(&au, &gs, &pe)
+		`SELECT active_until, grace_since, prompt_earn, covered_extra_bytes FROM memory_overage_subs WHERE user_id = $1`,
+		userID).Scan(&au, &gs, &pe, &ceb)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return st, nil
 	}
@@ -1286,6 +1292,7 @@ func (s *Store) MemorySub(ctx context.Context, userID string) (*MemorySubState, 
 		st.GraceSince = &t
 	}
 	st.PromptEarn = pe
+	st.CoveredExtraBytes = ceb
 	return st, nil
 }
 
@@ -1359,24 +1366,50 @@ func (s *Store) SweepMemorySubs(ctx context.Context, quota, block int64, price i
 			graced++
 			continue
 		}
+		// Trim target is the covered ceiling, not the free quota:
+		// partial payers keep every byte their coins bought; only
+		// uncovered blocks go.
+		ceiling, cerr := s.MemoryCoveredQuota(ctx, uid, quota, block)
+		if cerr != nil {
+			ceiling = quota
+		}
 		var del, fr int64
 		if terr := s.pool.QueryRow(ctx,
-			`SELECT deleted, freed FROM memory_trim_to_quota($1,$2)`, uid, quota).Scan(&del, &fr); terr != nil {
+			`SELECT deleted, freed FROM memory_trim_to_paid($1,$2)`, uid, ceiling).Scan(&del, &fr); terr != nil {
 			continue
 		}
 		trimmed++
 		freed += fr
-		// Grace clears only when the meter is actually back within
-		// quota. A stale meter with no backing rows (nothing to
+		// Grace clears only when the meter is back within the covered
+		// ceiling. A stale meter with no backing rows (nothing to
 		// delete) stays in grace instead of flapping clear → re-grace
 		// every sweep.
 		var now_bytes int64
 		if berr := s.pool.QueryRow(ctx,
-			`SELECT COALESCE(bytes,0) FROM user_memory_bytes WHERE user_id=$1`, uid).Scan(&now_bytes); berr == nil && now_bytes <= quota {
+			`SELECT COALESCE(bytes,0) FROM user_memory_bytes WHERE user_id=$1`, uid).Scan(&now_bytes); berr == nil && now_bytes <= ceiling {
 			_, _ = s.pool.Exec(ctx,
 				`UPDATE memory_overage_subs SET grace_since=NULL, prompt_earn=FALSE, updated_at=now() WHERE user_id=$1`, uid)
 		}
 		_ = del
 	}
 	return renewed, graced, trimmed, freed, nil
+}
+
+// MemoryCoveredQuota computes the byte ceiling an account's paid
+// blocks protect: free quota + covered blocks x block size, clamped
+// to at least the free quota. The sweeper trims to this, not to the
+// free quota, so partial payers keep what they bought.
+func (s *Store) MemoryCoveredQuota(ctx context.Context, userID string, freeQuota, block int64) (int64, error) {
+	sub, err := s.MemorySub(ctx, userID)
+	if err != nil {
+		return freeQuota, err
+	}
+	if sub == nil || !sub.HasRow {
+		return freeQuota, nil
+	}
+	covered := freeQuota + sub.CoveredExtraBytes
+	if covered < freeQuota {
+		covered = freeQuota
+	}
+	return covered, nil
 }

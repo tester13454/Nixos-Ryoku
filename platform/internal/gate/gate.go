@@ -277,3 +277,7 @@ func reasonFor(group, heavy bool) string {
 		return domain.LedgerTurn
 	}
 }
+
+// Busy reports the inverse of the quiet window: the load detector's
+// busy state, which is when the priority turnstile matters.
+func (g *Gate) Busy() bool { return !g.quietHours() }

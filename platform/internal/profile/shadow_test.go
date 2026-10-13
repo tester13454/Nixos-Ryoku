@@ -133,7 +133,7 @@ func TestShadowVerdictModelLabel(t *testing.T) {
 	// The stamped label must name the served generation. v5 rows were
 	// written while v6 was served (label/checkpoint skew); the const
 	// comment requires bumping both together.
-	if ModelName != "laya-age-v6" {
+	if ModelName != "laya-age-v10" {
 		t.Fatalf("ModelName must match the served checkpoint generation, got %q", ModelName)
 	}
 }

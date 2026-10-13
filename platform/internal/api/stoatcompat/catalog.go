@@ -120,6 +120,22 @@ func (f *Facade) handleCharacterPublish(w http.ResponseWriter, r *http.Request) 
 		compatErr(w, http.StatusNotFound, "UnknownCharacter")
 		return
 	}
+	// Publish fee (ToS §13, roster #5): publishing to the public
+	// Discover catalog costs 15 coins. Private/unlisted publishes are
+	// free; the fee fires only when the card actually went public.
+	if c.Visibility == "public" && c.Discoverable {
+		if _, perr := f.store.DebitCoins(ctx, u.ID, 15, "Discover publish: "+c.Name,
+			"subscription", "B", 1.0, nil); perr != nil {
+			// Cannot afford the fee: the publish is rolled back to
+			// private rather than left half-published. The card stays
+			// owned; the owner can publish when they have the coins.
+			if _, rerr := f.store.PublishCharacter(ctx, u.ID, platformID, "private", req.SamplePrompts); rerr != nil {
+				f.log.Error("publish fee rollback", "err", rerr)
+			}
+			compatErr(w, http.StatusPaymentRequired, "PublishFeeRequired")
+			return
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"id": charID, "visibility": c.Visibility, "discovery_state": c.DiscoveryState,
 	})

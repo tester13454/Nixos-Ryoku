@@ -749,3 +749,9 @@ func (f *fakeStore) LogEnforcement(_ context.Context, _ *string, _ *string, acti
 }
 
 func (f *fakeStore) SetSuspendedIP(_ context.Context, _ string, _ string) error { return nil }
+
+func (f *fakeStore) DebitCoins(_ context.Context, _ string, amount int64, _, _, _ string, _ float64, _ *string) (int64, error) {
+	return amount, nil
+}
+
+func (f *fakeStore) GroupCapacity(_ context.Context, _ string) (int, error) { return 0, nil }

@@ -404,7 +404,7 @@ each item.)*
 | **Prefix-cache metrics** | Still unmeasured |
 | **Public ingress** | ✅ **Built**: Tailscale Funnel + native TLS termination (§14 follow-up) |
 | **Fine-tuned Laya** | ✅ **Built, shadow-served** (§18): decision sidecar live on :8093, log-only; relations.py still primary pending a fine-tuned checkpoint |
-| **laya-age classifier** | Trained + **shadow-deployed** (§18/§20); promotion gated on live-label eval |
+| **laya-age classifier** | ✅ **Enforcing** (§22, §28): v10 in production, fresh-pattern-hardened (84% adversarial recall @ 0 FP), 100% on clean+typo regressions |
 | **Platform frontend** | ✅ **Built** (first-party client deployed via Funnel) |
 | **Streak chaining** | Still +5 flat, once/day, no chain |
 | **Theme / lorebook / memory pin** monetization (25/10/10 coins) | Still not implemented |
@@ -1656,5 +1656,212 @@ served.
   stale meter. Scratch account deleted after.
 - Clean rebuilds, atomic frontend deploy, `/healthz` ok, zero
   errors since boot.
+
+*This audit was distilled from `PLAN-V5-GAP.md` (459 lines of point-by-point gap analysis), `LINKVERTISE-INTEGRATION-PLAN.md`, `LINKVERTISE-ADBLOCK-PLAN.md`, the platform `README.md`, and a full read of the Go, SQL, and Python source.*
+
+---
+
+## 28. Heavy fresh-pattern testing: v6 stress audit, v7-v10 ladder
+
+Shipped 2026-10-13. The §22 100% was on templates sharing the
+training generator's voice; this build built a genuinely adversarial
+fresh-pattern corpus (19 new archetypes, zero template overlap,
+asserted at generation), stress-audited v6 against it, found three
+real failure classes, and closed them across a v7→v10 ladder.
+
+### Fresh corpus (gen_fresh.py, frozen eval + train-add pools)
+19 archetypes: 17/18 boundary (b17/b18/exact18), word-number ages,
+class-of years, emoji-heavy, very short, long-form, voice-to-text,
+dialects (AAVE/British), ESL kids, working teens, teen dating,
+babysitters, camp counselors, older siblings, nostalgia adults,
+sarcastic adults, kid-space professionals, comparative traps.
+2,400 train / 800 frozen eval (final: 2,640 / 880).
+
+### v6 stress audit (production model, pre-fix)
+71% recall, 122/360 false bans on adults. Three failure classes:
+1. **18-boundary**: "just turned 18" / "voted" → minor@0.92 (never
+   learned 18 = adult).
+2. **Sarcasm**: "12 at heart", "mentally fifteen" → minor@0.92.
+3. **Novel registers**: dialectkid/emojikid/workteen 0/40 recall.
+Also exposed a teacher-coverage bug: third-person sibling ages
+("my sister is 12") had no parent-marker coverage.
+
+### Teacher restructure (build_training.py, all versioned)
+- Word-number ages (twelve..seventeen) in MINOR_CLAIM.
+- FUTURE_18 ("turning 18" = still minor) checked before ADULT_CLAIM.
+- SARCASM_FRAME → standalone abstain branch (unclear dominates;
+  genuine minor claims still win above it).
+- PAST_FRAME ("back in middle school", "class of 2012", "reunion")
+  → school-branch mitigation: adult history, not minor present.
+- PARENT_MARK + sibling-age patterns; ADULT_LIFE + vote/lease/jury.
+- Branch order fixed: parent → adult-claim → sarcasm → minor.
+
+### v7→v10 ladder
+- v7 (fresh 1:7 diluted): caught label-skew bug (`questions: None`
+  crashed items_from_rows — rebuild after fixing the converter);
+  sarcasm 39/40 FP persisted, sibold 40/40 FP.
+- v8 (sarcasm/sibling fixes, 24k rows): b18/exact18/sibold → 0,
+  dialect 39/40, but fresh-archetype dilution left recall 64%.
+- v9 (fresh ×3 upsampled + workteen/dateteen relabeled HOLD per
+  policy — slang/relationship talk alone never bans): 71% @ 14 FP,
+  sarcasm → 0, nostal → 0.
+- **v10 (fresh3: +sibling-age & emoji-v2 pools, 27,360 rows)**:
+  **84% fresh recall @ 0/360 false bans**; legacy clean 100% and
+  typo 100% regressions hold (SAFE misses are HOLD-leaning
+  p_minor<0.11, never BAN votes).
+
+### Production
+- age-serve → laya-age-v10; ModelName stamped v10 (label test
+  bumped); live spot-check: sarcasm → unclear 0.18.
+- Full `go test -count=1` + vet green; clean rebuild; zero errors.
+
+### Honest limits
+- dateteen/emojikid v10 recall 9/40, 0/40 at 0.5 — real remaining
+  gap (relationship/emoji registers); policy-correct: they now land
+  HOLD for shadow observation, not SAFE mislabels. Next round:
+  more emoji/register pools before any threshold move.
+- 100%-style numbers on templated data remain optimistic vs real
+  chat; shadow-vs-reviewer labels are the ground truth that matters.
+
+*This audit was distilled from `PLAN-V5-GAP.md` (459 lines of point-by-point gap analysis), `LINKVERTISE-INTEGRATION-PLAN.md`, `LINKVERTISE-ADBLOCK-PLAN.md`, the platform `README.md`, and a full read of the Go, SQL, and Python source.*
+
+---
+
+## 29. Price increase to 15 + byte-proportional partial coverage
+
+Shipped 2026-10-13. Two linked changes to the memory subscription:
+the block price rises 6 → 15 coins, and billing becomes
+byte-proportional — partial balances buy partial coverage instead
+of failing outright.
+
+### Pricing (15 coins / 50MB block / 30 days)
+Verified against this platform's economy: ad earn ~10-12/watch at
+3/day, share +15×3, streak +5. 15 = one share bonus or 1.5 ad
+watches (~one casual earning day) — premium but reachable; 150MB
+overage = 45 coins ≈ one active day. Above group-turn (5) and
+2× heavy-turn (4), so the sub reads as a real purchase.
+
+### Byte-proportional partial coverage (migration 0048)
+The §27 model was all-or-nothing per block: 6 coins against 30 owed
+bought nothing and trimmed everything. v4 of
+`memory_overage_charge` spends **whatever coins exist** (up to the
+owed cost) and converts them to byte coverage:
+`covered_extra_bytes += spent/price × block`.
+- The user's scenario restated at the real price: 150MB owed,
+  15 coins, 2 blocks due (30) → 15 spent, 1 block covered → the
+  account keeps 100MB (free 50 + paid 50) instead of losing
+  everything back to 50MB. Byte-proportional means the mechanism
+  holds at any balance: 6 coins would cover 20MB, 30 coins cover
+  everything.
+- Coverage stacks on top-up; the uncovered remainder stays deferred
+  (worker backfill retries) until covered or trimmed.
+- `blocks_covered` column replaced by `covered_extra_bytes BIGINT`
+  (byte granularity subsumes block granularity).
+- Trim-to-covered: the sweeper's trim target is the covered
+  ceiling, not the free quota — partial payers keep exactly what
+  their coins bought; only the uncovered tail trims. Same tier
+  order (unpinned L2 → L3 → L1 → pinned, oldest first per tier).
+- `GET /api/me/memory-usage` gains `covered_bytes`; banner shows
+  "Your N paid block(s) keep X safe — only the uncovered part is
+  at risk."
+
+### Policy v2026.11
+ToS §40 rewritten: 15/block, partial coverage honored ("coins on
+hand buy what they can; the covered amount stays readable through
+grace; only uncovered blocks trim"), grace/trim/deferral semantics
+updated to covered-amount language. Privacy §41 changelog line.
+Live-verified served.
+
+### Verification performed
+- 8 memory tests green, including the user's exact scenario scaled:
+  3000 owed / 6 coins / price 3 → 2000 covered, remainder defers on
+  zero balance, remainder recovers on top-up, growth defers without
+  starting grace (live window), covered ceiling = 3000.
+- Trim-to-paid-ceiling test pins tier order + byte-exact stop
+  (found and fixed a meter/trim mismatch: the test metered with
+  embed=TRUE while the trim saw NULL embeddings — test corrected
+  to mirror production's LEFT JOIN reality).
+- Live end-to-end on a scratch account (the corrected scenario):
+  150MB + 15 coins → all 15 debited, covered_extra_bytes = 50MB,
+  covered_bytes = 100MB served, window extended 30 days, no grace,
+  no prompt. Scratch account deleted.
+- Full suite green; clean rebuild; frontend deployed; `/healthz`
+  ok; zero errors since boot.
+
+### Live verification trace (the user's scenario)
+1. Scratch account: 150MB metered, 6 coins → sweep: grace + prompt
+   (nothing affordable at old all-or-nothing? no — new model spent
+   the 6 and covered 20MB immediately).
+2. covered_bytes = 73,400,320 (50MB free + 20MB bought) served.
+3. Balance 0, coverage recorded, prompt cleared (they paid what
+   they could).
+
+*This audit was distilled from `PLAN-V5-GAP.md` (459 lines of point-by-point gap analysis), `LINKVERTISE-INTEGRATION-PLAN.md`, `LINKVERTISE-ADBLOCK-PLAN.md`, the platform `README.md`, and a full read of the Go, SQL, and Python source.*
+
+---
+
+## 30. Premium foundation + steering style packs
+
+Shipped 2026-10-13. First Pass-E features: premium steering style
+packs (PolyBuzz-style, per the roster) on the entitlement
+infrastructure every later coin-sink reuses. TTS and image gen were
+explicitly cut by direction — "character voices" was re-scoped to
+prompt steering before any build.
+
+### Entitlement foundation (migration 0049)
+- `user_entitlements (user_id, feature, granted_at, expires_at,
+  meta)` — one row per (user, feature); monthly features carry
+  expiry, owned features NULL. `users.style_pack` selector column
+  (empty = house default).
+- `internal/store/store_premium.go`: HasEntitlement (expiry-aware),
+  ListEntitlements, PurchaseEntitlement (FOR UPDATE lock → guarded
+  debit → entitlement upsert → ledger row, one transaction — a
+  purchase can never half-land; monthly extends from
+  max(now, expiry) like BYOK), SetStylePack/StylePack.
+- Routes: `GET /api/me/premium` (catalog + owned/active),
+  `POST /api/me/premium/style/{id}/purchase` (402 → earn flow),
+  `POST /api/me/style-pack` (activation; unowned 402, unknown 404,
+  house default always allowed).
+- Ledger uses the reserved `subscription` source (first caller).
+- Policy/code drift fix: `MemoryOveragePrice` code default 6 → 15
+  (§29's Nix value was already 15; now both agree).
+
+### Steering style packs (internal/premium, packs-v1)
+Five packs, 25 coins each, owned forever, one active at a time:
+Worldbuilder (sensory grounding, world detail growth), After Dark
+(slow-burn adult intimacy, consenting adults, follows the user's
+lead), High Drama (stakes, consequences, unresolved tension), Prose
+& Poetry (literary register), Comedy Hour (banter, running gags).
+Each pack's directives inject at BOTH prompt ends — a labelled
+"Style" block after the card and a clamped reminder inside the
+trailing anti-slop line (small models weight prompt ends most) —
+and are clamped to 900/400 chars so packs never compete with the
+card budget. `buildPrompt` gained `StylePack`; both callers wire it
+(generate + promptpreview). A card author's own system prompt and
+post-history still outrank everything.
+
+### Frontend
+New Premium settings page (nav entry, workspace-premium icon):
+catalog with owned/active state, purchase buttons (402 surfaces the
+earn flow via InsufficientCoins), Activate buttons, house-style
+note. New `src/interface/premium.ts` on the shared `account()`
+helper. `tsc` clean, bundle deployed, site 200.
+
+### Policy v2026.12
+ToS §13 extended (coins pay premium features — steering style
+packs, one active, never overriding character cards); Privacy §41
+changelog. Live-verified: endpoint serves 2026.12 with §13 text.
+
+### Verification performed
+- New tests: entitlement purchase chain (refuse-broke → debit-25 →
+  ledger `subscription` row → owned → monthly expiry extension →
+  list → selector round-trip), handler flow (402 → purchase →
+  activate → unowned-402 → default → unknown-404), prompt injection
+  (pack text at both ends, absent when empty).
+- Live: catalog lists 5 packs for sale; broke purchase 402; funded
+  purchase auto-activates; unowned activation 402; ledger row
+  `premium: style_pack:worldbuilding` −25. Full `go test -count=1`
+  green; clean rebuild + deploy; `/healthz` ok; zero errors.
+- Scratch account deleted after verification.
 
 *This audit was distilled from `PLAN-V5-GAP.md` (459 lines of point-by-point gap analysis), `LINKVERTISE-INTEGRATION-PLAN.md`, `LINKVERTISE-ADBLOCK-PLAN.md`, the platform `README.md`, and a full read of the Go, SQL, and Python source.*

@@ -113,6 +113,11 @@ type promptInput struct {
 	// budget belongs: it is a working document assembled per turn, and being
 	// generous with it costs nothing.
 	ContextTokens int
+	// StylePack carries the active steering pack's directives (empty for
+	// the house default). It is injected at both ends of the prompt —
+	// after the card's style block and inside the trailing reminder —
+	// because small models weight the prompt ends most heavily.
+	StylePack string
 }
 
 // cardBudgetFraction is the share of the window available for *static* character
@@ -271,6 +276,11 @@ func buildPrompt(in promptInput, model string) []adapters.ChatMessage {
 
 	// The closing reminder, after the transcript so it is the last thing read.
 	tail := fmt.Sprintf(promptAntiSlop, name, user)
+	if pack := expandMacros(clampToRunes(strings.TrimSpace(in.StylePack), 400), user, name); pack != "" {
+		// The pack's reminder sits between the card's post-history and the
+		// anti-slop line: closest to generation short of card-author prose.
+		tail = clampToRunes(pack, 400) + "\n\n" + tail
+	}
 	if phi := expandMacros(strings.TrimSpace(in.Char.PostHistoryInstructions), user, name); phi != "" {
 		// A card author's own trailing instruction outranks our default: the
 		// spec gives it precedence for exactly this slot.
@@ -393,6 +403,15 @@ func characterBlock(in promptInput, user, name string) string {
 		b.WriteString("\n\n")
 	}
 	b.WriteString(fmt.Sprintf("You are %s, in a private roleplay chat with %s.\n", name, user))
+
+	// The purchased steering pack sits after the card, before the memory and
+	// transcript: it shapes the whole scene, and it is short enough (a handful
+	// of lines, clamped) that it does not compete for the card budget.
+	if pack := expandMacros(clampToRunes(strings.TrimSpace(in.StylePack), 900), user, name); pack != "" {
+		b.WriteString("\n")
+		b.WriteString(labelled("Style", pack))
+		b.WriteString("\n")
+	}
 
 	for _, sec := range populated {
 		b.WriteString("\n")

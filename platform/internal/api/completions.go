@@ -198,6 +198,16 @@ func (s *Server) completeSyncWith(w http.ResponseWriter, r *http.Request, u *dom
 	model adapters.ModelPort, creq adapters.CompletionRequest, req chatCompletionRequest,
 	created int64, checkpoint *domain.AdCheckpoint, zeroLog bool) {
 	ctx := r.Context()
+	// Busy-hours priority turnstile: priority holders proceed
+	// immediately; standard requests queue behind them (bounded by
+	// the request context). Idle hours: pass-through.
+	rel, perr := s.priorityTurn(ctx, u)
+	if perr != nil {
+		openAIErr(w, http.StatusServiceUnavailable,
+			"the queue is full right now, try again shortly", "rate_limit_error")
+		return
+	}
+	defer rel()
 	res, err := model.Complete(ctx, creq)
 	if err != nil {
 		s.log.Error("completion", "err", err, "model", creq.Model)
@@ -270,6 +280,18 @@ func (s *Server) streamCompletionWith(w http.ResponseWriter, r *http.Request, u 
 	}
 
 	var full string
+	// Same turnstile for the stream path: the pass must be held for the
+	// stream's lifetime (a stream IS the turn), so no defer — release
+	// rides the stream's own completion paths.
+	srel, serr := s.priorityTurn(r.Context(), u)
+	if serr != nil {
+		send(map[string]any{"error": map[string]any{
+			"message": "the queue is full right now, try again shortly",
+			"type":    "rate_limit_error"}})
+		fmt.Fprint(w, "data: [DONE]\n\n")
+		flusher.Flush()
+		return
+	}
 	chunks, errs := model.Stream(r.Context(), creq)
 
 	// Token accounting for the stream path. Every streamed turn used to persist
@@ -302,6 +324,7 @@ func (s *Server) streamCompletionWith(w http.ResponseWriter, r *http.Request, u 
 	for {
 		select {
 		case <-r.Context().Done():
+			srel()
 			return
 		case err, ok := <-errs:
 			// The adapters close their error channel before their data channel
@@ -320,6 +343,7 @@ func (s *Server) streamCompletionWith(w http.ResponseWriter, r *http.Request, u 
 				send(map[string]any{"error": map[string]any{"message": err.Error(), "type": "server_error"}})
 			}
 			finish()
+			srel()
 			fmt.Fprint(w, "data: [DONE]\n\n")
 			flusher.Flush()
 			return
@@ -328,6 +352,7 @@ func (s *Server) streamCompletionWith(w http.ResponseWriter, r *http.Request, u 
 				outTok = approxTokensText(full)
 				emitMeta()
 				finish()
+				srel()
 				fmt.Fprint(w, "data: [DONE]\n\n")
 				flusher.Flush()
 				return

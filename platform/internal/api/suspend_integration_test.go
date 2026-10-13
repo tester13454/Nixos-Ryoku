@@ -427,3 +427,76 @@ VALUES ($1, now() - interval '1 hour', now() - interval '1 hour', TRUE)`, uid); 
 		t.Fatalf("grace must keep the newest: %q", got[0].MemoryCard.Content)
 	}
 }
+
+// TestStylePackPurchasesAndActivate end-to-end: catalog → insufficient
+// coins → funded purchase (auto-activates) → re-activation allowed →
+// unowned activation refused → house default always allowed.
+func TestStylePackPurchasesAndActivate(t *testing.T) {
+	st := apiTestStore(t)
+	srv := &Server{cfg: &config.Config{SuspendDryRun: false}, store: st,
+		log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	ctx := context.Background()
+	uid := seedBanUser(t, st, "premium@example.test")
+	caller := &domain.User{ID: uid}
+
+	// Purchase with no coins: 402.
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest("POST", "/api/me/premium/style/spicy/purchase", nil)
+	req.SetPathValue("id", "spicy")
+	srv.handlePurchasePack(rec, req, caller)
+	if rec.Code != 402 {
+		t.Fatalf("broke purchase must 402, got %d", rec.Code)
+	}
+
+	// Fund; purchase succeeds and auto-activates.
+	if _, err := st.CreditCoins(ctx, uid, 25, "t", "test", "B", 1.0, nil); err != nil {
+		t.Fatal(err)
+	}
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest("POST", "/api/me/premium/style/spicy/purchase", nil)
+	req.SetPathValue("id", "spicy")
+	srv.handlePurchasePack(rec, req, caller)
+	if rec.Code != 200 {
+		t.Fatalf("purchase must succeed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Activation of the owned pack: 200.
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest("POST", "/api/me/style-pack",
+		strings.NewReader(`{"pack":"spicy"}`))
+	srv.handleSetActivePack(rec, req, caller)
+	if rec.Code != 200 {
+		t.Fatalf("owned activation must succeed: %d", rec.Code)
+	}
+	got, _ := st.StylePack(ctx, uid)
+	if got != "spicy" {
+		t.Fatalf("active pack: %q", got)
+	}
+
+	// Activation of an unowned pack: 402.
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest("POST", "/api/me/style-pack",
+		strings.NewReader(`{"pack":"worldbuilding"}`))
+	srv.handleSetActivePack(rec, req, caller)
+	if rec.Code != 402 {
+		t.Fatalf("unowned activation must 402, got %d", rec.Code)
+	}
+
+	// House default (empty): always allowed.
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest("POST", "/api/me/style-pack",
+		strings.NewReader(`{"pack":""}`))
+	srv.handleSetActivePack(rec, req, caller)
+	if rec.Code != 200 {
+		t.Fatalf("default activation must succeed: %d", rec.Code)
+	}
+
+	// Unknown pack: 404.
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest("POST", "/api/me/style-pack",
+		strings.NewReader(`{"pack":"nonexistent"}`))
+	srv.handleSetActivePack(rec, req, caller)
+	if rec.Code != 404 {
+		t.Fatalf("unknown pack must 404, got %d", rec.Code)
+	}
+}

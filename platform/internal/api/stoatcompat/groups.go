@@ -56,6 +56,17 @@ func (f *Facade) handleCreateGroup(w http.ResponseWriter, r *http.Request) {
 		compatErr(w, http.StatusBadRequest, "InvalidGroup")
 		return
 	}
+	// Group capacity (roster #9): 4 members free, +2 per capacity
+	// purchase, hard cap 10. The owner's balance governs the group.
+	bonus, berr := f.store.GroupCapacity(ctx, u.ID)
+	if berr != nil {
+		bonus = 0
+	}
+	maxMembers := 4 + bonus
+	if len(ids) > maxMembers {
+		compatErr(w, http.StatusPaymentRequired, "GroupCapacityExceeded")
+		return
+	}
 	title := strings.TrimSpace(req.Name)
 	if title == "" {
 		title = strings.Join(names, ", ")

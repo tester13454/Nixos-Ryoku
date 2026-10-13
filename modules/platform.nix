@@ -223,8 +223,13 @@ in
 
     memoryOveragePrice = lib.mkOption {
       type = lib.types.int;
-      default = 6;
-      description = "Coins charged per overage block past the free quota.";
+      default = 15;
+      description = ''
+        Coins charged per 50MB overage block per 30-day window. 15 is
+        ~one casual earning day (one share bonus or 1.5 ad watches):
+        premium but reachable, and partial balances buy partial
+        coverage rather than failing outright.
+      '';
     };
 
     quietHoursVerdictFile = lib.mkOption {

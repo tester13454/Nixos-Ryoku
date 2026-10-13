@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/mst/charplatform/internal/domain"
+	"github.com/mst/charplatform/internal/premium"
 	"github.com/mst/charplatform/internal/store"
 )
 
@@ -64,6 +65,17 @@ func (s *Server) handlePromptPreview(w http.ResponseWriter, r *http.Request, u *
 		Memory:   s.recallMemoryCtx(r.Context(), u, char.ID, transcriptForRecall(history)),
 		History:  s.trimTranscript(s.transcript(r.Context(), u, conv, history)),
 		Greeting: greetingFor(char, user, history, s.cfg.ModelContextTokens),
+		StylePack: func() string {
+			id, err := s.store.StylePack(r.Context(), u.ID)
+			if err != nil || id == "" {
+				return ""
+			}
+			p, err := premium.ByID(id)
+			if err != nil {
+				return ""
+			}
+			return p.Prompt
+		}(),
 	}, model)
 
 	rendered := make([]map[string]string, 0, len(msgs))

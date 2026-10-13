@@ -740,9 +740,15 @@ def conversations_needing_work(conn):
             FROM conversations c
             JOIN messages m ON m.conversation_id = c.id
             LEFT JOIN memory_state s ON s.conversation_id = c.id
-            GROUP BY c.id, s.processed_messages, s.last_message_id
+            GROUP BY c.id, c.user_id, s.processed_messages, s.last_message_id
             HAVING count(m.id) - coalesce(s.processed_messages, 0) >= %s
-            ORDER BY max(m.created_at) DESC
+            ORDER BY CASE WHEN EXISTS (
+                        SELECT 1 FROM user_entitlements ue
+                         WHERE ue.user_id = c.user_id
+                           AND ue.feature = 'memory_intelligence'
+                           AND (ue.expires_at IS NULL OR ue.expires_at > now())
+                   ) THEN 0 ELSE 1 END,
+                     max(m.created_at) DESC
             LIMIT 20
         """, (TRIGGER_EVERY,))
         return cur.fetchall()

@@ -22,7 +22,7 @@ import (
 // the alias keeps call sites readable.
 const CurrentPolicyVersion = store.PolicyVersion
 
-const policyTerms = `Terms of Service (v2026.10)
+const policyTerms = `Terms of Service (v2026.12)
 
 These Terms of Service ("Terms") govern your access to and use of the
 Dramatis character-conversation service, including its web application,
@@ -155,7 +155,10 @@ first, and that check answers only whether the password matches your
 Account. If you believe your Account has been compromised, change
 your password and contact us through the channels in section 28.
 13. Coins. Coins are a virtual unit that pay for premium models, group
-chats, and turns past your daily allowance. Coins have no cash value,
+chats, turns past your daily allowance, and premium features offered
+in the Premium settings — currently steering style packs that shape
+how characters write (scene detail, stakes, register) on top of each
+character's own card. Coins have no cash value,
 are non-transferable, and never expire — but coins granted by abuse
 can be removed. The coin ledger is append-only: corrections are
 recorded as new rows rather than edits, so the balance shown in the
@@ -316,24 +319,28 @@ the turns you send and to validate the key when you save it.
 Account; the current meter is readable from your settings at any
 time. Metering records the size of stored memory, not its contents,
 and exists to keep storage fair across accounts. The first 50MB per
-Account is free; past that, each started 50MB block costs 6 coins
+Account is free; past that, each started 50MB block costs 15 coins
 per 30 days, debited automatically with a ledger row you can
-inspect, and renewed the same way while you stay over quota. If a
-renewal finds too few coins, you enter a 72-hour grace: earning and
-bot creation keep working, but only the free 50MB of memory is
-readable, and your settings show the countdown with a way to earn
-the coins — which are taken the moment your balance covers them.
-Unpaid past 72 hours, memory is trimmed back to the free quota,
-oldest re-derivable summaries first and hand-kept or pinned cards
-last, until the meter fits; trimming removes cards and is
-irreversible, which is why the grace, the countdown, and the
-earn prompt come first. Writes your balance cannot cover are
-deferred until you top up — never dropped and never partially
-stored. This section is the section 19 notice for that pricing: it
-takes effect with this version.
+inspect, and renewed the same way while you stay over quota.
+Partial payment is honored: if your balance covers some but not
+all of the blocks you owe, the coins on hand are taken, those
+blocks stay covered, and only the uncovered remainder is at risk.
+If a renewal finds too few coins, you enter a 72-hour grace:
+earning and bot creation keep working, but only your covered
+amount (free quota plus paid blocks) is readable, and your
+settings show the countdown with a way to earn the coins — which
+are taken the moment your balance covers them. Unpaid past 72
+hours, memory is trimmed back to your covered amount, oldest
+re-derivable summaries first and hand-kept or pinned cards last,
+until the meter fits; trimming removes cards and is irreversible,
+which is why the grace, the countdown, and the earn prompt come
+first. Writes your balance cannot cover are deferred until you top
+up — never dropped and never partially stored. This section is the
+section 19 notice for that pricing: it takes effect with this
+version.
 `
 
-const policyPrivacy = `Privacy Policy (v2026.10)
+const policyPrivacy = `Privacy Policy (v2026.12)
 
 This Privacy Policy describes how Dramatis ("we", "us", "our")
 collects, uses, shares, and retains information in connection with the
@@ -714,28 +721,36 @@ Support communications: three (3) years. Training copies: erased
 per the rotation windows of section 8. Behavior pools: retained
 while the Service operates, as aggregates that are not personal
 data (sections 36 and 37).
-41. Effective version. This text is version 2026.10 and supersedes
-all earlier versions of the Dramatis Privacy Policy. Version 2026.10
+41. Effective version. This text is version 2026.12 and supersedes
+all earlier versions of the Dramatis Privacy Policy. Version 2026.12
 added the escalated age-hold regime (sections 2 and 38 of the Terms):
 suspected-minor holds freezing earning and bot creation, heavier
 monitoring of held Accounts, human review with release-or-ban
-verdicts, and the 7-day reviewer clock. Version 2026.10 added
+verdicts, and the 7-day reviewer clock. Version 2026.12 added
 sections 42 through 44: BYOK key storage and zero-log turn
 processing, country resolution for tiers over the operator network
-table, and log-only shadow age classification. Version 2026.10
+table, and log-only shadow age classification. Version 2026.12
 recorded the minor-persona hard boundary in the Terms and this
 Policy's age sections, and the exception in section 44 for explicit
-first-person age statements. Version 2026.10 amended section 44: the
+first-person age statements. Version 2026.12 amended section 44: the
 minor-likelihood classifier acts on high-confidence verdicts by
 placing the (reversible) age hold, with lower-confidence verdicts
-staying log-only. Version 2026.10 activates the pricing anticipated
+staying log-only. Version 2026.12 activates the pricing anticipated
 in section 40 of the Terms: 50MB free per Account, then 6 coins per
 started 50MB block, with unaffordable writes deferred — and records
 overage debits as financial records under this section's seven-year
-coin-ledger retention. Version 2026.10 converts overage to a monthly
+coin-ledger retention. Version 2026.12 converts overage to a monthly
 subscription (6 coins per 50MB per 30 days, auto-renewed while over
 quota), adds the 72-hour unpaid grace with quota-only reads and the
-earn prompt, and the trim-to-quota rule with its deletion order. It removes no right granted under an
+earn prompt, and the trim-to-quota rule with its deletion order.
+Version 2026.12 raises the block price to 15 coins and adds partial
+coverage: coins on hand buy as many blocks as they can, the covered
+amount stays readable through grace, and only uncovered blocks trim.
+Version 2026.12 adds premium steering style packs: purchased with
+coins, owned permanently, one active at a time, applying on top of
+each character's card — never overriding it. The AUP and every other
+term apply to conversations steered by a pack exactly as to any
+other. It removes no right granted under an
 earlier version.
 Earlier agreement records remain bound to the text that was shown
 when they were made, as described in section 23.
@@ -790,7 +805,7 @@ in section 20, and samples are drawn under the same message-scope
 limits as section 14 (player messages only, never character prose).
 `
 
-const policyAUP = `Acceptable Use Policy (v2026.10)
+const policyAUP = `Acceptable Use Policy (v2026.12)
 
 This Acceptable Use Policy ("AUP") is part of the Terms of Service
 and governs what you may do on and with the Dramatis service (the

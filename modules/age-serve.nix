@@ -44,7 +44,7 @@ in {
 
     checkpoint = lib.mkOption {
       type = lib.types.str;
-      default = "/home/mst/.layatrain/laya-age-v6/laya-age";
+      default = "/home/mst/.layatrain/laya-age-v10/laya-age";
       description = ''
         Fine-tuned checkpoint directory (safetensors + tokenizer, the
         layout laya.load reads). Outside the store by design.

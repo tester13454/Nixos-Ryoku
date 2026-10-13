@@ -508,7 +508,7 @@ func Load() (*Config, error) {
 		AdEarnLimit:          envInt("PLATFORM_AD_EARN_LIMIT", 3),
 		MemoryQuotaBytes:   int64(envInt("PLATFORM_MEMORY_QUOTA_BYTES", 52428800)),
 		MemoryOverageBlock: int64(envInt("PLATFORM_MEMORY_OVERAGE_BLOCK_BYTES", 52428800)),
-		MemoryOveragePrice: envInt("PLATFORM_MEMORY_OVERAGE_PRICE", 6),
+		MemoryOveragePrice: envInt("PLATFORM_MEMORY_OVERAGE_PRICE", 15),
 		ImportDailyLimit:     envInt("PLATFORM_IMPORT_DAILY_LIMIT", 50),
 		AdEarnEnabled:        envBool("PLATFORM_AD_EARN_ENABLED", false),
 		AdCheckpointsEnabled: envBool("PLATFORM_AD_CHECKPOINTS_ENABLED", false),

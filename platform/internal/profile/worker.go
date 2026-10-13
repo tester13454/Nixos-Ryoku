@@ -157,11 +157,11 @@ func (e *Engine) pass(ctx context.Context) {
 		"shadowed", shadowed)
 }
 
-// Model-enforce thresholds (measured, corpus v5 eval: clean + typo'd
-// unseen recall 100%/100%, false-ban 0/600 at every cut; separation
-// minors >=0.82 vs adults <=0.03). Holds fire at HighCut — 0 measured
-// false holds; the mid band emits age-family flags only (wave
-// pipeline's 2-family rule still gates anything heavier).
+// Model-enforce thresholds (measured, v10 eval: fresh-patterns
+// recall 84% @ 0 false bans; legacy clean + typo'd 100% @ 0 FB; see
+// AUDIT §28). Holds fire at HighCut — 0 measured false holds; the
+// mid band emits age-family flags only (wave pipeline's 2-family
+// rule still gates anything heavier).
 //
 // ModelName MUST name the checkpoint actually served on :8095
 // (modules/age-serve.nix). A stale label misattributes every verdict
@@ -170,7 +170,7 @@ func (e *Engine) pass(ctx context.Context) {
 const (
 	ModelHoldCut   = 0.80
 	ModelFlagCut   = 0.30
-	ModelName      = "laya-age-v6"
+	ModelName      = "laya-age-v10"
 	ModelFlagScore = 85 // evidence score for a >=HighCut model vote
 )
 

@@ -44,6 +44,8 @@ type CompatStore interface {
 	// Narrow on purpose — the facade can record and enforce, never audit.
 	RecordStrike(ctx context.Context, userID, reason string) (int, error)
 	SetSuspended(ctx context.Context, userID string, suspended bool) error
+	DebitCoins(ctx context.Context, userID string, amount int64, reason, source, geoTier string, multiplier float64, refID *string) (int64, error)
+	GroupCapacity(ctx context.Context, userID string) (int, error)
 	SetSuspendedIP(ctx context.Context, userID, ipHash string) error
 	DeleteSessionsForUser(ctx context.Context, userID string) (int64, error)
 	SetAttestation(ctx context.Context, userID string, score int, blocked bool, flagsJSON string) error

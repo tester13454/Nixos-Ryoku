@@ -11,6 +11,7 @@ import (
 	"github.com/mst/charplatform/internal/adapters"
 	"github.com/mst/charplatform/internal/api/stoatcompat"
 	"github.com/mst/charplatform/internal/domain"
+	"github.com/mst/charplatform/internal/premium"
 	"github.com/mst/charplatform/internal/reqctx"
 	"github.com/mst/charplatform/internal/retrieval"
 	"github.com/mst/charplatform/internal/store"
@@ -39,6 +40,7 @@ func (s *Server) GenerateReply(ctx context.Context, u *domain.User, conv *domain
 	}
 
 	group := conv.Kind == domain.ConversationGroup
+	style := s.activeStylePack(ctx, u)
 	// The gate's last argument is an IP hint used to resolve the pricing tier.
 	// Passing a placeholder there recorded every compatibility turn at the wrong
 	// tier, so the caller's actual address is used when there is one.
@@ -60,6 +62,7 @@ func (s *Server) GenerateReply(ctx context.Context, u *domain.User, conv *domain
 		History:       s.trimTranscript(s.transcript(ctx, u, conv, history)),
 		Greeting:      greetingFor(char, user, history, s.cfg.ModelContextTokens),
 		ContextTokens: s.cfg.ModelContextTokens,
+		StylePack:     style,
 	}, model)
 
 	genCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
@@ -309,4 +312,23 @@ func (s *Server) capGraceRecall(ctx context.Context, userID string, cards []stor
 		out = append(out, c)
 	}
 	return out
+}
+
+// activeStylePack resolves the account's steering pack directives for
+// this turn: empty when none is set, or the owned pack's prompt text.
+// Fail-open: any error means the house style, never a failed turn.
+func (s *Server) activeStylePack(ctx context.Context, u *domain.User) string {
+	id, err := s.store.StylePack(ctx, u.ID)
+	if err != nil || id == "" {
+		return ""
+	}
+	pack, err := premium.ByID(id)
+	if err != nil {
+		return ""
+	}
+	owned, err := s.store.HasEntitlement(ctx, u.ID, premium.FeatureID(id))
+	if err != nil || !owned {
+		return ""
+	}
+	return pack.Prompt
 }

@@ -385,3 +385,46 @@ func TestSampleExamplePassesShortTextThrough(t *testing.T) {
 		t.Fatalf("short text was altered:\n%q", got)
 	}
 }
+
+func TestStylePackSteersBothEnds(t *testing.T) {
+	char := &domain.Character{Name: "Aria"}
+	in := promptInput{
+		Char:          char,
+		UserName:      "Sam",
+		ContextTokens: 8192,
+		StylePack:     "- Keep every reply grounded in the city's rain and neon.",
+	}
+	msgs := buildPrompt(in, "rp-8b")
+
+	joined := ""
+	for _, m := range msgs {
+		if m.Role == "system" {
+			joined += m.Content + "\n"
+		}
+	}
+	if !strings.Contains(joined, "rain and neon") {
+		t.Fatal("style pack must appear in the system blocks")
+	}
+	if !strings.Contains(joined, "Style") {
+		t.Fatal("pack must be labelled in the leading block")
+	}
+	// The trailing reminder (last system message) must carry it too.
+	last := ""
+	for _, m := range msgs {
+		if m.Role == "system" {
+			last = m.Content
+		}
+	}
+	if !strings.Contains(last, "rain and neon") {
+		t.Fatalf("trailing reminder must carry the pack: %q", last)
+	}
+
+	// Empty pack: house style only, no Style label.
+	in.StylePack = ""
+	msgs = buildPrompt(in, "rp-8b")
+	for _, m := range msgs {
+		if strings.Contains(m.Content, "rain and neon") {
+			t.Fatal("empty pack must inject nothing")
+		}
+	}
+}

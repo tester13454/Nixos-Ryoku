@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -135,7 +136,9 @@ func (s *Store) ListPublicCharacters(ctx context.Context, query string, tags []s
 		`SELECT id, name, creator, description, personality, scenario, first_mes,
 		        tags, avatar_url, content_rating, owner_source, lorebook,
 			visibility, discoverable, discovery_state, sample_prompts, use_count,
-			created_at
+			created_at,
+			CASE WHEN boost_until > now() THEN 0 ELSE 1 END AS boost_rank,
+			boost_until
 		 FROM characters
 		WHERE visibility = 'public'
 		  AND discoverable
@@ -145,7 +148,8 @@ func (s *Store) ListPublicCharacters(ctx context.Context, query string, tags []s
 		       OR position(lower($1) in lower(creator)) > 0)
 		  AND ($2::text[] IS NULL OR tags && $2)
 		  AND ($3 OR lower(content_rating) <> ALL (ARRAY['mature', 'explicit']))
-		ORDER BY use_count DESC, created_at DESC
+		ORDER BY boost_rank ASC, boost_until DESC NULLS LAST,
+		         use_count DESC, created_at DESC
 		LIMIT $4`, strings.TrimSpace(query), tagsOrNil(tags), includeMature, limit)
 	if err != nil {
 		return nil, fmt.Errorf("public characters: %w", err)
@@ -154,10 +158,12 @@ func (s *Store) ListPublicCharacters(ctx context.Context, query string, tags []s
 	var out []domain.Character
 	for rows.Next() {
 		var c domain.Character
+		var boostRank int
+		var boostUntil *time.Time
 		if err := rows.Scan(&c.ID, &c.Name, &c.Creator, &c.Description, &c.Personality,
 			&c.Scenario, &c.FirstMes, &c.Tags, &c.AvatarURL, &c.ContentRating,
 			&c.OwnerSource, &c.Lorebook, &c.Visibility, &c.Discoverable, &c.DiscoveryState,
-			&c.SamplePrompts, &c.UseCount, &c.CreatedAt); err != nil {
+			&c.SamplePrompts, &c.UseCount, &c.CreatedAt, &boostRank, &boostUntil); err != nil {
 			return nil, fmt.Errorf("public character scan: %w", err)
 		}
 		if c.Tags == nil {
