@@ -53,9 +53,21 @@
     };
 
   fileSystems."/home" =
-    { device = "/dev/disk/by-label/home";
-      fsType = "f2fs";
-      options = [ "noatime" "lazytime" "compress_algorithm=zstd:6" "compress_chksum" "compress_extension=*" "atgc" "gc_merge" "x-gvfs-show" ];
+    { device = "/dev/disk/by-uuid/aa5b4cff-0ef9-49f3-a083-50ec6360f644";
+      fsType = "btrfs";
+      options = [ "subvol=@home" "compress=zstd:3" "noatime" ];
+    };
+
+  fileSystems."/home-snapshots" =
+    { device = "/dev/disk/by-uuid/aa5b4cff-0ef9-49f3-a083-50ec6360f644";
+      fsType = "btrfs";
+      options = [ "subvol=@snapshots" "noatime" ];
+    };
+
+  fileSystems."/mnt/data" =
+    { device = "/dev/disk/by-uuid/1b21075a-a2c1-4368-910f-4c043d89edd4";
+      fsType = "btrfs";
+      options = [ "subvol=@data" "compress=zstd:3" "noatime" "nofail" "x-gvfs-show" ];
     };
 
   swapDevices = [ ];

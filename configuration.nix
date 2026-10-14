@@ -470,5 +470,35 @@ services.avahi = {
   # Don't change this after installation without understanding
   # the compatibility implications.
   system.stateVersion = "26.05";
+
+  # Btrfs maintenance + snapshots (F2FS->Btrfs migration 2026-10-13).
+  services.btrfs.autoScrub = {
+    enable = true;
+    fileSystems = [ "/" "/mnt/data" ];
+    interval = "weekly";
+  };
+
+  services.btrbk.instances.btrbk = {
+    onCalendar = "daily";
+    settings = {
+      snapshot_preserve_min = "2d";
+      snapshot_preserve = "14d";
+      target_preserve_min = "2d";
+      target_preserve = "14d";
+      stream_buffer = "256m";
+      volume = {
+        "/" = {
+          snapshot_dir = "/.snapshots";
+          subvolume = "/";
+          target = "/mnt/data/btrbk/root";
+        };
+        "/home" = {
+          snapshot_dir = "/home-snapshots";
+          subvolume = "/home";
+          target = "/mnt/data/btrbk/home";
+        };
+      };
+    };
+  };
 }
                                                                                                                                                                                                                                                                                                                                                                 
