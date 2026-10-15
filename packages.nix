@@ -13,6 +13,7 @@
       ripgrep
       bat
       delta
+      minisign
 
       # Editors
       neovim

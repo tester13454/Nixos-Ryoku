@@ -1,6 +1,6 @@
 {
   my.features = {
-    dramatis = false;
+    dramatis = true;
     inference = false;
     gaming = true;
     steam = true;

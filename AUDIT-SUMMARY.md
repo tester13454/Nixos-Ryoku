@@ -2248,3 +2248,15 @@ platform.service to the pinned signed release with no other changes.
 The old MiVOLO checkpoint (/home/mst/.agevision/models/
 mivolo_utk_face_age_gender.pth.tar) is no longer referenced and can be
 deleted once the new sidecar has run in anger.
+
+## 44. Dramatis stack redeployed with FaceAge live
+
+`features.nix` dramatis flipped back to true and
+`nixos-rebuild switch --flake .#nixos` completed: platform, agevision,
+age-serve, anubis, ollama, sidecars, postgres/redis/rabbitmq, and
+tailscale-serve all started. Verified: platform /healthz 200;
+agevision /healthz models_loaded=true; live /estimate on :8096 returns
+age 24.1 / F / conf 1.0 in 0.56s (FaceAge ClientScan, real model).
+minisign added to system packages (operator). The operator checkout
+still builds platform from source (usePrivateSource=true); the pinned
+v0.1.0 binary release is one flip away in hosts/nixos.nix.
