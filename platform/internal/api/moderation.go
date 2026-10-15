@@ -73,7 +73,7 @@ func (s *Server) checkAgeSelfReport(ctx context.Context, userID, ipHash, text, s
 // own appeal receipt plus a review copy, so a wrong call is reversible
 // through the appeal lifecycle rather than by hand-editing rows.
 func (s *Server) suspendAccount(ctx context.Context, userID, ipHash, reason, caseID string) error {
-	if s.cfg.SuspendDryRun {
+	if s.switches.DryRun(s.cfg.SuspendDryRun) {
 		n, _ := s.store.StrikeCount(ctx, userID)
 		s.log.Warn("dry-run suspension skipped", "user", userID, "reason", reason, "strikes", n)
 		return nil
@@ -142,7 +142,11 @@ func (s *Server) suspendAccount(ctx context.Context, userID, ipHash, reason, cas
 	if strings.TrimSpace(caseID) != "" {
 		caseIDPtr = &caseID
 	}
-	if _, err := s.store.RecordAppealWithRef(ctx, userID, waveID, caseIDPtr); err != nil {
+	code, flow := s.store.ClassifySuspension(ctx, userID, reason, caseID)
+	if err := s.store.SetBanReason(ctx, userID, code, map[string]any{"reason": reason}); err != nil {
+		s.log.Error("suspend ban reason", "err", err)
+	}
+	if _, err := s.store.RecordAppealWithRef(ctx, userID, waveID, caseIDPtr, code, flow); err != nil {
 		s.log.Error("suspend appeal receipt", "err", err)
 	}
 	// Review copy for the human queue. Best effort after enforcement: a

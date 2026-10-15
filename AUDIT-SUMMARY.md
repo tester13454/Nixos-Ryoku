@@ -1865,3 +1865,290 @@ changelog. Live-verified: endpoint serves 2026.12 with §13 text.
 - Scratch account deleted after verification.
 
 *This audit was distilled from `PLAN-V5-GAP.md` (459 lines of point-by-point gap analysis), `LINKVERTISE-INTEGRATION-PLAN.md`, `LINKVERTISE-ADBLOCK-PLAN.md`, the platform `README.md`, and a full read of the Go, SQL, and Python source.*
+
+## 31. Premium roster completion: perks UI, in-chat pack switch, themes, create-from-scratch
+
+Backend routes from §30 (priority monthly/turns, boost, group
+capacity, memory intel, themes catalog/purchase, POST /api/characters)
+already existed and were Nix-deployed, but the client only surfaced
+style packs: the Premium page showed five packs and nothing else.
+
+### Premium page: all coin-sink perks
+`Premium.tsx` gained a "Premium features" group (monthly priority
+200, priority turns 25, group capacity +2 for 10, memory intel 30),
+each a one-press `account()` buy on the existing routes. 402 surfaces
+the earn flow as with packs.
+
+### In-chat style switching (PolyBuzz parity)
+Reference check (web): PolyBuzz switches Standard/Passion/Tale from
+the composer toolbar with an always-available default, not from a
+settings page. Parity here:
+- Floating pack selector mounted app-wide (`PacksQuickSwitch`,
+  bottom-right): dropdown of owned packs + "House style (default)",
+  one tap activates via POST /api/me/style-pack ("" = default).
+- `activatePack(client, "")` clears to default; no settings visit.
+
+### Premium themes end-to-end
+Backend serves 4 themes (40 coins, owned forever) with CSS vars that
+match the client's real `--md-sys-color-*` tokens (verified against
+`LoadTheme.tsx`: vars are painted on `document.body`, so the overlay
+works). Frontend:
+- `fetchThemes`/`buyTheme` wrappers; Premium page "Premium looks"
+  section with Buy → auto-apply, Apply, Applied, and Default-look
+  reset. Application is local + persisted per device (localStorage);
+  `PremiumThemeLoader` re-applies after LoadTheme on boot. Switching
+  Light/Dark drops to base by design (documented in code).
+
+### Create-from-scratch UI
+Discover "My community" tab gained a "New character" form (name
+required; description/personality/scenario/first message/tags
+optional) posting `{character_card}` to POST /api/characters, then
+refetching the catalog. Single-line TextFields (the design system has
+no multiline input). Stays private; Discover publishing remains the
+separate 15-coin step.
+
+### Verification performed
+- `tsc --noEmit` clean (one fix: dropped non-existent `multiline`
+  prop).
+- Frontend deployed via `scripts/deploy-dramatis-web.sh`: lingui
+  extract+compile clean, secret scan clean, new dist active,
+  platform restarted healthy, webapp 200.
+- Live-bundle grep: "New character" and "Default look" present in
+  served assets. `/healthz` ok. No backend changes this round (build
+  + targeted `go test` green earlier same day).
+
+## 32. Pack switcher redesign: pill + menu + switch splash
+
+The floating quick-switch was a native OS `<select>` — browser-
+rendered light gray on the dark theme, tiny, no descriptions, owned-
+only, zero feedback. Rebuilt to the modern model-picker pattern
+(ChatGPT pill + popover, PolyBuzz toolbar selector w/ Standard
+default, honest locked-tier gating):
+
+- Pill trigger (bottom-right, app-wide): premium icon + active pack
+  name + rotating chevron, fully themed on `--md-sys-color-*`.
+- Upward popover (`role=listbox`): House style row + every catalog
+  pack with name, API description, check on active; unowned packs
+  show a coin-price pill that buys inline (402 → earn flow, same as
+  Premium page). Closes on outside tap / Escape; spinner state.
+- Switch splash: centered overlay ("<Pack> active") scale-and-fade
+  via Web Animations API (~1.2s auto-dismiss) + pill pulse.
+- `tsc` clean (two fixes: `css`→`class={css()}` on plain spans,
+  `lineClamp` instead of unsupported `WebkitBoxOrient`).
+- Deployed via `deploy-dramatis-web.sh` (scan clean, platform
+  healthy, webapp 200); "Switching…"/"Writing style" confirmed in
+  served bundle.
+
+## 33. Pack-switch splash goes full level-up celebration
+
+The §32 splash (single fading pill) read as "nice" but not WOW.
+Rebuilt from game-feel research (level-up burst pattern: backdrop
+event, spring overshoot, light rays, particle burst, staggered text,
+brief + intense per the peak-end rule):
+
+- Backdrop vignette dims the world so the switch is an event.
+- Rotating conic light rays in the pack's accent color behind the card.
+- Twin halo rings ripple outward, staggered 160ms.
+- 26-spark radial burst (ring-arranged, jittered, opacity plateau
+  then fade, ~1.1s).
+- Gradient-bordered card with glowing icon medallion; icon springs
+  in with overshoot, pack name + "STYLE ACTIVE" stagger up.
+- Per-pack accents (house violet, worldbuilder green/cyan, spicy
+  rose, drama red-orange, poetic sky-violet, comedy yellow-green).
+- Card entrance overshoots (0.55 → 1.1 → 0.97 → 1), everything gone
+  by ~1.5s. `prefers-reduced-motion` falls back to a plain fade.
+- `tsc` clean; deployed (scan clean, healthy, webapp 200);
+  "STYLE ACTIVE" confirmed in served bundle.
+
+## 34. Policy v2026.13: third-party suspension warning (AUP §26)
+
+New AUP section 26, "Third-party services", at the bottom of the
+Acceptable Use Policy: importing/cloning content from outside AI
+services (named: PolyBuzz, Janitor, Character.AI) may breach their
+terms and get the user's account there suspended; we do not control
+their enforcement, cannot reverse it, and it is not grounds for a
+refund. Version bumped 2026.12 → 2026.13 across the Terms, Privacy,
+and AUP headers, `store.PolicyVersion` (new accounts stamped 2026.13),
+Privacy §41 changelog, and the signup-gate test.
+
+### Verification performed
+- `go build`, `go test` on api/stoatcompat/store green.
+- Nix rebuild + activate (new system path), platform healthy.
+- Live: scratch account created, logged in, GET /api/me/policies
+  returns version 2026.13 with §26 naming PolyBuzz; scratch account
+  deleted after verification.
+
+## 35. Ban-reason tags + express appeals + self-hosted age assurance
+
+Automated ("faster") appeals routed by machine-readable ban tags,
+with a self-hosted face-age sidecar for under-18 cases — no external
+service, per the operator's constraint.
+
+### Ban-reason tags (migration 0051)
+`users.ban_reason_code` (CHECK: minor/spam/fraud/evasion/harassment/
+automation/other) + detail JSON, stamped at the `suspendAccount`
+choke point (both first-party and facade lanes) via
+`ClassifySuspension`: free-text reason mapping, refined from wave
+case signal families when the reason alone says "other" (only
+offense-naming families map; linkage families stay human-lane).
+Cleared on grant; history rows keep codes. Suspended accounts
+backfilled (underage strike → minor, else other); open appeals
+inherit. `account_appeals` gains reason_code/flow/flow_state/
+auto_verdict. Express eligibility: minor + first-offense
+spam/automation with zero prior decided appeals under that code.
+
+### Express lanes (backend)
+- Minor: POST …/express/verify (3–6 frames) → sidecar triage →
+  adult: auto-release; minor/spoof: deny (fresh appeal routes
+  human, so the machine never has the last word); gray/unclear:
+  human lane with scores attached; sidecar errors route human.
+- Spam: POST …/express/attest (explicit confirm) after a 24h
+  cooldown → auto-release. Preconditions re-checked at call time.
+- Reviewer overturn (POST /api/review/…/overturn): automated grants
+  only; re-suspends under a new human appeal, no invariant broken,
+  no new IP ban. Auto-grant tripwire (>20/hour) freezes automation.
+- Suspended-session gate opened to the /api/me/appeals subtree
+  (owner-only per handler); grant path refactored to shared
+  `unsuspendAccount` so lanes can't diverge.
+
+### age-vision sidecar (:8096)
+Isolated py3.12 venv (MiVOLO's ancient pins can't touch the main
+stack): torch 2.2.2+cpu (2.14 breaks torchvision NMS registration),
+timm 0.8.13.dev0, ultralytics unused (YuNet via cv2.dnn instead),
+numpy 1.26 + scipy 1.11.4 + opencv-headless 4.x (interop chain),
+mediapipe dropped (blink via landmarks replaced by approach-motion
+challenge). Models: MiVOLO v1 face-only UTK age+gender (103MB,
+sha 49116c33…), YuNet 2023mar, MiniFASNetV2+V1SE fused (0–1 scale).
+/verify: 3–6 frames, exactly-one-face, duplicate rejection,
+motion ratio ≥1.15, fused liveness (spoof <0.40, marginal → review),
+MiVOLO on best frame, margins ≥25 adult / ≤15 minor. Zero retention:
+frames die with the request. Systemd unit mirrors age-serve
+(loopback, backend degrades to human lane when down).
+
+### Frontend
+/appeal page: express badge, minor camera flow (consent → preview →
+4 directed frames → verdict; decline → human + note), spam attest
+with live 24h countdown; settings Appeals page shows express lane.
+tsc clean.
+
+### Policy v2026.14
+Terms §10 rewritten (both lanes, human path always open, decline
+never prejudices), §9 + AUP §12 aligned, Privacy §45 (frames never
+stored, verdicts kept, no outside company, decline rights).
+
+### Verification performed
+- New tests: classifier/eligibility tables, tag lifecycle
+  (set→appeal→deny→repeat=human→clear→history kept), wave family
+  refinement, isAppealPath. Full `go test ./...` green.
+- Sidecar: Lena calibration (F/24.9, 0.15s infer); duplicate
+  frames → spoof; approach motion → adult.
+- Live: minor appeal verify → granted + unsuspended + tag cleared
+  + auto_verdict stored; spam attest → 409 cooldown; decline →
+  human with note; overturn → re-suspended/other + new human
+  appeal; /api/me/policies serves 2026.14 with §10/§12/§45. Three
+  scratch accounts deleted. tsc clean, frontend deployed (scan
+  clean), platform + agevision healthy, new strings in bundle.
+
+## 36. Suspended-session settings access + operator test ban
+
+Banned accounts were hard-locked out of everything but the appeal
+file/list door — including their own identity and the email
+verification their verdict travels on. The suspended gate now opens
+GET /api/me (own data only: renders settings/appeal UI, banners,
+verification state) and POST /api/me/email/verify-request to banned
+sessions, via `suspendedOpen` (method+path exact; quarantine lane
+unchanged). Full `go test` green, including the new gate table.
+
+Operator test: pedrozaeli17 banned as a minor on request —
+3× underage_self_report:operator-test strikes, suspended, minor tag,
+risk 100, earning blocked, express appeal auto-filed, 5 sessions
+revoked, review copy open. Device/IP bans deliberately skipped (own
+hardware; ban is fully reversible via the appeal). Test path: sign
+in at /appeal → express badge → camera check (adult: expect release)
+or decline → human.
+
+## 37. Suspended-login funnel fix (string-thrown API errors)
+
+Banned testers hit "Uncaught Stoat error: AccountSuspended" on the
+normal login and never reached /appeal. Root cause, traced
+end to end: the facade returns the refusal as raw text
+`{"type":"AccountSuspended"}`; stoat-api throws the unparsed string;
+FlowLogin's catch checked `err.type` (undefined on a string) and
+re-threw; the Form's TranslatedError JSON-parses strings, which is
+why only the error display ever saw the type. Fix: parse-then-check
+in the login catch, then route to /appeal with the email prefilled
+(?email=, read by the appeal page on mount). tsc clean, frontend
+deployed, platform healthy, new route string in served bundle.
+
+## 38. Appeal page readability rebuild
+
+The standalone /appeal sign-in rendered raw unstyled `<input>`s
+(invisible on the dark theme) and bare text with no container, so
+banned users could neither read the page nor tell what to fill in.
+Rebuilt with the design system: labeled Email/Password TextFields
+with placeholders, a centered surface-container card (max-width
+480px) with explicit theme tokens, and a title. tsc clean, frontend
+deployed, platform healthy, new strings in served bundle.
+
+## 39. Appeal capture pacing + motion feedback
+
+The operator's own test appeal exposed two UX failures: capture
+steps flipped every 900ms (unreadable), and static sets uploaded
+without a word, dying server-side as "no approach motion" with the
+reason never shown (their appeal: live_prob 1.0, routed human).
+Fixed: 2.2s steps with Frame X-of-4 counter and large type,
+thumbnail strip, client-side motion pre-check (64px frame diffs,
+floor 5: re-uploads score <2, real drift scores dozens) that
+refuses static sets with retake guidance before upload, and server
+reasons surfaced on review/deny responses. Backend + frontend
+deployed, healthy, strings in bundle; operator appeal reset to
+express for retest.
+
+## 40. Operator end-to-end: ban → express → gray → grant → released
+
+pedrozaeli17's live test completed the whole loop: motion-fixed
+capture uploaded, liveness 1.0, MiVOLO estimated 23.4 — inside the
+15–25 gray band, so the machine correctly refused to decide and
+routed human with scores attached (account stayed banned). Reviewer
+grant then executed the full reversal: unsuspended, ban tag cleared,
+risk 0, earning unblocked, appeal granted, review copy reversed.
+Temp reviewer deleted. The margins behaved exactly as designed: a
+23-year-old estimate cannot auto-release an 18+ gate.
+
+## 41. Support portal console + live E2E
+
+The reviewer surface became one account-based console (`/review`):
+queue (verdicts, auto-grant overturn, age holds), account lookup,
+admin money/role actions, and ops (quarantine, waves, kill-switches,
+mail). Reads are reviewer/admin; mutations are admin, reason-required,
+throttled, and audited.
+
+Backend fixes surfaced by live testing:
+- Bootstrap promotion was unreachable behind `requireAdmin`; the role
+  route is authed and enforces the bootstrap rule itself. An email in
+  `PLATFORM_ADMIN_EMAILS` may promote the first admin; after that the
+  gate is admin-only and the last admin cannot be demoted.
+- `requireReviewer` now treats admin as the reviewer superset instead
+  of locking admins out of reads.
+- Admin coin debits go through the overdraw-guarded debit path; the
+  old credit-only call made every negative grant a 500.
+- Queue rows now carry the appeal id/status/auto-verdict (server-side
+  join from the review snapshot to the account appeal), so verdict
+  buttons act on the appeal, not the snapshot id.
+- Portal list endpoints return `[]`, not `null`, when empty.
+- The dry-run kill-switch accepts a tri-state: absent, true/false, or
+  null (clear override). A plain `*bool` made the override impossible
+  to clear from the portal.
+
+Live E2E completed against the running service: bootstrap admin,
+role promotion, last-admin guard, permission matrix, coin credit and
+guarded debit, entitlement grant, test tag, hash unban, quarantine
+release/hold, wave cancel, switch flip/clear, mail requeue, queue
+grant/deny, review-copy status, hold release, and overturn of an
+auto-grant (new human appeal + re-suspension). tsc clean, frontend
+deployed, platform healthy, new strings in served bundle.
+
+Drill cleanup: scratch accounts, review copies, quarantine rows,
+cancelled drill waves, and drill mail removed. `PLATFORM_ADMIN_EMAILS`
+is empty again; set it to one real operator address for the first
+portal promotion (or promote by SQL), then clear it.

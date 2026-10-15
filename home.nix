@@ -1,4 +1,4 @@
-{ config, lib, pkgs, inputs, ... }:
+{ config, lib, pkgs, inputs, osConfig, ... }:
 
 let
   bedrockPkg = inputs.bedrock-on-linux.packages.${pkgs.stdenv.hostPlatform.system}.default;
@@ -66,7 +66,7 @@ in
   # for the same reason). ~/.local/share is XDG_DATA_HOME, so it is always
   # scanned and takes precedence over the package's copy in the system profile
   # — one entry in the menu, and it is the fixed one.
-  home.file.".local/share/applications/bedrock-on-linux.desktop" = {
+  home.file.".local/share/applications/bedrock-on-linux.desktop" = lib.mkIf osConfig.my.features.bedrock {
     text = ''
       [Desktop Entry]
       Type=Application
@@ -113,7 +113,7 @@ in
   # (Steam Launch Options: `mangohud %command%`, or combined
   # `gamemoderun mangohud %command%`), so browsers etc. stay unhooked.
   # Config lives at ~/.config/MangoHud/MangoHud.conf; tweak live with Goverlay.
-  programs.mangohud = {
+  programs.mangohud = lib.mkIf osConfig.my.features.gaming {
     enable = true;
     enableSessionWide = false;
     settings = {
@@ -137,7 +137,7 @@ in
   # journal logging, and proper network-online ordering. Previously WantedBy default.target
   # conflicted with PartOf graphical-session.target and manual symlink caused
   # "would be clobbered" on switch — now fully managed by Home Manager.
-  systemd.user.services.study-os = {
+  systemd.user.services.study-os = lib.mkIf osConfig.my.features.studyos {
     Unit = {
       Description = "Study OS — backend + frontend";
       After = [ "graphical-session.target" "network-online.target" ];

@@ -554,8 +554,16 @@ func (f *fakeStore) FlagsForUser(_ context.Context, _ string, _ time.Time) ([]fl
 
 func (f *fakeStore) RecordFlag(_ context.Context, _ flags.Flag) error { return nil }
 
-func (f *fakeStore) RecordAppealWithRef(_ context.Context, _ string, _, _ *string) (string, error) {
+func (f *fakeStore) RecordAppealWithRef(_ context.Context, _ string, _, _ *string, _, _ string) (string, error) {
 	return "appeal-fake", nil
+}
+
+func (f *fakeStore) ClassifySuspension(_ context.Context, _, _, _ string) (string, string) {
+	return "other", "human"
+}
+
+func (f *fakeStore) SetBanReason(_ context.Context, _, _ string, _ any) error {
+	return nil
 }
 
 func (f *fakeStore) CreateQuarantine(_ context.Context, _, _, _, _, _, _, _, _ string, _ map[string]string) error {

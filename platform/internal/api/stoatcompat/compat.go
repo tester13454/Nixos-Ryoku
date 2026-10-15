@@ -25,6 +25,7 @@ import (
 	"github.com/mst/charplatform/internal/bus"
 	"github.com/mst/charplatform/internal/devices"
 	"github.com/mst/charplatform/internal/domain"
+	"github.com/mst/charplatform/internal/enforcement"
 	"github.com/mst/charplatform/internal/flags"
 	"github.com/mst/charplatform/internal/geoasn"
 	"github.com/mst/charplatform/internal/review"
@@ -56,7 +57,9 @@ type CompatStore interface {
 	StrikesForUser(ctx context.Context, userID string) ([]store.StrikeRef, error)
 	FlagsForUser(ctx context.Context, userID string, since time.Time) ([]flags.Flag, error)
 	RecordFlag(ctx context.Context, f flags.Flag) error
-	RecordAppealWithRef(ctx context.Context, userID string, waveID, caseID *string) (string, error)
+	RecordAppealWithRef(ctx context.Context, userID string, waveID, caseID *string, reasonCode, flow string) (string, error)
+	ClassifySuspension(ctx context.Context, userID, reason, caseID string) (string, string)
+	SetBanReason(ctx context.Context, userID, code string, detail any) error
 	// Test-account immunity + audit parity with the first-party door:
 	// the facade refuses test accounts exactly like suspendAccount.
 	IsTestAccount(ctx context.Context, userID string) (bool, error)
@@ -183,6 +186,9 @@ type Facade struct {
 	// lifecycle is the remedy for a wrong call. The flag remains as an
 	// emergency kill-switch.
 	suspendDryRun bool
+	// switches optionally overrides suspendDryRun at fire time (portal
+	// kill-switch), shared with the first-party server and wave engine.
+	switches *enforcement.Switchboard
 	// review holds snapshots of automated bans for human verdicts. Nil
 	// when unprovisioned: suspensions still execute, minus the receipt.
 	review *review.Store
@@ -253,6 +259,10 @@ func SetDevicesStore(f *Facade, st *devices.Store) { f.devices = st }
 // SetSuspendDryRun switches strike enforcement between logging and
 // executing. Pass an explicit false to go live.
 func SetSuspendDryRun(f *Facade, dryRun bool) { f.suspendDryRun = dryRun }
+
+// SetSwitchboard shares the portal kill-switch board. Nil (the default)
+// is valid: the constructor flag rules, as before.
+func SetSwitchboard(f *Facade, b *enforcement.Switchboard) { f.switches = b }
 
 // avatarName returns the recorded display name for one protocol user id.
 func (f *Facade) avatarName(compatID string) string {

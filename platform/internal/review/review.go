@@ -137,24 +137,24 @@ type FlagRef struct {
 
 // Snapshot is one automatic ban, copied for human review.
 type Snapshot struct {
-	UserID         string
-	Email          string
-	Username       string
-	DisplayName    string
-	Tier           string
-	Region         string
-	Coins          int64
-	AccountCreated *time.Time
-	RiskScore      int
-	Strikes        []StrikeRef
-	Flags          []FlagRef
-	DeviceHashes   []string
-	WaveID         string
-	CaseID         string
-	Score          int
-	Families       []string
-	Label          string
-	Reason         string
+	UserID         string      `json:"user_id"`
+	Email          string      `json:"email"`
+	Username       string      `json:"username"`
+	DisplayName    string      `json:"display_name"`
+	Tier           string      `json:"tier"`
+	Region         string      `json:"region"`
+	Coins          int64       `json:"coins"`
+	AccountCreated *time.Time  `json:"account_created"`
+	RiskScore      int         `json:"risk_score"`
+	Strikes        []StrikeRef `json:"strikes"`
+	Flags          []FlagRef   `json:"flags"`
+	DeviceHashes   []string    `json:"device_hashes"`
+	WaveID         string      `json:"wave_id"`
+	CaseID         string      `json:"case_id"`
+	Score          int         `json:"score"`
+	Families       []string    `json:"families"`
+	Label          string      `json:"label"`
+	Reason         string      `json:"reason"`
 }
 
 // RecordWaveBan appends one snapshot. Append-only: a review copy is a
@@ -200,13 +200,13 @@ ON CONFLICT (id) DO NOTHING`,
 
 // ReviewBan is one snapshot plus its human verdict.
 type ReviewBan struct {
-	ID string
+	ID string `json:"id"`
 	Snapshot
-	Status       string
-	Reviewer     string
-	ReviewReason string
-	CreatedAt    time.Time
-	ReviewedAt   *time.Time
+	Status       string     `json:"status"`
+	Reviewer     string     `json:"reviewer"`
+	ReviewReason string     `json:"review_reason"`
+	CreatedAt    time.Time  `json:"created_at"`
+	ReviewedAt   *time.Time `json:"reviewed_at"`
 }
 
 // ListReviewBans returns snapshots by verdict status, newest first.

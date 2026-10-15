@@ -71,6 +71,12 @@ type Server struct {
 	// memory recalls relevant cards for a turn. Nil when retrieval is disabled
 	// or unconfigured, in which case chat simply runs without memory.
 	memory *retrieval.Recaller
+	// ageVision is the :8096 assurance sidecar for minor express
+	// appeals. Nil/unreachable routes those appeals human instead.
+	ageVision *retrieval.AgeVision
+	// switches is the portal kill-switch board, shared with the facade
+	// and the wave engine. Nil overrides: config rules.
+	switches *enforcement.Switchboard
 	// feedback gates what may be captured for model training (WS13). Nil when the
 	// deployment has not configured the training store, which means capture is
 	// off rather than broken.
@@ -204,6 +210,8 @@ func New(cfg *config.Config, st *store.Store, am *auth.Manager, g *gate.Gate,
 	s.apiLimiter = NewLimiter(cfg.APIRateLimit, cfg.APIRateWindow)
 	s.cors = corsMiddleware(parseOriginList(cfg.CORSOrigins), s.mux)
 	s.memory = buildRecaller(cfg, st, log)
+	s.ageVision = retrieval.NewAgeVision(cfg.AgeVisionURL, 60*time.Second)
+	s.switches = enforcement.NewSwitchboard()
 	// Enforcement v2 (waves): scoring + execution engine. The devices store
 	// is the linkage source; when it is absent the engine degrades to
 	// flag-only (no roster growth, no hash sweep) rather than off.
@@ -221,6 +229,7 @@ func New(cfg *config.Config, st *store.Store, am *auth.Manager, g *gate.Gate,
 			},
 			Log:       log,
 			Mode:      mode,
+			Switches:  s.switches,
 			WaveDelay: time.Duration(cfg.WaveDelayHours) * time.Hour,
 			// Reads s.bus at fire time, not build time: the bus is
 			// wired after New returns, and publishEvent no-ops on nil.
@@ -329,6 +338,32 @@ func (s *Server) routes() {
 	// auto-file on execution, so every ban has a receipt before review.
 	s.mux.Handle("POST /api/me/appeals", s.throttleAPI(s.authed(s.handleAppeal)))
 	s.mux.Handle("GET /api/me/appeals", s.authed(s.handleListAppeals))
+	// Express lanes: flow state for the owner, spam attestation
+	// self-release. Suspended sessions may reach this subtree (see
+	// isAppealPath); each handler enforces owner-only access.
+	s.mux.Handle("GET /api/me/appeals/{id}/flow", s.authed(s.handleAppealFlow))
+	s.mux.Handle("POST /api/me/appeals/{id}/express/attest", s.throttleAPI(s.authed(s.handleExpressAttest)))
+	s.mux.Handle("POST /api/me/appeals/{id}/express/verify", s.throttleAPI(s.authed(s.handleExpressVerify)))
+	s.mux.Handle("POST /api/me/appeals/{id}/express/decline", s.throttleAPI(s.authed(s.handleExpressDecline)))
+	s.mux.Handle("POST /api/review/appeals/{id}/overturn", s.throttleAPI(s.requireReviewer(s.handleOverturnAppeal)))
+	// Support portal: account lookup (reviewer) plus money/role/test
+	// actions (admin). Every mutation needs a reason and audit row.
+	s.mux.Handle("GET /api/review/accounts", s.requireReviewer(s.handleLookupAccount))
+	s.mux.Handle("POST /api/review/accounts/role", s.throttleAPI(s.authed(s.handleSetRole)))
+	s.mux.Handle("POST /api/review/accounts/coins", s.throttleAPI(s.requireAdmin(s.handleGrantCoins)))
+	s.mux.Handle("POST /api/review/accounts/entitlement", s.throttleAPI(s.requireAdmin(s.handleGrantEntitlement)))
+	s.mux.Handle("POST /api/review/accounts/test-tag", s.throttleAPI(s.requireAdmin(s.handleSetTestTag)))
+	s.mux.Handle("POST /api/review/devices/unban", s.throttleAPI(s.requireAdmin(s.handleUnbanHashes)))
+	// Ops console: quarantine, waves, kill-switches, mail. Reads for
+	// reviewers, mutations for admins.
+	s.mux.Handle("GET /api/review/quarantine", s.requireReviewer(s.handleListQuarantine))
+	s.mux.Handle("POST /api/review/quarantine/{id}/resolve", s.throttleAPI(s.requireAdmin(s.handleResolveQuarantine)))
+	s.mux.Handle("GET /api/review/waves", s.requireReviewer(s.handleListWaves))
+	s.mux.Handle("POST /api/review/waves/{id}/cancel", s.throttleAPI(s.requireAdmin(s.handleCancelWave)))
+	s.mux.Handle("GET /api/review/switches", s.requireReviewer(s.handleGetSwitches))
+	s.mux.Handle("POST /api/review/switches", s.throttleAPI(s.requireAdmin(s.handleSetSwitches)))
+	s.mux.Handle("GET /api/review/mail", s.requireReviewer(s.handleListMail))
+	s.mux.Handle("POST /api/review/mail/{id}/requeue", s.throttleAPI(s.requireAdmin(s.handleRequeueMail)))
 	// Email verification: proving control of the account address before
 	// anything is ever sent to it.
 	s.mux.Handle("POST /api/me/email/verify-request", s.throttleAPI(s.authed(s.handleEmailVerifyRequest)))
@@ -360,6 +395,8 @@ func (s *Server) routes() {
 	s.mux.Handle("POST /api/me/premium/boost/{id}", s.throttleAPI(s.authed(s.handleBuyBoost)))
 	s.mux.Handle("POST /api/me/premium/group-capacity", s.throttleAPI(s.authed(s.handleBuyGroupCapacity)))
 	s.mux.Handle("POST /api/me/premium/memory-intel", s.throttleAPI(s.authed(s.handleBuyMemoryIntel)))
+	s.mux.Handle("GET /api/me/premium/themes", s.authed(s.handleListThemes))
+	s.mux.Handle("POST /api/me/premium/themes/{id}/purchase", s.throttleAPI(s.authed(s.handleBuyTheme)))
 	// Canonical legal texts + the account's own agreement audit trail.
 	s.mux.Handle("GET /api/me/policies", s.authed(s.handleGetPolicies))
 	s.mux.Handle("POST /api/me/policies/acknowledge", s.throttleAPI(s.authed(s.handleAcknowledgePolicies)))
@@ -397,6 +434,9 @@ func (s *Server) routes() {
 	s.mux.Handle("GET /api/characters", s.authed(s.handleListCharacters))
 	s.mux.Handle("GET /api/characters/{id}", s.authed(s.handleGetCharacter))
 	s.mux.Handle("POST /api/characters/import", s.throttleAPI(s.authed(s.handleImportCharacter)))
+	// Create from scratch (roster #5): stays private; Discover
+	// publishing is the separate 15-coin step via the facade route.
+	s.mux.Handle("POST /api/characters", s.throttleAPI(s.authed(s.handleCreateCharacter)))
 	s.mux.Handle("GET /api/conversations", s.authed(s.handleConversations))
 	s.mux.Handle("POST /api/conversations", s.throttleAPI(s.authed(s.handleCreateConversation)))
 	s.mux.Handle("GET /api/conversations/{id}/messages", s.authed(s.handleMessages))
@@ -438,6 +478,7 @@ func (s *Server) routes() {
 	stoatcompat.SetTokenSecret(s.cfg.TokenSecret)
 	stoatcompat.SetDevicesStore(compatFacade, s.devices)
 	stoatcompat.SetSuspendDryRun(compatFacade, s.cfg.SuspendDryRun)
+	stoatcompat.SetSwitchboard(compatFacade, s.switches)
 	stoatcompat.SetReviewStore(compatFacade, s.review)
 	compatFacade.SetGenerator(s)
 	compatFacade.Mount(s.mux, s.throttleAuth)
@@ -533,9 +574,10 @@ func (s *Server) authed(next authedHandler) http.Handler {
 		//
 		// One door stays open: the appeal endpoints. A suspended account
 		// whose tokens were all revoked can still log in (which mints a
-		// token) and reach exactly /api/me/appeals -- filing and reading
-		// its own appeal. Everything else answers 403.
-		if u.Suspended && r.URL.Path != "/api/me/appeals" {
+		// token) and reach the /api/me/appeals subtree -- filing, reading
+		// its own appeal, flow state, and express self-release.
+		// Everything else answers 403.
+		if u.Suspended && !suspendedOpen(r.URL.Path, r.Method) {
 			writeJSON(w, http.StatusForbidden, map[string]any{
 				"error": map[string]any{"message": "this account has been suspended", "type": "invalid_request_error"}})
 			return
@@ -546,13 +588,38 @@ func (s *Server) authed(next authedHandler) http.Handler {
 		// lock a legitimate user out); the pending row itself is what
 		// restricts, and only its presence does.
 		if q, qerr := s.store.SessionQuarantined(r.Context(), hash); qerr == nil && q &&
-			r.URL.Path != "/api/me/appeals" && r.URL.Path != "/api/me/device-status" {
+			!isAppealPath(r.URL.Path) && r.URL.Path != "/api/me/device-status" {
 			writeJSON(w, http.StatusForbidden, map[string]any{
 				"error": map[string]any{"message": "this device is pending authorization", "type": "invalid_request_error"}})
 			return
 		}
 		next(w, r, u)
 	})
+}
+
+// isAppealPath reports whether a path belongs to the appeal subtree.
+// Suspended and quarantined sessions may reach exactly these doors;
+// every handler inside still enforces owner-only access, so opening
+// the subtree opens no other account's data.
+func isAppealPath(path string) bool {
+	return path == "/api/me/appeals" || strings.HasPrefix(path, "/api/me/appeals/")
+}
+
+// suspendedOpen reports the extra doors a suspended (banned) session
+// may use beyond the appeal subtree: its own identity (renders the
+// settings/appeal UI, hold banners, verification state) and the email
+// verification request (verdicts travel by verified email, and a ban
+// must not cut off the very channel its outcome uses). Everything
+// here is owner-only data or a self-service request; nothing reaches
+// another account.
+func suspendedOpen(path, method string) bool {
+	if isAppealPath(path) {
+		return true
+	}
+	if method == http.MethodGet && path == "/api/me" {
+		return true
+	}
+	return method == http.MethodPost && path == "/api/me/email/verify-request"
 }
 
 // --- helpers -------------------------------------------------------------

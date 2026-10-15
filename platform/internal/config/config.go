@@ -220,6 +220,14 @@ type Config struct {
 	// Log-only: verdicts land in age_shadow_verdicts; no route reads
 	// them for enforcement. Empty disables shadow scoring.
 	AgeClassURL string
+	// AgeVisionURL points at the age-assurance sidecar (:8096) used by
+	// the minor express-appeal flow. Empty (or unreachable) routes
+	// minor appeals to the human lane instead of failing them.
+	AgeVisionURL string
+	// AdminEmails names bootstrap admin accounts for the reviewer
+	// portal. When no admin exists yet, one of these addresses may
+	// perform the first promotion; afterwards promotion is admin-only.
+	AdminEmails []string
 
 	// WebAppEnable serves the embedded single-page app on the same origin as
 	// the API, so the browser client needs no CORS allowlist entry.
@@ -480,6 +488,8 @@ func Load() (*Config, error) {
 		DecisionURL:          strings.TrimSpace(os.Getenv("PLATFORM_DECISION_URL")),
 		ClassifyURL:          strings.TrimSpace(os.Getenv("PLATFORM_CLASSIFY_URL")),
 		AgeClassURL:          strings.TrimSpace(os.Getenv("PLATFORM_AGECLASS_URL")),
+		AgeVisionURL:          strings.TrimSpace(os.Getenv("PLATFORM_AGEVISION_URL")),
+		AdminEmails:            envList("PLATFORM_ADMIN_EMAILS", nil),
 		RetrievalTimeout:     envDuration("PLATFORM_RETRIEVAL_TIMEOUT", 5*time.Second),
 		RecallCandidates:     envInt("PLATFORM_RECALL_CANDIDATES", 20),
 		RecallFinal:          envInt("PLATFORM_RECALL_FINAL", 5),

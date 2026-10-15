@@ -248,3 +248,65 @@ func cardDigest(parts ...string) string {
 func isNotFound(err error) bool {
 	return errors.Is(err, store.ErrNotFound)
 }
+
+// handleCreateCharacter builds a character from scratch (roster #5):
+// same sanitisation and insert path as import, no transcript, and it
+// stays private — publishing to Discover is a separate 15-coin step
+// via the publish route.
+func (s *Server) handleCreateCharacter(w http.ResponseWriter, r *http.Request, u *domain.User) {
+	var req importCharacterRequest
+	if err := decodeJSON(r, &req); err != nil {
+		openAIErr(w, http.StatusBadRequest, "invalid json", "invalid_request_error")
+		return
+	}
+	if strings.TrimSpace(req.Card.Name) == "" {
+		openAIErr(w, http.StatusBadRequest, "a character needs a name", "invalid_request_error")
+		return
+	}
+
+	clean := store.SanitizeTextCard{
+		Description:             req.Card.Description,
+		Personality:             req.Card.Personality,
+		Scenario:                req.Card.Scenario,
+		FirstMes:                req.Card.FirstMes,
+		MesExample:              req.Card.MesExample,
+		SystemPrompt:            req.Card.SystemPrompt,
+		PostHistoryInstructions: req.Card.PostHistoryInstructions,
+		AlternateGreetings:      req.Card.AlternateGreetings,
+		Lorebook:                req.Card.Lorebook,
+	}
+	clean.Sanitise()
+
+	creator := strings.TrimSpace(u.DisplayName)
+	if creator == "" {
+		creator = u.Email
+	}
+	c := &domain.Character{
+		ID:            newID(),
+		UserID:        u.ID,
+		Name:          strings.TrimSpace(req.Card.Name),
+		Creator:       creator,
+		Description:   clean.Description,
+		Personality:   clean.Personality,
+		Scenario:      clean.Scenario,
+		FirstMes:      clean.FirstMes,
+		MesExample:    clean.MesExample,
+		AlternateGreetings: clean.AlternateGreetings,
+		SystemPrompt:  clean.SystemPrompt,
+		PostHistoryInstructions: clean.PostHistoryInstructions,
+		Tags:          req.Card.Tags,
+		AvatarURL:     strings.TrimSpace(req.Card.AvatarURL),
+		ContentRating: strings.TrimSpace(req.Card.ContentRating),
+		Lorebook:      clean.Lorebook,
+		OwnerSource:   "user",
+	}
+	if c.ContentRating == "" {
+		c.ContentRating = "safe"
+	}
+	if _, err := s.store.UpsertCharacter(r.Context(), c); err != nil {
+		s.log.Error("create character", "err", err)
+		openAIErr(w, http.StatusInternalServerError, "could not create character", "server_error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"id": c.ID, "name": c.Name})
+}

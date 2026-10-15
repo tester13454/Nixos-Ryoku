@@ -22,7 +22,7 @@ import (
 // the alias keeps call sites readable.
 const CurrentPolicyVersion = store.PolicyVersion
 
-const policyTerms = `Terms of Service (v2026.12)
+const policyTerms = `Terms of Service (v2026.15)
 
 These Terms of Service ("Terms") govern your access to and use of the
 Dramatis character-conversation service, including its web application,
@@ -54,11 +54,10 @@ indicate an Account may belong to a minor but do not yet confirm it,
 the Account is placed on an escalated age hold instead of being
 suspended: coin earning and creating new bots are frozen, while
 reading, chatting, and appeals stay open. A held Account is placed
-under heavier monitoring — larger samples of its activity are scored
-every pass for age and authorship signals — and its case joins the
-human review queue. A reviewer either releases the hold (restrictions
+under heavier monitoring while its case joins the human review
+queue. A reviewer either releases the hold (restrictions
 lifted) or converts it to a suspension, which carries the normal
-appeal. A hold no reviewer reaches within 7 days suspends
+appeal. A hold no reviewer reaches within the review window suspends
 automatically, and that suspension is appealable like any other.
 Statements declaring that
 the owner of an Account is under 18, made on account-level surfaces
@@ -125,21 +124,28 @@ accounts, or create new accounts to evade an enforcement action.
 9. Enforcement, strikes, and suspension. We apply enforcement
 graduated to the seriousness and persistence of a breach: feature
 limits, suspended earning, suspended Accounts, and terminated
-Accounts. Strikes accumulate per Account, and suspension follows
-corroborated repeat breaches — strikes must span more than one signal
-before suspension, so a single misfiring check repeated three times is
-treated as one mistake, not three. When an Account is suspended, its
+Accounts. Strikes accumulate per Account, and suspension follows repeat
+breaches — no single automated check suspends an Account on its own.
+When an Account is suspended, its
 sessions are revoked, earning is blocked, and device and network
 identifiers may be retained to prevent re-registration abuse.
 Automated systems may take preliminary action, including temporary
-suspension; final decisions and every appeal are reviewed by a
-person.
+suspension; final decisions are reviewed by a person except through
+the express appeal lanes described in section 10, which always leave
+the human path open afterward.
 10. Appeals. You may file an appeal from your Account at any time
-while it exists. Appeals are reviewed by a person, not by automated
-systems, and an appeal may lead to reinstatement in whole or in part.
-We will communicate the outcome to the verified email address on the Account.
+while it exists, and an appeal may lead to reinstatement in whole or
+in part. Most appeals are reviewed by a person, not by automated
+systems. Some bans qualify for express review: an automated check
+that usually decides in minutes (currently: under-18 bans with an
+optional camera check, and first-offense spam bans after a cooldown
+period with your confirmation). An automated denial or a routed
+case always leaves the human path open: you may file a fresh appeal
+for person review, and a reviewer may overturn any automated grant.
+Declining the camera check never prejudices your case. We will
+communicate the outcome to the verified email address on the Account.
 Unverified addresses receive the outcome in the Service interface only.
-If an appeal is denied, the decision of that review is final under
+If a human appeal is denied, the decision of that review is final under
 this process; the avenue that remains is the dispute mechanism in
 section 25.
 11. Evasion of enforcement. Creating new accounts, using new devices or
@@ -325,12 +331,12 @@ inspect, and renewed the same way while you stay over quota.
 Partial payment is honored: if your balance covers some but not
 all of the blocks you owe, the coins on hand are taken, those
 blocks stay covered, and only the uncovered remainder is at risk.
-If a renewal finds too few coins, you enter a 72-hour grace:
+If a renewal finds too few coins, you enter a grace period:
 earning and bot creation keep working, but only your covered
 amount (free quota plus paid blocks) is readable, and your
-settings show the countdown with a way to earn the coins — which
-are taken the moment your balance covers them. Unpaid past 72
-hours, memory is trimmed back to your covered amount, oldest
+settings show the remaining time with a way to earn the coins — which
+are taken the moment your balance covers them. Still unpaid when
+the grace period ends, memory is trimmed back to your covered amount, oldest
 re-derivable summaries first and hand-kept or pinned cards last,
 until the meter fits; trimming removes cards and is irreversible,
 which is why the grace, the countdown, and the earn prompt come
@@ -340,7 +346,7 @@ section 19 notice for that pricing: it takes effect with this
 version.
 `
 
-const policyPrivacy = `Privacy Policy (v2026.12)
+const policyPrivacy = `Privacy Policy (v2026.15)
 
 This Privacy Policy describes how Dramatis ("we", "us", "our")
 collects, uses, shares, and retains information in connection with the
@@ -416,12 +422,9 @@ collection off in Privacy settings; in the European Union and the
 United Kingdom it stays off unless you turn it on. Personal details
 are stripped before use, memory cards are never included, and
 under-18 Accounts are never used for training under any setting.
-An eligibility snapshot is recorded in the training store whenever
-your consent changes, so the training side can account for its
-dataset without ever being able to read the Account database.
-Erasure of training copies covers the current and the previous
-pseudonym rotation windows, so deleting "my data" cannot silently
-leave last month's rows behind.
+Erasure of training copies covers current and recently rotated
+copies alike, so deleting "my data" cannot silently leave last
+month's rows behind.
 9. How we share information. We share personal data only with:
 infrastructure operators who host and transport the Service under our
 instructions; the sponsor link provider, which sees the standard
@@ -432,15 +435,14 @@ the law requires or where necessary to protect the rights, property,
 or safety of people. We do not sell personal data and we do not
 share it for third-party advertising.
 10. Data security. We protect the Service with defense in depth:
-passwords are stored only as modern password hashes; sessions are
+passwords are stored only as hashes; sessions are
 revocable; destructive actions require a password step-up; network
-identifiers are stored only as salted hashes with rotating salts; and
-device fingerprints live in a separate database keyed by opaque,
-one-directional identifiers, with no foreign keys back to Accounts,
-so a compromise of one store cannot enumerate the people in the
-other. No method of transmission or storage is perfectly secure, and
-we make no absolute guarantee, but the design goal is that every
-stored identifier is weaker than the data it protects.
+addresses are never stored, only unlinkable identifiers; and device
+records are kept separate from Accounts so a compromise of one store
+cannot enumerate the people in the other. No method of transmission
+or storage is perfectly secure, and we make no absolute guarantee,
+but the design goal is that every stored identifier is weaker than
+the data it protects.
 11. Your rights and choices. Wherever you live, you can: access and
 download your data; ask us to erase it; correct your account
 information; withdraw any consent you have granted; and object to
@@ -472,31 +474,22 @@ than leaving "as long as necessary" to be guessed at.
 14. Device and safety telemetry. To keep the Service fast, prevent
 fraud, and enforce the age and abuse rules, we process technical
 device measurements: hardware class and capability estimates, browser
-environment characteristics, screen class, timezone, language,
-touch capability, and salted, rotating network identifiers. Raw
-network addresses are never stored; salted hashes rotate daily, so
-nothing long-lived on our side can be replayed into an address.
-Device fingerprints are stored in a separate database under opaque,
-one-directional identifiers with no join key back to Accounts. The
+environment characteristics, screen class, timezone, language, and
+touch capability, plus unlinkable network identifiers. Raw
+network addresses are never stored. The
 purpose is narrow: distinguishing a farm of scripted signups from
 genuine new players, enforcing the age requirement, and blocking
-device-level abuse. Adversarial browser privacy features that
-randomize these signals are read as "unknown", never as a violation.
+device-level abuse. Shared connections are never banned on network
+data alone.
 15. Logs, diagnostics, and abuse prevention. New Accounts pass a
-one-time automated device check before coin earning unlocks. That
-check scores advisory client signals — a timed computational puzzle,
-hardware consistency, and comparisons of rendered-canvas output
-against fingerprints already banned for abuse — together with
-server-computed signals such as signup velocity per salted network
-hash. Scores and the names of fired checks are stored with the
-verdict (allow, monitor, or soft-ban earning). Blocking always
-requires corroboration from hardware-anchored signals, so shared-IP
-populations — VPNs, Tor exits, campuses — are not auto-banned by
-velocity or uniform fingerprints alone. Moderation observes
-account-level surfaces such as usernames and display names for
-self-declared minor status; in-character conversation content is
-deliberately out of scope for that check, because a regex cannot
-tell the player from the part. Strike and appeal records are kept
+one-time automated device check before coin earning unlocks, with
+allow, monitor, or soft-ban-earning outcomes kept on record.
+Blocking never rests on network data alone, so shared-IP
+populations — VPNs, Tor exits, campuses — are protected.
+Moderation observes account-level surfaces such as usernames and
+display names for self-declared minor status; in-character
+conversation content is deliberately out of scope for that check.
+Strike and appeal records are kept
 with reasons so that any suspension can be explained.
 16. Cookies and similar technologies. The Service uses only
 functionally necessary browser storage: a session token to keep you
@@ -506,15 +499,9 @@ in cross-site tracking, and we do not embed third-party analytics
 scripts. Clearing site data signs you out and resets preferences;
 it does not otherwise affect your Account.
 17. Advertising, sponsor attribution, and reward integrity. Free-coin
-rewards route through a sponsor flow. The ad slot in the Service is
-honest by construction: presence is measured locally and reported
-as-is — elapsed time, the share of it the tab spent focused, and
-whether the tab is visible now — with no quiz, no score, and no
-fabricated engagement events, because inflating eCPM would be fraud
-against the sponsor. Reward records retain the reward, completion
-state, viewable ratio, viewable seconds, network, and creative
-identifiers so that rewards can be honored and fraud can be
-evidenced. The sponsor provider sees the standard connection
+rewards route through a sponsor flow. The ad slot in the Service measures presence only, with no quiz,
+no score, and no fabricated engagement events. Reward records are
+kept so that rewards can be honored and fraud can be evidenced. The sponsor provider sees the standard connection
 metadata that any visited site sees; what it does with that data is
 governed by its own privacy terms.
 18. Third-party services and links. Where the Service links out — to
@@ -530,14 +517,13 @@ information crosses borders, we apply appropriate safeguards and
 limit what is transferred to what the purpose requires. Residents of
 the European Economic Area or the United Kingdom may request details
 of the safeguards through the contact channels in section 24.
-20. Automated decision-making and profiling. Device attestation risk
-scores and strike-based suspension are automated preliminary
-measures, taken to stem ongoing abuse between human reviews. A
-soft-ban of earning requires corroborated, hardware-anchored signals
-as described in section 15; suspension requires corroborated
-strikes. Every automated outcome is logged, is reversible, and can
-be appealed to a person from your Account. We do not profile you for
-advertising or for pricing.
+20. Automated decision-making and profiling. Earning soft-bans and
+suspensions can begin as automated preliminary measures to stem
+ongoing abuse between human reviews. Every automated outcome is
+reversible and can be appealed to a person from your Account,
+including through the express lanes in section 10 of the Terms,
+which always leave the human path open afterward. We do not profile
+you for advertising or for pricing.
 21. Children's privacy. The Service is for adults only, and we do not
 knowingly collect personal data from anyone under 18. Accounts found
 to belong to minors are suspended, with appeal. Statements on
@@ -548,7 +534,8 @@ Accounts, except for the abuse-prevention identifiers described in
 section 13.
 22. Sensitive information. The Service does not require, and asks you
 not to submit, special categories of personal data — health,
-biometric identifiers beyond the automated device measurements above,
+biometric identifiers beyond the automated device measurements above
+and the optional express-appeal camera check in section 45,
 precise location, or similar. In-character fiction may touch any
 topic; it is treated as Content and handled under your consent
 choices in section 8, not as factual data about you.
@@ -569,8 +556,8 @@ personal data the Service processes are: identity and contact data
 preferences); agreement data (policy and consent versions with
 timestamps); Content (conversations, character definitions, memory
 cards, ratings, feedback); transactional data (coin ledger, ad
-reward records); safety data (attestation scores and fired checks,
-strike and appeal records, banned device and network hashes);
+reward records); safety data (abuse-prevention records,
+strike and appeal records, suspension-linked device and network records);
 technical data (device measurements, salted rotating network
 hashes, session and request logs); and support data (what you send
 us when you contact us).
@@ -604,22 +591,18 @@ reward integrity only, as described in section 17, and nothing
 about that measurement leaves the purpose it was collected for.
 30. Training data provenance. Model training uses de-identified
 copies of conversations and ratings from Accounts whose consent
-permits it, snapshot-recorded as described in section 8. The
-training store is deliberately unable to read the Account database:
-it sees pseudonymous identifiers and rotated windows, so the
-question "why was this person's data in the dataset" is answerable
-from the audit trail without giving the training side the key to
-identity.
+permits it. The training side cannot identify you, and the question
+"why was this person's data in the dataset" is answerable from the
+consent audit trail.
 31. Security practices detail. Beyond section 10: access to
 operational data is limited to the Service's own components; secrets
-are held outside the codebase in files with restrictive permissions;
-sessions are revocable server-side; and destructive endpoints
-distinguish a matching password from an account-existence oracle by
-answering only for the session's own Account.
+are held outside the codebase under restrictive permissions;
+sessions are revocable server-side; and sensitive endpoints answer
+only for the session's own Account.
 32. Incident handling. If a breach of personal data occurs, we will
 notify affected Accounts and, where required, the competent
 authorities, without undue delay, describing what happened, what
-data was involved, and what we are doing about it. The append-only
+data was involved, and what we are doing about it. The tamper-evident
 audit trails described in the Terms of Service exist in part so
 that an incident can be scoped honestly.
 33. Data minimization. Each collection described here exists because
@@ -630,7 +613,7 @@ for example, when an erasure request completes — the data collected
 for it is erased with it, subject to the retention limits in
 section 13.
 34. Accuracy of records. Agreement trails, consent snapshots, and
-ledger entries are kept in append-only form so that the history of
+ledger entries are kept so that the history of
 your Account cannot be silently rewritten. Correcting a mistaken
 record means adding a correcting entry, never deleting the old one
 outside the erasure process in section 12.
@@ -639,71 +622,40 @@ or scripts. External links — sponsor pages, documentation, payment
 flows — open as separate destinations whose providers receive only
 the standard connection data any visited site receives.
 36. Aggregate behavior pools. The Service aggregates behavioral and
-technical measurements into statistical pools. Pooling works on
-coarse buckets only — device class, platform family, and coarse
-region, combined through a keyed hash — and a pool is written only
-when at least ten (10) distinct contributions would back it
-(K >= 10); smaller clusters are discarded, never padded. Synthetic
-noise records ("ghosts") are added inside each pool so that exact
-membership counts and individual values cannot be recovered by
-comparing pools over time. A pool stores only sums and counts under
-an opaque cluster key: no account identifier, device identifier, or
-contribution mapping exists in the pool store, in any table, or in
-any log. Pooling is therefore irreversible by construction — not by
-policy promise, but because the identifying key is never written.
-37. Pools, access, and erasure. Because pools contain no per-account
-mapping, statistical contributions inside a pool cannot be separated
-out, deleted individually, or attributed back to you — and we will
-not pretend otherwise in either direction. When you request a copy
-of your data, the export covers every identifiable category listed
+technical measurements into statistical pools used for capacity and
+safety planning. Pools hold sums and counts over coarse groups only,
+with minimum group sizes, and contain no account, device, or other
+identifier — nothing in a pool points at you, and pooled
+contributions cannot be separated out, deleted individually, or
+attributed back to you.
+37. Pools, access, and erasure. When you request a copy of
+your data, the export covers every identifiable category listed
 in section 25 and states which pool categories your use of the
 Service may have contributed to; it does not and cannot include the
 pools themselves, which are not personal data. When you request
 erasure, everything identifiable is erased as described in section
-12; the aggregates remain, but they no longer describe you, because
-nothing in them points at you. This is the same limit every
-statistical system has — last year's averages cannot un-count one
-visitor — and we state it plainly instead of dressing it up as
-anonymization of data we still hold.
-38. Ban-evasion device linkage and enforcement waves. To stop a
-suspension being dodged with a fresh registration, the Service
-operates an automated enforcement pipeline with three layers.
-Signal flags: independent checks — device linkage, onboarding
-attestation, registration velocity, earn-flow abuse, behavioral
-cadence, and account-surface content — record observations with
-their evidence; a flag alone never enforces anything. Scoring: a
-periodic job aggregates flags over a rolling window and opens an
-evidence-backed case when an account crosses a score threshold
-drawn from at least two distinct signal families; no single
-signal, however strong, can meet that bar alone. Waves: cases
-feed a wave window that stays open for several days before
-executing, so accounts flagged for any technique during the
-window — including after the window opened — are swept together,
-along with accounts observed on the same device or network hashes
-at execution time. Every automated suspension records its wave,
-score, families, and flags in an append-only enforcement log,
-creates an appeal row automatically, and can be reversed by a
-human through the appeal process described in the Terms of
-Service. Minor-safety enforcement is not delayed by this pipeline
-and acts immediately. Accounts on an escalated age hold under the
-Terms of Service are scored on larger activity samples every pass
-until the hold is released or converted; hold records follow the
-same 180-day retention as flags. Linkage uses the one-directional opaque
-identifiers described in section 14 — the device store holds no
-email, no account join key, and cannot name a person. Flags and
-enforcement records are retained for 180 days and then deleted,
+12; the aggregates remain, but they no longer describe you.
+38. Ban-evasion linkage and enforcement. To stop a suspension being
+dodged with a fresh registration, the Service links suspensions to
+devices and network positions and enforces in periodic waves. No
+single automated check suspends an Account on its own. Every
+automated suspension creates an appeal automatically and can be
+reversed by a human through the appeal process described in the
+Terms of Service. Minor-safety enforcement acts immediately rather
+than waiting for a wave. Accounts on an escalated age hold are
+monitored more closely until the hold is released or converted.
+Enforcement records are retained for 180 days and then deleted,
 unless attached to an open enforcement review or an active ban.
 39. Aggregate sharing with third parties. The Service does not sell
 personal data and does not share it for advertising. If aggregate
 pools are ever shared with a partner — for sponsor reporting or
-infrastructure analytics — only pools meeting the K >= 10 threshold
-of section 36 are shared, and only under a written data processing
+infrastructure analytics — only minimum-group statistics are shared,
+and only under a written data processing
 agreement that prohibits re-identification attempts, requires
 deletion of shared aggregates within 90 days of the agreement's
-end, and permits audit. Shared pools contain no identifiers by
-construction (section 36), so the practical content of any such
-share is statistics: averages, counts, and rates for buckets like
-"mobile, Europe". Every third-party access to shared pools is
+end, and permits audit. Shared pools contain no identifiers, so the
+practical content of any such
+share is statistics: averages, counts, and rates. Every third-party access to shared pools is
 logged with timestamp and purpose. You cannot opt out of statistics
 that do not describe anyone individually; everything that does
 describe you remains governed by sections 11 and 12.
@@ -721,43 +673,12 @@ Support communications: three (3) years. Training copies: erased
 per the rotation windows of section 8. Behavior pools: retained
 while the Service operates, as aggregates that are not personal
 data (sections 36 and 37).
-41. Effective version. This text is version 2026.12 and supersedes
-all earlier versions of the Dramatis Privacy Policy. Version 2026.12
-added the escalated age-hold regime (sections 2 and 38 of the Terms):
-suspected-minor holds freezing earning and bot creation, heavier
-monitoring of held Accounts, human review with release-or-ban
-verdicts, and the 7-day reviewer clock. Version 2026.12 added
-sections 42 through 44: BYOK key storage and zero-log turn
-processing, country resolution for tiers over the operator network
-table, and log-only shadow age classification. Version 2026.12
-recorded the minor-persona hard boundary in the Terms and this
-Policy's age sections, and the exception in section 44 for explicit
-first-person age statements. Version 2026.12 amended section 44: the
-minor-likelihood classifier acts on high-confidence verdicts by
-placing the (reversible) age hold, with lower-confidence verdicts
-staying log-only. Version 2026.12 activates the pricing anticipated
-in section 40 of the Terms: 50MB free per Account, then 6 coins per
-started 50MB block, with unaffordable writes deferred — and records
-overage debits as financial records under this section's seven-year
-coin-ledger retention. Version 2026.12 converts overage to a monthly
-subscription (6 coins per 50MB per 30 days, auto-renewed while over
-quota), adds the 72-hour unpaid grace with quota-only reads and the
-earn prompt, and the trim-to-quota rule with its deletion order.
-Version 2026.12 raises the block price to 15 coins and adds partial
-coverage: coins on hand buy as many blocks as they can, the covered
-amount stays readable through grace, and only uncovered blocks trim.
-Version 2026.12 adds premium steering style packs: purchased with
-coins, owned permanently, one active at a time, applying on top of
-each character's card — never overriding it. The AUP and every other
-term apply to conversations steered by a pack exactly as to any
-other. It removes no right granted under an
-earlier version.
-Earlier agreement records remain bound to the text that was shown
-when they were made, as described in section 23.
+41. Effective version. This text is version 2026.15 and supersedes
+all earlier versions of the Dramatis Privacy Policy.
 42. BYOK key storage and zero-log processing. If you unlock BYOK
-(section 39 of the Terms), we store your API key encrypted with a
-server-held secret and a per-write random nonce, together with your
-endpoint address and the entitlement window. The key is write-only:
+(section 39 of the Terms), we store your API key encrypted,
+together with your endpoint address and the entitlement window.
+The key is write-only:
 it is never displayed, logged, or exported after you save it, and
 deleting it from settings erases it immediately. Conversation turns
 routed to your endpoint are processed zero-log: we store no
@@ -768,44 +689,35 @@ the metering and security records that apply to every Account. Your
 endpoint provider processes your turns under your arrangement with
 them, not ours; section 18 applies to that relationship.
 43. Country resolution for tiers. To set payout and pricing tiers we
-resolve your country from your network address using an
-operator-maintained network-range table (ASN data), the same table
-described in section 14. The country recorded on your Account at
-registration takes precedence; the table serves new Accounts and
-unpinned fallbacks. An address the table cannot map is treated as
+resolve your country from your network address. The country recorded on your Account at
+registration takes precedence. An address that cannot be mapped is treated as
 the middle tier, never the highest: unmapped traffic is unpriced,
-not penalized. The table is maintained by converting public
-GeoLite2 exports; coverage gaps are expected and fail open as
-described above. Country resolution never feeds advertising
+not penalized. Country resolution never feeds advertising
 profiling (section 29) and is retained under the schedule in
 section 40.
-44. Shadow age classification. To evaluate an automated minor-
-likelihood classifier, recent message samples from Accounts that
-have been active may be scored by the classifier and the outcome
-recorded with its probability values and reason codes. These
-verdicts are recorded for evaluation, and most of them remain
-log-only. As of this version the classifier also acts on its
-high-confidence verdicts: when it concludes with high probability
-that the speaker is under 18, the Account enters the age-hold
-regime described in the Terms of Service (earning and bot creation
-frozen, chat and appeals open, heavier monitoring), exactly as it
-would on other corroborated signals. Lower-confidence verdicts stay
-log-only and can never affect an Account on their own. Explicit
-first-person statements that the speaker is under 18 continue to
-trigger the hold regime directly. Every hold remains reversible:
-release restores the Account, the fourteen-day clean-behavior
-auto-release stands, and the appeal path is unchanged. A reviewer
-sees the model's probabilities and reasons alongside the rest of
-the case. They exist so that a future
-classifier can be measured against real review outcomes before any
-automated action would ever be considered; any such action would be
-a material change described here first. Shadow verdicts follow the
-180-day retention of section 40, are covered by the profiling rights
-in section 20, and samples are drawn under the same message-scope
-limits as section 14 (player messages only, never character prose).
+44. Minor-likelihood scoring. Recent message samples from active
+Accounts may be scored for the likelihood the speaker is under 18.
+High-confidence scores can place the Account in the age-hold regime
+described in the Terms of Service (earning and bot creation frozen,
+chat and appeals open, heavier monitoring). Explicit
+first-person statements that the speaker is under 18 trigger the hold regime directly. Every hold remains reversible:
+release restores the Account, clean behavior over time releases it
+automatically, and the appeal path is unchanged.
+45. Express-appeal age assurance. If your Account is suspended for
+being under 18 and you choose the express camera check, a few live
+frames are used for that check only. The frames are analyzed
+immediately and never stored: not on disk, not in any database, not
+in backups, and never used to train anything. What we keep is the
+verdict alone (adult, minor, needs-human-look, or spoof),
+attached to your appeal record under the
+seven-year enforcement retention of section 40. The check runs
+entirely on our own computers — your face photos go to no outside
+company. You may decline the camera check and take human review
+instead; declining is recorded only so the reviewer knows, and it
+never counts against you.
 `
 
-const policyAUP = `Acceptable Use Policy (v2026.12)
+const policyAUP = `Acceptable Use Policy (v2026.15)
 
 This Acceptable Use Policy ("AUP") is part of the Terms of Service
 and governs what you may do on and with the Dramatis service (the
@@ -883,15 +795,18 @@ someone else, or keep a contact email you cannot reach. You are
 responsible for the activity your Account is used for.
 11. Strikes and suspension. Confirmed breaches add strikes to an
 Account, recorded with the reason so the tally is explainable.
-Three corroborated strikes — spanning more than one signal, so one
-misfiring check repeated three times counts once — suspend the
-Account: login is refused, sessions are revoked, earning is
+Three strikes suspend the
+Account — no single automated check suspends you on its own:
+login is refused, sessions are revoked, earning is
 blocked, and device and network identifiers are retained to prevent
-re-registration abuse. Preliminary automated actions are logged and
-reversible; final decisions are made by a person.
+re-registration abuse. Preliminary automated actions are
+reversible; final decisions are made by a person except through the
+express lane in section 12.
 12. Appeals. You may file an appeal from your Account at any time.
-Appeals are reviewed by a person, and reinstatement, in whole or in
-part, is possible. Filing an appeal in bad faith, or repeatedly
+Most appeals are reviewed by a person; qualifying bans may take the
+express automated lane instead (see section 10 of the Terms), which
+always leaves the human path open afterward. Reinstatement, in whole
+or in part, is possible. Filing an appeal in bad faith, or repeatedly
 to pressure reviewers, is itself a breach.
 13. Evasion. Creating new Accounts, devices, or network positions to
 dodge a suspension or blacklist is itself a breach and extends the
@@ -962,6 +877,15 @@ use BYOK to automate abuse that the server models would have
 refused; and do not resell or share access obtained through your
 key. Endpoint misbehavior that harms the Service is interference
 under section 5.
+26. Third-party services. Importing, cloning, or re-uploading
+characters, prompts, images, or other content from outside services
+— including PolyBuzz, Janitor, Character.AI, and similar AI
+character platforms — may breach those services' own terms, and they
+may suspend or terminate your account with them for it. That is
+between you and them: we do not control their enforcement, we cannot
+reverse their suspensions, and a suspension elsewhere is not grounds
+for a refund here. Before you import anything, read the source
+service's terms and confirm you have the right to move the content.
 `
 
 type policiesResponse struct {

@@ -572,6 +572,18 @@ in
       '';
     };
 
+    adminEmails = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      description = ''
+        Bootstrap admin accounts for the reviewer portal. When no admin
+        exists yet, one of these addresses may perform the first
+        promotion through the portal itself; afterwards promotion is
+        admin-only. Empty disables bootstrap (promote the first admin
+        by direct SQL instead).
+      '';
+    };
+
     modelHeavy = lib.mkOption {
       type = lib.types.listOf lib.types.str;
       default = [ "rp-14b" ];
@@ -937,6 +949,12 @@ in
           # Shadow laya-age classifier (log-only; age_shadow_verdicts).
           # Unreachable service degrades to heuristic-only profiling.
           "PLATFORM_AGECLASS_URL=http://127.0.0.1:8095"
+          # Age-assurance sidecar (express minor appeals). Unreachable
+          # service degrades to human-lane routing, never to failed
+          # appeals.
+          "PLATFORM_AGEVISION_URL=http://127.0.0.1:8096"
+          # Bootstrap admins for the reviewer portal (see adminEmails).
+          "PLATFORM_ADMIN_EMAILS=${lib.concatStringsSep "," cfg.adminEmails}"
           "PLATFORM_RECALL_CANDIDATES=20"
           "PLATFORM_RECALL_FINAL=5"
           "PLATFORM_MODEL_DEFAULT=${cfg.modelDefault}"

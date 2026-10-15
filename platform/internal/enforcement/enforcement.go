@@ -76,6 +76,9 @@ type Deps struct {
 	Ban    BanFunc
 	Log    *slog.Logger
 	Mode   Mode
+	// Switches optionally overrides Mode at fire time (portal
+	// kill-switch). Nil means config rules; see Switchboard.
+	Switches *Switchboard
 	Now    func() time.Time
 	// WaveDelay is how long a wave gathers before it fires. Zero means
 	// the WaveDelay default: operators tune cadence here, never the

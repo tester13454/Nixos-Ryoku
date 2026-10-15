@@ -1,11 +1,13 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"strings"
 
 	"github.com/mst/charplatform/internal/bus"
 	"github.com/mst/charplatform/internal/domain"
+	"github.com/mst/charplatform/internal/review"
 	"github.com/mst/charplatform/internal/store"
 )
 
@@ -33,6 +35,7 @@ func (s *Server) handleListAppeals(w http.ResponseWriter, r *http.Request, u *do
 	for _, a := range appeals {
 		entry := map[string]any{
 			"id": a.ID, "status": a.Status, "created_at": a.CreatedAt,
+			"reason_code": a.ReasonCode, "flow": a.Flow,
 		}
 		if a.ReviewedAt != nil {
 			entry["reviewed_at"] = *a.ReviewedAt
@@ -42,12 +45,14 @@ func (s *Server) handleListAppeals(w http.ResponseWriter, r *http.Request, u *do
 	writeJSON(w, http.StatusOK, map[string]any{"appeals": out})
 }
 
-// requireReviewer gates human-verdict routes on the reviewer role. The
-// role is promoted by direct UPDATE only, never through signup, so this
-// gate has no self-service path around it.
+// requireReviewer gates human-verdict routes on the operator tiers that
+// may read the queue: reviewer and admin. Admin is the superset, so an
+// admin must never fall below a reviewer; 'user' does. The role is
+// promoted through the portal's audited promotion route, so this gate
+// has no self-service path around it.
 func (s *Server) requireReviewer(next authedHandler) http.Handler {
 	return s.authed(func(w http.ResponseWriter, r *http.Request, u *domain.User) {
-		if u.Role != "reviewer" {
+		if u.Role != "reviewer" && u.Role != "admin" {
 			openAIErr(w, http.StatusForbidden, "reviewer access required", "invalid_request_error")
 			return
 		}
@@ -87,36 +92,10 @@ func (s *Server) handleGrantAppeal(w http.ResponseWriter, r *http.Request, revie
 		openAIErr(w, http.StatusConflict, "appeal is already decided", "invalid_request_error")
 		return
 	}
-	if err := s.store.SetSuspended(ctx, a.UserID, false); err != nil {
+	if err := s.unsuspendAccount(ctx, a.UserID); err != nil {
 		s.log.Error("appeal unsuspend", "err", err)
 		openAIErr(w, http.StatusInternalServerError, "could not reverse suspension", "server_error")
 		return
-	}
-	if err := s.store.SetAttestation(ctx, a.UserID, 0, false, `{}`); err != nil {
-		s.log.Error("appeal unblock earning", "err", err)
-	}
-	if s.devices != nil {
-		if hashes, herr := s.devices.DeviceHashesForUser(ctx, a.UserID); herr == nil {
-			for _, h := range hashes {
-				_ = s.devices.UnbanDevice(ctx, h)
-			}
-		} else {
-			s.log.Error("appeal device lookup", "err", herr)
-		}
-		if u, uerr := s.store.UserByID(ctx, a.UserID); uerr == nil {
-			_ = s.devices.UnbanIP(ctx, u.RegistrationIPHash)
-			if ips, ierr := s.store.AttestationIPHashes(ctx, a.UserID); ierr == nil {
-				for _, h := range ips {
-					_ = s.devices.UnbanIP(ctx, h)
-				}
-			}
-			// Plus the exact suspend-time peer IP (recorded at ban
-			// time; a differing peer IP otherwise lingers banned).
-			if sip, serr := s.store.SuspendedIP(ctx, a.UserID); serr == nil && sip != "" {
-				_ = s.devices.UnbanIP(ctx, sip)
-				_ = s.store.SetSuspendedIP(ctx, a.UserID, "")
-			}
-		}
 	}
 	if err := s.store.UpdateAppealStatus(ctx, id, "granted", reviewer.ID, reason); err != nil {
 		s.log.Error("appeal grant stamp", "err", err)
@@ -200,7 +179,57 @@ func (s *Server) handleListReviewBans(w http.ResponseWriter, r *http.Request, _ 
 		openAIErr(w, http.StatusInternalServerError, "could not load review queue", "server_error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"bans": rows})
+	writeJSON(w, http.StatusOK, map[string]any{"bans": s.reviewQueueItems(r.Context(), status, rows)})
+}
+
+// reviewQueueItem is one queue entry: the review copy plus the appeal
+// a verdict acts on. ReviewBan fields are already snake_cased.
+type reviewQueueItem struct {
+	review.ReviewBan
+	AppealID     string `json:"appeal_id"`
+	AppealStatus string `json:"appeal_status"`
+	AppealAuto   bool   `json:"appeal_auto"`
+}
+
+// reviewQueueItems attaches the newest appeal matching the queue's own
+// state (open->open, reversed->granted, upheld->denied), falling back
+// to the account's newest appeal when no matching state exists.
+func (s *Server) reviewQueueItems(ctx context.Context, status string, rows []review.ReviewBan) []reviewQueueItem {
+	want := "open"
+	switch status {
+	case review.StatusReversed:
+		want = "granted"
+	case review.StatusUpheld:
+		want = "denied"
+	}
+	out := make([]reviewQueueItem, 0, len(rows))
+	cache := map[string][]store.Appeal{}
+	for _, b := range rows {
+		item := reviewQueueItem{ReviewBan: b}
+		if s.store != nil {
+			list, cached := cache[b.UserID]
+			if !cached {
+				if fetched, err := s.store.AppealsForUser(ctx, b.UserID, 20); err == nil {
+					list = fetched
+				}
+				cache[b.UserID] = list
+			}
+			if len(list) > 0 {
+				chosen := list[0]
+				for _, a := range list {
+					if a.Status == want {
+						chosen = a
+						break
+					}
+				}
+				item.AppealID = chosen.ID
+				item.AppealStatus = chosen.Status
+				item.AppealAuto = chosen.AutoVerdict != nil
+			}
+		}
+		out = append(out, item)
+	}
+	return out
 }
 
 func derefOrEmpty(s *string) string {

@@ -1,0 +1,52 @@
+{
+  config,
+  lib,
+  ...
+}: let
+  cfg = config.my.features;
+in {
+  options.my.features = {
+    dramatis = lib.mkEnableOption "the Dramatis web stack: platform, web client, Anubis, Linkvertise, model stack, age sidecars, and remote access";
+    inference = lib.mkEnableOption "local inference without Dramatis";
+    gaming = lib.mkEnableOption "GameMode/GameScope and gaming tooling";
+    steam = lib.mkEnableOption "Steam";
+    obs = lib.mkEnableOption "OBS Studio";
+    moonlightSunshine = lib.mkEnableOption "Sunshine streaming host and Moonlight client";
+    languagetool = lib.mkEnableOption "LanguageTool and its proxy";
+    wallpaperEngine = lib.mkEnableOption "Wallpaper Engine scene support";
+    vader3Pro = lib.mkEnableOption "the Flydigi Vader 3 Pro controller fix";
+    bedrock = lib.mkEnableOption "the Minecraft Bedrock launcher";
+    waydroid = lib.mkEnableOption "Waydroid and its extras";
+    genymotion = lib.mkEnableOption "Genymotion on the VirtualBox host backend";
+    cobalt = lib.mkEnableOption "the Cobalt media backend container";
+    flatpak = lib.mkEnableOption "Flatpak and the declarative app installer";
+    appImage = lib.mkEnableOption "AppImage support";
+    cloudflareWarp = lib.mkEnableOption "Cloudflare WARP";
+    tiktok = lib.mkEnableOption "the TikTok desktop app";
+    studyos = lib.mkEnableOption "the StudyOS user service";
+    nixified = lib.mkEnableOption "the nixified update/rebuild helper";
+  };
+
+  config = {
+    myPlatform.enable = lib.mkDefault cfg.dramatis;
+    myDramatisWeb.enable = lib.mkDefault cfg.dramatis;
+    myPlatform.anubis.enable = lib.mkDefault cfg.dramatis;
+    myPlatform.linkvertise.enable = lib.mkDefault cfg.dramatis;
+    myPlatform.training = lib.mkDefault { enable = cfg.dramatis; };
+    myPlatform.ageServe.enable = lib.mkDefault cfg.dramatis;
+    myPlatform.ageVision.enable = lib.mkDefault cfg.dramatis;
+    myRemoteAccess.enable = lib.mkDefault cfg.dramatis;
+
+    myInference.enable = lib.mkDefault (cfg.inference || cfg.dramatis);
+    myInference.sidecar.enable = lib.mkDefault (cfg.inference || cfg.dramatis);
+    myInference.sidecar.decision.enable = lib.mkDefault (cfg.inference || cfg.dramatis);
+    myInference.sidecar.classify.enable = lib.mkDefault (cfg.inference || cfg.dramatis);
+    myInference.loadDetect.enable = lib.mkDefault (cfg.inference || cfg.dramatis);
+
+    programs.steam.enable = lib.mkDefault (cfg.steam || cfg.gaming);
+    programs.nixified.enable = lib.mkDefault cfg.nixified;
+    programs.wallpaper-engine.enable = lib.mkDefault cfg.wallpaperEngine;
+    programs.bedrock-on-linux.enable = lib.mkDefault cfg.bedrock;
+    hardware.vader3-pro.enable = lib.mkDefault cfg.vader3Pro;
+  };
+}

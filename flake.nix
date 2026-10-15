@@ -57,7 +57,6 @@
           ./ryoku.nix
           ./configuration.nix
           ./hosts/nixos.nix
-          ./modules/nixified.nix
           hermes-agent.nixosModules.default
           nur.modules.nixos.default
           # Custom overlay — exposes ./pkgs/*.nix as pkgs.<name> (like NUR does for helium)

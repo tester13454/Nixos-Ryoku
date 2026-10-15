@@ -172,7 +172,11 @@ func (f *Facade) handleAccountCreate(w http.ResponseWriter, r *http.Request) {
 // because the facade cannot import the api package back. Enforcement is
 // live; SuspendDryRun is an emergency kill-switch only.
 func (f *Facade) suspend(ctx context.Context, userID, ipHash, reason string) {
-	if f.suspendDryRun {
+	dry := f.suspendDryRun
+	if f.switches != nil {
+		dry = f.switches.DryRun(dry)
+	}
+	if dry {
 		f.log.Warn("dry-run suspension skipped", "user", userID, "reason", reason)
 		return
 	}
@@ -232,7 +236,11 @@ func (f *Facade) suspend(ctx context.Context, userID, ipHash, reason string) {
 		waveID = &wid
 		label = review.LabelWaveBan
 	}
-	if _, err := f.store.RecordAppealWithRef(ctx, userID, waveID, nil); err != nil {
+	code, flow := f.store.ClassifySuspension(ctx, userID, reason, "")
+	if err := f.store.SetBanReason(ctx, userID, code, map[string]any{"reason": reason}); err != nil {
+		f.log.Error("suspend ban reason", "err", err)
+	}
+	if _, err := f.store.RecordAppealWithRef(ctx, userID, waveID, nil, code, flow); err != nil {
 		f.log.Error("suspend appeal receipt", "err", err)
 	}
 	if f.review != nil {

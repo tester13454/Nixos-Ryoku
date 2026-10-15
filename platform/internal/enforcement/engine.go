@@ -15,6 +15,17 @@ type Engine struct {
 }
 
 // New builds an Engine.
+// effMode is the posture for this pass: portal override wins,
+// config is the fallback. Read per pass (not per construction) so a
+// kill-switch flip takes effect on the next scheduled run without a
+// restart.
+func (e *Engine) effMode() Mode {
+	if e.d.Switches != nil {
+		return e.d.Switches.Mode(e.d.Mode)
+	}
+	return e.d.Mode
+}
+
 func New(d Deps) *Engine {
 	if d.Now == nil {
 		d.Now = time.Now
@@ -366,7 +377,7 @@ func (e *Engine) RunWavePass(ctx context.Context) (int, error) {
 			continue
 		}
 
-		if e.d.Mode == ModeObserve {
+		if e.effMode() == ModeObserve {
 			_ = e.d.Store.LogEnforcement(ctx, &waveID, &uid, "would_suspend", map[string]any{
 				"mode": string(ModeObserve),
 			})
@@ -417,10 +428,10 @@ func (e *Engine) RunWavePass(ctx context.Context) (int, error) {
 	}
 	e.d.Log.Info("enforcement: wave executed",
 		"wave", waveID, "roster", len(order), "banned", banned, "spared", spared,
-		"mode", string(e.d.Mode))
+		"mode", string(e.effMode()))
 	_ = e.d.Store.LogEnforcement(ctx, &waveID, nil, "wave_report", map[string]any{
 		"roster": len(order), "banned": banned, "spared": spared,
-		"spared_reasons": sparedReasons, "mode": string(e.d.Mode),
+		"spared_reasons": sparedReasons, "mode": string(e.effMode()),
 	})
 	if e.d.WaveExecuted != nil {
 		e.d.WaveExecuted(ctx, waveID, banned)

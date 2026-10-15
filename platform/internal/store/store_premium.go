@@ -16,10 +16,10 @@ import (
 
 // Entitlement is one owned feature row.
 type Entitlement struct {
-	Feature    string
-	GrantedAt  time.Time
-	ExpiresAt  *time.Time
-	Meta       string
+	Feature   string     `json:"feature"`
+	GrantedAt time.Time  `json:"granted_at"`
+	ExpiresAt *time.Time `json:"expires_at"`
+	Meta      string     `json:"meta"`
 }
 
 // HasEntitlement reports whether the account owns the feature and, if
@@ -259,7 +259,6 @@ func (s *Store) GroupCapacity(ctx context.Context, userID string) (int, error) {
 	}
 	return n, nil
 }
-
 
 // MemoryCardCap returns the account's L1 card-length cap in runes:
 // 400 free, 800 with the memory-intelligence pack. Fail-open to the
