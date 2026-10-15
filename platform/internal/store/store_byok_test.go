@@ -23,23 +23,23 @@ func TestProviderKeyRoundTrip(t *testing.T) {
 	}
 
 	// Set then read back.
-	if err := s.SetProviderKey(ctx, u, "", "https://api.example.com/v1", "sk-secret-value"); err != nil {
+	if err := s.SetProviderKey(ctx, u, "", "https://api.example.com/v1", "byok-fixture-token-v1"); err != nil {
 		t.Fatalf("set: %v", err)
 	}
 	ep, pt, ok, err := s.ProviderKey(ctx, u, "openai-compatible")
 	if err != nil || !ok {
 		t.Fatalf("read back: %v %v", ok, err)
 	}
-	if ep != "https://api.example.com/v1" || pt != "sk-secret-value" {
+	if ep != "https://api.example.com/v1" || pt != "byok-fixture-token-v1" {
 		t.Fatalf("round trip mismatch: %q %q", ep, pt)
 	}
 
 	// Replace.
-	if err := s.SetProviderKey(ctx, u, "openai-compatible", "https://api2.example.com", "sk-v2"); err != nil {
+	if err := s.SetProviderKey(ctx, u, "openai-compatible", "https://api2.example.com", "tok-v2"); err != nil {
 		t.Fatalf("replace: %v", err)
 	}
 	_, pt, _, _ = s.ProviderKey(ctx, u, "openai-compatible")
-	if pt != "sk-v2" {
+	if pt != "tok-v2" {
 		t.Fatalf("replace failed: %q", pt)
 	}
 
@@ -49,7 +49,7 @@ func TestProviderKeyRoundTrip(t *testing.T) {
 		`SELECT enc_key FROM user_provider_keys WHERE user_id=$1`, u).Scan(&blob); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(blob), "sk-v2") {
+	if strings.Contains(string(blob), "tok-v2") {
 		t.Fatal("plaintext leaked into the stored blob")
 	}
 

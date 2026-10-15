@@ -13,6 +13,12 @@
 #                         `nix build .#charplatform-memory-worker-dev`
 #                         (contains the native platform-memory-worker binary
 #                         plus its bundled libraries; no Python sources)
+#   DRAMATIS_WORKER_SRC   optional: memory-worker source tree, included in
+#                         the embedded-secret scan
+#   DRAMATIS_PYPROTECT_SRC PyProtect checkout providing
+#                         pyprotect.compiler.secrets (default:
+#                         /home/mst/PyProtect). The embedded-secret scan
+#                         is mandatory and fails the release on findings.
 #   DRAMATIS_VERSION      release version, e.g. 0.1.0
 #   DRAMATIS_MINISIGN_KEY private minisign secret-key path (outside any repository)
 # Optional:
@@ -30,7 +36,7 @@ version="${DRAMATIS_VERSION:?Set DRAMATIS_VERSION, e.g. 0.1.0}"
 key="${DRAMATIS_MINISIGN_KEY:?Set DRAMATIS_MINISIGN_KEY to a minisign secret key outside any repository}"
 out="${DRAMATIS_OUT:-$(mktemp -d /tmp/opencode/dramatis-release-XXXXXX)}"
 
-required_tools="go tar sha256sum nix"
+required_tools="go garble git tar sha256sum nix python3"
 if [ "${DRAMATIS_SKIP_SIGN:-0}" != "1" ]; then
   required_tools="$required_tools minisign"
 fi
@@ -40,6 +46,62 @@ for tool in $required_tools; do
     exit 1
   fi
 done
+
+# --- Embedded-secret scan (PyProtect pyprotect.compiler.secrets) ---------
+# Mandatory, fail-closed: any credential-shaped literal in the sources
+# aborts the release. Vendored third-party code and VCS metadata are
+# out of scope; everything else in the tree is scanned.
+pyprotect_src="${DRAMATIS_PYPROTECT_SRC:-/home/mst/PyProtect}"
+if [ ! -f "$pyprotect_src/src/pyprotect/compiler/secrets.py" ]; then
+  echo "make-backend-release: PyProtect not found at $pyprotect_src (set DRAMATIS_PYPROTECT_SRC)" >&2
+  exit 1
+fi
+export DRAMATIS_PYPROTECT_SECRETS="$pyprotect_src/src/pyprotect/compiler/secrets.py"
+if ! python3 - "$src" "${DRAMATIS_WORKER_SRC:-}" <<'PYEOF'
+import importlib.util
+import sys
+from pathlib import Path
+
+# Load secrets.py standalone: the module is stdlib-only, while the package
+# __init__ pulls in cryptography and the rest of the build toolchain.
+spec = importlib.util.spec_from_file_location(
+    "pyprotect_secrets", Path(__import__("os").environ["DRAMATIS_PYPROTECT_SECRETS"]))
+secrets = importlib.util.module_from_spec(spec)
+# dataclasses resolves annotations through sys.modules[cls.__module__];
+# the module must be registered before exec_module.
+sys.modules["pyprotect_secrets"] = secrets
+spec.loader.exec_module(secrets)
+scan_text = secrets.scan_text
+
+roots = [Path(arg).resolve() for arg in sys.argv[1:] if arg]
+findings = []
+scanned = 0
+for root in roots:
+    for path in sorted(root.rglob("*")):
+        if not path.is_file() or path.is_symlink():
+            continue
+        rel = path.relative_to(root)
+        if rel.parts and rel.parts[0] in ("vendor", ".git"):
+            continue
+        try:
+            data = path.read_bytes()
+        except OSError:
+            continue
+        if b"\x00" in data or len(data) > 4 * 1024 * 1024:
+            continue
+        scanned += 1
+        findings.extend(
+            scan_text(data.decode("utf-8", errors="replace"), str(rel)))
+if findings:
+    for finding in findings:
+        print(f"SECRET {finding.describe()}", file=sys.stderr)
+    sys.exit(1)
+print(f"secret-scan: {scanned} files clean")
+PYEOF
+then
+  echo "make-backend-release: embedded-secret scan FAILED — release aborted" >&2
+  exit 1
+fi
 
 case "$key" in
   "$repo_root"/*)
@@ -77,12 +139,17 @@ trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/stage/bin" "$work/stage/lib/platform-memory-worker" "$work/stage/share/charplatform-server" "$out"
 
 export CGO_ENABLED="0"
-export GOFLAGS="-trimpath"
+export GOFLAGS="-mod=vendor"
+export GOTOOLCHAIN="local"
 export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-0}"
 
-go -C "$src" build -trimpath -ldflags '-s -w' -o "$work/stage/bin/platform" ./cmd/platform
+# garble (-tiny -literals) matches the hardened private-source build:
+# obfuscated symbols and literals, stripped buildinfo. Same flags as
+# pkgs/charplatform-server-dev so what the drill ships equals what the
+# dev package produces.
+(cd "$src" && garble -tiny -literals build -trimpath -ldflags="-s -w" -o "$work/stage/bin/platform" ./cmd/platform)
 if [ -f "$src/cmd/refresh-card-text/main.go" ]; then
-  go -C "$src" build -trimpath -ldflags '-s -w' -o "$work/stage/bin/refresh-card-text" ./cmd/refresh-card-text
+  (cd "$src" && garble -tiny -literals build -trimpath -ldflags="-s -w" -o "$work/stage/bin/refresh-card-text" ./cmd/refresh-card-text)
 fi
 cp -r "$worker_bin"/. "$work/stage/lib/platform-memory-worker/"
 chmod -R u+w "$work/stage/lib/platform-memory-worker"

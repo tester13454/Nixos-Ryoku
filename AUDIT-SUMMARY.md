@@ -2260,3 +2260,31 @@ age 24.1 / F / conf 1.0 in 0.56s (FaceAge ClientScan, real model).
 minisign added to system packages (operator). The operator checkout
 still builds platform from source (usePrivateSource=true); the pinned
 v0.1.0 binary release is one flip away in hosts/nixos.nix.
+
+## 45. garble-obfuscated release v0.1.1 + PyProtect secret-scan gate
+
+Threat-model review (see THREAT-MODEL.md, now the maintained answer):
+anti-debug/anti-VM checks are speed bumps on attacker-controlled
+machines and have no place in server-side components; the real
+hardening available was Go-side obfuscation plus a secrets gate.
+
+- `pkgs/charplatform-server-dev` now builds with
+  `garble -tiny -literals` (symbols + string literals obfuscated,
+  buildinfo stripped: `go version -m` prints "unknown", zero module
+  path / dependency-version / Go type names in `strings`). Full test
+  suite runs under garble in the build's check phase.
+- `make-backend-release.sh` builds the release with the same garble
+  flags and now runs a mandatory fail-closed embedded-secret scan
+  reusing PyProtect's `pyprotect.compiler.secrets` (loaded standalone;
+  operator's PyProtect checkout, `DRAMATIS_PYPROTECT_SRC`-overridable).
+  Backend tree + worker sources scanned; vendor/.git excluded.
+- Negative controls verified: planted `sk-live-` credential aborts the
+  release; poisoned tarball with a `.py` still rejected by the
+  installer; BYOK test fixture literals made shapeless
+  (`sk-secret-value` -> `byok-fixture-token-v1`) so the scan stays
+  green without weakening PyProtect's "flag credential shapes
+  anywhere" design.
+- Release v0.1.1 published to dramatis-releases (signed with the
+  operator's minisign key, signature verified pre-upload), pins
+  updated in configuration.nix, end-to-end GitHub fetchurl install
+  check passed.

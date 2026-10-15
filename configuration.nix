@@ -12,15 +12,16 @@
   myPlatform.modelAllow = [ "rp-8b" "rp-14b" ];
   myPlatform.modelHeavy = [ "rp-14b" ];
   # Signed backend release (public artifacts, private builds):
-  # https://github.com/tester13454/dramatis-releases/releases/tag/v0.1.0
+  # https://github.com/tester13454/dramatis-releases/releases/tag/v0.1.1
+  # v0.1.1 is garble-obfuscated (-tiny -literals) with buildinfo stripped.
   # Pinned here so the operator checkout can switch to binary installs by
   # flipping hosts/nixos.nix myPlatform.usePrivateSource to false.
   myPlatform.release = {
-    version = "0.1.0";
-    url = "https://github.com/tester13454/dramatis-releases/releases/download/v0.1.0/charplatform-server-0.1.0-x86_64-linux.tar.xz";
-    hash = "sha256-F6anv2eCugYLCewRH/0PvRLzWdm8CAxGHtNLisLytEA=";
-    signatureUrl = "https://github.com/tester13454/dramatis-releases/releases/download/v0.1.0/charplatform-server-0.1.0-x86_64-linux.tar.xz.minisig";
-    signatureHash = "sha256-AsUX2Z2XiRoH7ryuQ4X4BTXSSo7BXNXAHpPBG6D7bwo=";
+    version = "0.1.1";
+    url = "https://github.com/tester13454/dramatis-releases/releases/download/v0.1.1/charplatform-server-0.1.1-x86_64-linux.tar.xz";
+    hash = "sha256-YFTkr/la4aP0gqE+ju6HEWzGlWsLRTqMiftwcA1WUlw=";
+    signatureUrl = "https://github.com/tester13454/dramatis-releases/releases/download/v0.1.1/charplatform-server-0.1.1-x86_64-linux.tar.xz.minisig";
+    signatureHash = "sha256-Nu46QvF0/XYwHcXbehU7NONRYsEjzX8wGozwSgKwMGE=";
     publicKey = "RWTGq8K5cSamBY8uPPUP70dfelSjmi+5q4yvynK+yLuj4QR1so8MRAah";
   };
   myInference.loadDetect.ollamaUrl = "http://127.0.0.1:11434";
