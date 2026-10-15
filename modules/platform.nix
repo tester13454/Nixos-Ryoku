@@ -20,13 +20,19 @@
 let
   cfg = config.myPlatform;
 
-  platformPkg = pkgs.buildGoModule {
-    pname = "charplatform";
-    version = "0.1.0";
-    src = lib.cleanSource ../platform;
-    # Dependencies are vendored, so no network fetch is needed at build time.
-    vendorHash = null;
-  };
+  # The signed-release installer comes from the repository overlay. A
+  # redistributed configuration that imports only modules/ without the
+  # overlay gets a clear message instead of a missing-attribute error.
+  charplatformServer = pkgs.charplatform-server or null;
+
+  platformPkg =
+    if cfg.package != null then cfg.package
+    else if cfg.usePrivateSource then cfg.sourcePackage
+    else if charplatformServer == null then
+      throw "pkgs.charplatform-server is missing: import this repository's flake overlay (flake.nix) or set myPlatform.package."
+    else charplatformServer.override {
+      inherit (cfg.release) version url hash signatureUrl signatureHash publicKey;
+    };
 
   dbName = "platform";
   dbUser = "platform";
@@ -78,10 +84,85 @@ let
   memoryWorker = pkgs.writeShellScript "memory-worker" ''
     exec ${memoryPython}/bin/python3 ${memoryWorkerFiles}/worker.py "$@"
   '';
+
+  memoryWorkerPkg =
+    if cfg.memoryWorker.package != null then cfg.memoryWorker.package
+    else if cfg.usePrivateSource then memoryWorker
+    else "${platformPkg}/bin/platform-memory-worker";
 in
 {
   options.myPlatform = {
     enable = lib.mkEnableOption "AI Character Platform backend (Go + Postgres + Ollama)";
+
+    package = lib.mkOption {
+      type = lib.types.nullOr lib.types.package;
+      default = null;
+      description = ''
+        Explicit backend package override. Intended for testing a locally
+        staged release candidate without changing the configured release.
+      '';
+    };
+
+    usePrivateSource = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        Build the backend from private source instead of using the signed
+        binary release. Only operators with private source access may enable
+        this. Redistributed configurations must leave it disabled.
+      '';
+    };
+
+    sourcePackage = lib.mkOption {
+      type = lib.types.nullOr lib.types.package;
+      default = pkgs.charplatform-server-dev;
+      description = ''
+        Private source builder used only when usePrivateSource is enabled.
+        It is never used for public/binary distribution.
+      '';
+    };
+
+    release = {
+      version = lib.mkOption {
+        type = lib.types.str;
+        default = "0.0";
+        description = "Signed backend release version deployed by this configuration.";
+      };
+
+      url = lib.mkOption {
+        type = lib.types.str;
+        default = "";
+        description = "URL of the private signed backend release tarball.";
+      };
+
+      hash = lib.mkOption {
+        type = lib.types.str;
+        default = "";
+        description = "SRI hash of the backend release tarball.";
+      };
+
+      signatureUrl = lib.mkOption {
+        type = lib.types.str;
+        default = "";
+        description = "URL of the release tarball's minisign signature.";
+      };
+
+      signatureHash = lib.mkOption {
+        type = lib.types.str;
+        default = "";
+        description = "SRI hash of the release tarball's minisign signature.";
+      };
+
+      publicKey = lib.mkOption {
+        type = lib.types.str;
+        default = "";
+        description = ''
+          Minisign public key used to authenticate the backend release.
+          This is verification material, not a secret, but it must be the
+          release-signing key controlled by the backend operator.
+        '';
+      };
+    };
 
     bindAddress = lib.mkOption {
       type = lib.types.str;
@@ -608,6 +689,15 @@ in
         default = true;
         description = "Run the WS2 memory worker (L2 summary + L3 triples) on a timer.";
       };
+      package = lib.mkOption {
+        type = lib.types.nullOr lib.types.package;
+        default = null;
+        description = ''
+          Explicit memory-worker runtime. Defaults to the compiled worker
+          bundled in the signed backend release (or the private source
+          wrapper when usePrivateSource is enabled).
+        '';
+      };
       model = lib.mkOption {
         type = lib.types.str;
         default = "memextract";
@@ -644,6 +734,26 @@ in
   };
 
   config = lib.mkIf cfg.enable {
+    assertions = [
+      {
+        assertion = !cfg.memoryWorker.enable || memoryWorkerPkg != null;
+        message = "myPlatform.memoryWorker is proprietary: enable myPlatform.usePrivateSource on a private checkout or set myPlatform.memoryWorker.package to a private worker release.";
+      }
+      {
+        assertion =
+          !cfg.enable
+          || cfg.package != null
+          || cfg.usePrivateSource
+          || (
+            cfg.release.url != ""
+            && cfg.release.hash != ""
+            && cfg.release.signatureUrl != ""
+            && cfg.release.signatureHash != ""
+            && cfg.release.publicKey != ""
+          );
+        message = "myPlatform backend is proprietary: enable myPlatform.usePrivateSource on a private checkout, set myPlatform.package to a staged release, or configure every myPlatform.release field.";
+      }
+    ];
     # --- Postgres -----------------------------------------------------------
     # The service connects as its own least-privilege role rather than the
     # superuser. ensureUsers only ALTERs an existing role, so the role is
@@ -1146,7 +1256,7 @@ in
           "MEM_ONCE=1"
           "HOME=/var/lib/platform"
         ];
-        ExecStart = "${memoryWorker}";
+        ExecStart = "${memoryWorkerPkg}";
         NoNewPrivileges = true;
         PrivateTmp = true;
         ProtectSystem = "strict";

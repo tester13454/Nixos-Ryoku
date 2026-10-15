@@ -2152,3 +2152,51 @@ Drill cleanup: scratch accounts, review copies, quarantine rows,
 cancelled drill waves, and drill mail removed. `PLATFORM_ADMIN_EMAILS`
 is empty again; set it to one real operator address for the first
 portal promotion (or promote by SQL), then clear it.
+
+## 42. Closed-source distribution boundary (binary-first Dramatis)
+
+The backend, memory worker, and age sidecars are proprietary. Until now
+a redistributed NixOS configuration would have shipped the Go source
+tree, the Python worker, and the age scripts verbatim. The config now
+has an explicit distribution boundary: private checkouts build from
+source; redistributed configurations install a signed binary release.
+
+- `pkgs/charplatform-server`: installs the release tarball. Verifies a
+  minisign signature (`-P` pubkey, pinned SRI hash on both tarball and
+  signature) before unpacking, requires `bin/platform` and the
+  compiled `lib/platform-memory-worker/`, and fails closed if the
+  archive contains `.go`, `.py`, or `.git` artifacts.
+- `pkgs/charplatform-server-dev`: hardened private-source build of the
+  Go backend (`CGO_ENABLED=0`, `-trimpath`, `-s -w`; no absolute paths
+  in the binary — verified).
+- `pkgs/charplatform-memory-worker-dev`: Nuitka-standalone build of the
+  worker. Output contains zero `.py` files (verified), bundled libs
+  plus a wrapper supplying `LD_LIBRARY_PATH` (zlib/libstdc++). Runs
+  and fails cleanly when Postgres is absent.
+- `modules/platform.nix`: package selection order is explicit
+  `myPlatform.package` → private source (`usePrivateSource`) → signed
+  release. Assertions refuse public-mode configs that lack release
+  fields or sidecar packages, with actionable messages. The memory
+  worker defaults to the release-bundled binary in public mode.
+- `modules/age-serve.nix`, `modules/agevision.nix`: sidecars are
+  private-checkout-only (`usePrivateSource` or explicit
+  `scriptPackage`); assertions gate both.
+- `scripts/dramatis/make-backend-release.sh` (private tooling): builds
+  static Go binaries, packs only `bin/`, `lib/` (compiled worker), and
+  `share/VERSION`, rejects source artifacts in the archive, signs with
+  minisign, and prints ready-to-paste `myPlatform.release.*` values.
+- `scripts/dramatis/make-public-snapshot.sh` + `.gitattributes`
+  `export-ignore`: `git archive` snapshots exclude `platform/`,
+  `memory-worker/`, age scripts, and the dev builders.
+- `hosts/nixos.nix` sets `usePrivateSource = true` (operator checkout).
+
+Validation: release drill produced a signed, source-free tarball with
+74 entries; the Nix installer verified the signature and installed
+`platform` + worker wrapper (`py-count=0`); a poisoned tarball with a
+smuggled `.py` is rejected at unpack. Public-mode eval fails with the
+proprietary-component assertions as intended. All work staged, not
+committed.
+
+Still open for public distribution: release hosting URL + real minisign
+public key, a snapshot commit (export-ignore applies to committed
+trees), and the age-model licensing decision (§43).

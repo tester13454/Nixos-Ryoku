@@ -3,7 +3,12 @@
 
 Pipeline (all local, nothing stored, nothing uploaded):
   YuNet face detection -> MiniFASNetV2+V1SE passive anti-spoof fusion ->
-  MiVOLO v1 face-only age estimation (UTK checkpoint).
+  FaceAge ClientScan age estimation (DINOv3-ViT-L + CORAL, ONNX, face-only).
+
+FaceAge ClientScan (LAGENDA 84k): MAE 3.555 overall, 2.845 on ages 13-17,
+beating MiVOLO v2 (3.650 paper / 3.365 measured on 13-17) with face-only
+input. License obtained by the operator; model file is gated on Hugging
+Face and lives outside the store alongside the other sidecar weights.
 
 POST /verify {frames_b64: [jpeg,...]} runs the full appeal check:
   exactly-one-face per frame, duplicate-frame rejection, motion
@@ -15,7 +20,7 @@ Margins (deliberately wide — no model verifies 18+; this is triage):
   age <= 15 + live  -> minor   (deny lane)
   anything else     -> review  (priority human queue)
 
-Env: AGEVISION_MODELS (dir with mivolo .pth.tar, yunet .onnx, minifas
+Env: AGEVISION_MODELS (dir with faceage .onnx, yunet .onnx, minifas
 .onnx files), AGEVISION_HOST/PORT. Loopback only — no auth, like the
 laya shadow sidecar, because it never leaves the box.
 """
@@ -26,19 +31,13 @@ import io
 import json
 import logging
 import os
-import sys
 import threading
 
 import cv2
 import numpy as np
 
-sys.path.insert(0, "/home/mst/.agevision/mivolo")
-
-import torch
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
-from mivolo.data.misc import prepare_classification_images
-from mivolo.model.create_timm_model import create_model, load_checkpoint
 
 import onnxruntime as ort
 
@@ -55,28 +54,39 @@ LIVE_FLOOR = 0.65        # median fused real-prob to count as live
 LIVE_MARGINAL = 0.40     # below this: spoof, not review
 ADULT_AGE = 25.0         # auto-release at or above
 MINOR_AGE = 15.0         # deny at or below
-# UTK checkpoint normalization (published pipeline — do not retune here)
-AGE_MIN, AGE_MAX, AGE_AVG = 21.0, 60.0, 40.5
+# FaceAge reference preprocessing (do not retune here): 10% proportional
+# bbox padding is REQUIRED — without it MAE degrades from 3.555 to ~3.76.
+FACE_PAD = 0.10
+IMG_SIZE = 224
+_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
+_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
 
 MODELS = os.environ.get("AGEVISION_MODELS", "/home/mst/.agevision/models")
-MIVOLO_CKPT = os.path.join(MODELS, "mivolo_utk_face_age_gender.pth.tar")
+FACEAGE = os.path.join(MODELS, "faceage_dino_fp32.onnx")
 YUNET = os.path.join(MODELS, "yunet_2023mar.onnx")
 FAS_V2 = os.path.join(MODELS, "fas_v2_80x80.onnx")
 FAS_V1SE = os.path.join(MODELS, "fas_v1se_80x80.onnx")
 
 app = FastAPI()
 _lock = threading.Lock()
-_mivolo = None
+_faceage = None
 _fas = []
 
 
 def _load():
-    global _mivolo
-    log.info("loading MiVOLO face-only checkpoint")
-    m = create_model("mivolo_d1_224", pretrained=False, num_classes=3, in_chans=3)
-    load_checkpoint(m, MIVOLO_CKPT)
-    m.eval()
-    _mivolo = m
+    global _faceage
+    if not os.path.isfile(FACEAGE):
+        raise FileNotFoundError(
+            f"FaceAge ONNX model missing at {FACEAGE}: download "
+            "faceage_dino_fp32.onnx from the (gated) Hugging Face repo "
+            "TrungTran/faceage_ClientScan after accepting its conditions."
+        )
+    log.info("loading FaceAge ClientScan ONNX")
+    opts = ort.SessionOptions()
+    opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+    opts.intra_op_num_threads = 0  # all cores
+    _faceage = ort.InferenceSession(
+        FACEAGE, sess_options=opts, providers=["CPUExecutionProvider"])
     for name, path in (("v2", FAS_V2), ("v1se", FAS_V1SE)):
         log.info("loading MiniFAS %s", name)
         _fas.append(ort.InferenceSession(path, providers=["CPUExecutionProvider"]))
@@ -101,12 +111,16 @@ def _detect(img):
     return [tuple(map(int, f[:4])) for f in faces]
 
 
-def _face_crop(img, box):
-    x, y, w, h = box
-    cx, cy = x + w // 2, y + h // 2
-    side = int(max(w, h) * 1.5)
-    x0, y0 = max(0, cx - side // 2), max(0, cy - side // 2)
-    return img[y0:y0 + side, x0:x0 + side]
+def _padded_face_rgb(img_bgr, box):
+    # FaceAge reference crop: bbox + 10% proportional padding, RGB.
+    h, w = img_bgr.shape[:2]
+    x, y, bw, bh = box
+    pw, ph = bw * FACE_PAD, bh * FACE_PAD
+    x0, y0 = max(0, int(x - pw)), max(0, int(y - ph))
+    x1, y1 = min(w, int(x + bw + pw)), min(h, int(y + bh + ph))
+    if x1 <= x0 or y1 <= y0:
+        return None
+    return cv2.cvtColor(img_bgr[y0:y1, x0:x0 + (x1 - x0)], cv2.COLOR_BGR2RGB)
 
 
 def _fas_live_prob(face_bgr):
@@ -124,13 +138,24 @@ def _fas_live_prob(face_bgr):
     return label == 1, float(fused[1])
 
 
-def _estimate_age(face_bgr):
-    t = prepare_classification_images([face_bgr], target_size=224)
-    with torch.no_grad():
-        out = _mivolo(t)
-    age = out[0, 2].item() * (AGE_MAX - AGE_MIN) + AGE_AVG
-    g = out[0, :2].softmax(-1)
-    return round(float(age), 1), ("F" if out[0, 1] > out[0, 0] else "M"), round(float(g.max()), 3)
+def _estimate_age(face_rgb):
+    if face_rgb is None:
+        return None, None, None
+    # [H,W,3] uint8 RGB -> [1,3,224,224] float32, ImageNet-normalized.
+    # cv2 bicubic matches the reference PIL bicubic resize.
+    img = cv2.resize(face_rgb, (IMG_SIZE, IMG_SIZE), interpolation=cv2.INTER_CUBIC)
+    arr = img.astype(np.float32) / 255.0
+    arr = (arr - _MEAN) / _STD
+    x = np.ascontiguousarray(arr.transpose(2, 0, 1)[np.newaxis])
+    age_logits, gender_logits = _faceage.run(None, {_faceage.get_inputs()[0].name: x})
+    # CORAL ordinal regression: age = sum of sigmoids over 100 logits.
+    clipped = np.clip(age_logits[0], -88.0, 88.0)
+    age = float((1.0 / (1.0 + np.exp(-clipped))).sum())
+    ex = np.exp(gender_logits[0] - gender_logits[0].max())
+    g = ex / ex.sum()
+    gidx = int(np.argmax(g))
+    # API keeps the sidecar's historical F/M vocabulary (0=female, 1=male).
+    return round(age, 1), ("F" if gidx == 0 else "M"), round(float(g[gidx]), 3)
 
 
 def _frame_diff(a, b):
@@ -143,7 +168,7 @@ def _frame_diff(a, b):
 
 @app.get("/healthz")
 def healthz():
-    return {"status": "ok", "models_loaded": _mivolo is not None and len(_fas) == 2}
+    return {"status": "ok", "models_loaded": _faceage is not None and len(_fas) == 2}
 
 
 @app.post("/estimate")
@@ -158,7 +183,9 @@ async def estimate(req: Request):
         boxes = _detect(img)
         if len(boxes) != 1:
             return {"face_found": False, "faces": len(boxes)}
-        age, gender, gconf = _estimate_age(_face_crop(img, boxes[0]))
+        age, gender, gconf = _estimate_age(_padded_face_rgb(img, boxes[0]))
+        if age is None:
+            return JSONResponse({"error": "degenerate face crop"}, status_code=400)
     return {"face_found": True, "age": age, "gender": gender, "gender_conf": gconf}
 
 
@@ -206,7 +233,10 @@ async def verify(req: Request):
                             reasons + ["presentation attack detected"])
         # age on the largest (closest, sharpest) face
         best = int(np.argmax(areas))
-        age, gender, gconf = _estimate_age(_face_crop(imgs[best], boxes[best]))
+        age, gender, gconf = _estimate_age(_padded_face_rgb(imgs[best], boxes[best]))
+        if age is None:
+            return _verdict("review", None, None, med,
+                            reasons + ["degenerate face crop: retake"])
         if med < LIVE_FLOOR:
             return _verdict("review", age, gender, med,
                             reasons + ["liveness marginal: human look needed"])

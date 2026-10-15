@@ -1,0 +1,9 @@
+# Distributable snapshots (`git archive`) must not contain proprietary sources.
+# Private checkouts retain these paths for development and recovery; public
+# downloads are release tarballs plus signed backend artifacts.
+/platform export-ignore
+/memory-worker export-ignore
+/scripts/age export-ignore
+/scripts/agevision export-ignore
+/pkgs/charplatform-server-dev export-ignore
+/pkgs/charplatform-memory-worker-dev export-ignore

@@ -23,13 +23,20 @@
   # It is a plain venv, not a nix python env, because the ROCm torch
   # wheel bundles its own SDK. The unit execs its python directly and
   # adds the gcc runtime to the loader path (NixOS: no libstdc++).
-  ageServeScript = pkgs.writeShellScript "age-serve" ''
+  #
+  # Private checkout only: this references the proprietary serve_age.py.
+  privateScript = pkgs.writeShellScript "age-serve" ''
     export LD_LIBRARY_PATH="/nix/store/r48746qznwqxxl9qzd8f08ny8mg1dg2y-gcc-15.3.0-lib/lib''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
     export AGE_CKPT="${cfg.checkpoint}"
     export AGE_HOST="127.0.0.1"
     export AGE_PORT="${toString cfg.port}"
     exec /home/mst/.layatrain/bin/python ${../scripts/age/serve_age.py}
   '';
+
+  sidecarPkg =
+    if cfg.scriptPackage != null then cfg.scriptPackage
+    else if config.myPlatform.usePrivateSource then privateScript
+    else null;
 in {
   options.myPlatform.ageServe = {
     enable = lib.mkOption {
@@ -39,6 +46,15 @@ in {
         Run the shadow-mode age classifier service. Log-only: verdicts
         land in age_shadow_verdicts for the label pipeline; no route
         consults them. Disabled leaves the profiler's heuristic-only path.
+      '';
+    };
+
+    scriptPackage = lib.mkOption {
+      type = lib.types.nullOr lib.types.package;
+      default = null;
+      description = ''
+        Explicit age-serve runtime. Required when usePrivateSource is
+        disabled because the sidecar implementation is proprietary.
       '';
     };
 
@@ -59,12 +75,18 @@ in {
   };
 
   config = lib.mkIf (config.myPlatform.enable && cfg.enable) {
+    assertions = [
+      {
+        assertion = sidecarPkg != null;
+        message = "myPlatform.ageServe is proprietary: enable myPlatform.usePrivateSource on a private checkout or set myPlatform.ageServe.scriptPackage to a private sidecar release.";
+      }
+    ];
     systemd.services.age-serve = {
       description = "Shadow-mode laya-age classifier (loopback, log-only)";
       wantedBy = ["multi-user.target"];
       after = ["network.target"];
       serviceConfig = {
-        ExecStart = ageServeScript;
+        ExecStart = "${sidecarPkg}";
         Restart = "on-failure";
         RestartSec = 10;
         # Loopback-only; hardening mirrors the sidecar units.

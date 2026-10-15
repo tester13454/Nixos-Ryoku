@@ -42,6 +42,10 @@
       # `nix build .#tt-offline` — standalone package (also exposed as pkgs.tt-offline)
       packages.x86_64-linux.tt-offline =
         nixpkgs.legacyPackages.x86_64-linux.callPackage ./pkgs/tt-offline { };
+      packages.x86_64-linux.charplatform-server-dev =
+        nixpkgs.legacyPackages.x86_64-linux.callPackage ./pkgs/charplatform-server-dev { };
+      packages.x86_64-linux.charplatform-memory-worker-dev =
+        nixpkgs.legacyPackages.x86_64-linux.callPackage ./pkgs/charplatform-memory-worker-dev { };
       packages.x86_64-linux.nixified =
         nixpkgs.legacyPackages.x86_64-linux.callPackage ./pkgs/nixified { };
       packages.x86_64-linux.opencode =
@@ -65,6 +69,9 @@
             nixpkgs.overlays = [
               (final: prev: {
                 tiktok-desktop = final.callPackage ./pkgs/tiktok-desktop {};
+                charplatform-server = final.callPackage ./pkgs/charplatform-server {};
+                charplatform-server-dev = final.callPackage ./pkgs/charplatform-server-dev {};
+                charplatform-memory-worker-dev = final.callPackage ./pkgs/charplatform-memory-worker-dev {};
                 tt-offline = final.callPackage ./pkgs/tt-offline {};
                 nixified = final.callPackage ./pkgs/nixified {};
                 opencode = final.callPackage ./pkgs/opencode {};
