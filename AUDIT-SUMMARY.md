@@ -2200,3 +2200,51 @@ committed.
 Still open for public distribution: release hosting URL + real minisign
 public key, a snapshot commit (export-ignore applies to committed
 trees), and the age-model licensing decision (§43).
+
+## 43. FaceAge ClientScan replaces MiVOLO; release v0.1.0 published
+
+Age model swap in `scripts/agevision/serve_agevision.py`:
+- MiVOLO v1 (UTK .pth.tar + torch) replaced with FaceAge ClientScan
+  (DINOv3-ViT-L + CORAL, face-only ONNX). Published quality: MAE 3.555
+  overall and 2.845 on ages 13-17 vs MiVOLO v2's 3.650/3.365 — the
+  minor band that matters most for this gate. Operator obtained the
+  model license; the ONNX is gated on Hugging Face and lives outside
+  the store at `/home/mst/.agevision/models/faceage_dino_fp32.onnx`
+  (1.2 GB).
+- Reference preprocessing kept exactly: 10% proportional bbox padding
+  (dropping it degrades MAE to ~3.76), 224px bicubic, ImageNet
+  normalization, CORAL sigmoid-sum age decode, 2-logit gender softmax.
+- torch/mivolo imports removed from the sidecar (faster load, fewer
+  deps); YuNet detection and MiniFASNet liveness fusion unchanged.
+- Margins unchanged (adult >= 25, minor <= 15): no model verifies 18+;
+  this is triage, and FaceAge's tighter 13-17 error only widens the
+  effective safety margin.
+
+Live smoke test (real model, sample face): load 4.0s, /estimate 0.5s
+on CPU, age 24.1 / F / conf 1.0; /verify with simulated approach
+motion passed detection + duplicate + motion + liveness (1.0) and
+returned "review" for age 24.1 — correct boundary triage; replayed
+frames correctly rejected as spoof.
+
+Release v0.1.0 published:
+- Public repo: https://github.com/tester13454/dramatis-releases
+  (README carries the minisign public key
+  RWTGq8K5cSamBY8uPPUP70dfelSjmi+5q4yvynK+yLuj4QR1so8MRAah).
+- Assets: charplatform-server-0.1.0-x86_64-linux.tar.xz (21 MB) +
+  .minisig + .sha256 + dramatis-config-snapshot.tar.xz (304 KB,
+  verified free of proprietary source via export-ignore).
+- Tarball signed with the operator's password-protected minisign key;
+  signature verified against the public key before upload.
+- configuration.nix pins myPlatform.release.* to the GitHub URLs and
+  SRI hashes. End-to-end install check passed: fetchurl -> minisign
+  verify -> install of bin/platform + worker wrapper, VERSION 0.1.0.
+
+Deploy posture: features.nix currently has dramatis=false (stack
+intentionally off), so no live rebuild was performed; the next
+`nixos-rebuild switch --flake .#nixos` with dramatis enabled deploys
+the new sidecar. The operator checkout still builds from source
+(hosts/nixos.nix usePrivateSource=true); flipping it to false switches
+platform.service to the pinned signed release with no other changes.
+The old MiVOLO checkpoint (/home/mst/.agevision/models/
+mivolo_utk_face_age_gender.pth.tar) is no longer referenced and can be
+deleted once the new sidecar has run in anger.
