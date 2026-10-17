@@ -8,7 +8,7 @@
 # swap, with the previous tree kept for one rollback.
 set -euo pipefail
 
-UI_REPO="${UI_REPO:-/home/mst/Projects/character-platform-ui}"
+UI_REPO="${UI_REPO:-$HOME/Projects/character-platform-ui}"
 INSTALL_ROOT="${INSTALL_ROOT:-/var/lib/dramatis}"
 VITE_HOST="${VITE_HOST:-nixos.unicorn-mixolydian.ts.net}"
 # The API URL must be absolute: the client's HTTP layer builds requests with

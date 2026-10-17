@@ -8,6 +8,6 @@
         "en-US",
         "en"
     ],
-    "hardwareVideoAcceleration": false,
+    "hardwareVideoAcceleration": true,
     "hardwareAcceleration": true
 }

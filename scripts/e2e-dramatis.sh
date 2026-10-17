@@ -38,7 +38,7 @@ PLATFORM_COINS_ENABLED=1 \
 PLATFORM_ADAPTER_GEO=mock \
 PLATFORM_MODEL_DEFAULT=lightweight \
 PLATFORM_RETRIEVAL_TIMEOUT=1s \
-PLATFORM_WEBAPP_DIR=/home/mst/Projects/character-platform-ui/packages/client/dist \
+  PLATFORM_WEBAPP_DIR="${PLATFORM_WEBAPP_DIR:-$HOME/Projects/character-platform-ui/packages/client/dist}" \
   setsid "$BIN" >"$HOME/.local/e2e/platform.log" 2>&1 < /dev/null &
 SRV=""
 cleanup() { [ -n "$SRV" ] && kill $SRV 2>/dev/null || true; }

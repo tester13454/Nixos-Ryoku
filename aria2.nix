@@ -12,7 +12,7 @@ let
     umask 077
     mkdir -p "$runtimeDir" "${stateDir}"
     if [ ! -s "$credentialFile" ]; then
-      echo "aria2: missing RPC credential" >&2
+      echo "aria2: missing RPC credential ($HOME/.config/aria2/rpc-secret) — run scripts/provision-secrets.sh" >&2
       exit 1
     fi
     if [ ! -e "${sessionFile}" ]; then
@@ -20,7 +20,7 @@ let
     fi
     secret="$(cat "$credentialFile")"
     if [ -z "$secret" ]; then
-      echo "aria2: empty RPC credential" >&2
+      echo "aria2: empty RPC credential — delete $HOME/.config/aria2/rpc-secret and run scripts/provision-secrets.sh" >&2
       exit 1
     fi
     tmpConfig="$runtimeConfig.tmp"

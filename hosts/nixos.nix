@@ -1,7 +1,28 @@
+# Operator machine (Ryoku host "nixos", user "mst").
+# Shared defaults live in configuration.nix; only machine-specific
+# identity lives here so new hosts can be added without touching it.
 {
+  imports = [ ../hardware-configuration.nix ];
+
+  networking.hostName = "Dramatis";
+  networking.domain = null;
+
   ryoku.host.username = "mst";
   # This is the private operator checkout: keep building proprietary
   # components from local source. Redistributed configurations default
   # usePrivateSource to false and must use signed release artifacts.
   myPlatform.usePrivateSource = true;
+
+  # Tailnet MagicDNS origin of the web client (CORS allowlist).
+  myPlatform.corsOrigins = [ "https://nixos.unicorn-mixolydian.ts.net" ];
+
+  myHost.cpuVendor = "amd";
+
+  # Must match this host's key in flake.nix nixosConfigurations.
+  programs.nixified.flakeAttr = "Dramatis";
+
+  # This machine owns the Vader 3 Pro (MAC in modules/vader3-pro.nix), so keep
+  # the fix stack on. Fresh hosts default to off (features.nix) — they opt in
+  # with `hardware.vader3-pro.enable = true;` plus their own MAC.
+  hardware.vader3-pro.enable = true;
 }

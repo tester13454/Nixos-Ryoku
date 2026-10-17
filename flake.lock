@@ -360,22 +360,6 @@
         "type": "github"
       }
     },
-    "nixpkgs-gl-good": {
-      "locked": {
-        "lastModified": 1789785513,
-        "narHash": "sha256-B44WL6h0XoLjJ41bUPJk0X5SDinLCII//6EcBLXKiJ0=",
-        "owner": "NixOS",
-        "repo": "nixpkgs",
-        "rev": "20b1ddd1aa5ace70c9468305030aa4f9ef79671b",
-        "type": "github"
-      },
-      "original": {
-        "owner": "NixOS",
-        "repo": "nixpkgs",
-        "rev": "20b1ddd1aa5ace70c9468305030aa4f9ef79671b",
-        "type": "github"
-      }
-    },
     "nixpkgs_2": {
       "locked": {
         "lastModified": 1790600678,
@@ -629,7 +613,6 @@
         "home-manager": "home-manager_2",
         "llm-agents": "llm-agents",
         "nixpkgs": "nixpkgs_3",
-        "nixpkgs-gl-good": "nixpkgs-gl-good",
         "nur": "nur",
         "ryoku": "ryoku",
         "ryoku-nixpkgs": "ryoku-nixpkgs"

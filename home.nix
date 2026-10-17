@@ -37,7 +37,11 @@ in
   # The AppImage itself stays in place (379MB, not copied into /nix/store);
   # Home Manager installs the .desktop entry + icon so it shows up in Hyprland launchers.
   # Requires programs.appimage.enable + binfmt (already set in configuration.nix).
-  xdg.desktopEntries.fightplanner = {
+  # Gated on the file existing at eval time so a fresh machine without the
+  # manually-placed AppImage gets no dead launcher entry (and no eval surprise
+  # once it is dropped into Downloads/aria2 and HM is re-switched).
+  xdg.desktopEntries.fightplanner = lib.mkIf
+    (builtins.pathExists "${config.home.homeDirectory}/Downloads/aria2/FightPlanner-4.0.0-beta.13-linux-x86_64.AppImage") {
     name = "FightPlanner";
     comment = "FightPlanner 4.0 - Your Ultimate Mod Manager";
     exec = "${config.home.homeDirectory}/Downloads/aria2/FightPlanner-4.0.0-beta.13-linux-x86_64.AppImage --no-sandbox %U";

@@ -108,8 +108,8 @@ see limits.
   ROCm needed) + `laya==0.4.2 --no-deps` + transformers>=5/datasets.
 - NixOS gotchas: `libstdc++.so.6` missing from loader path → export
   `LD_LIBRARY_PATH=<gcc-lib>` (appended to the venv activate script);
-  venv lives at `/home/mst/.layatrain` (NOT /tmp — tmpfs risk);
-  checkpoint at `/home/mst/.layatrain/laya-age/laya-age`.
+  venv lives at `~/.layatrain` (NOT /tmp — tmpfs risk);
+  checkpoint at `~/.layatrain/laya-age/laya-age`.
 - VRAM: 421M full fine-tune, batch 8×1024 + grad-checkpointing +
   AMP fits in 16GB with headroom. 100-account run took minutes.
 - Serving caveat: the trained safetensors ckpt runs via the Python

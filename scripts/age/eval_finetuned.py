@@ -11,9 +11,11 @@ Usage: python3 eval_finetuned.py --ckpt DIR --rows accounts.jsonl
 """
 import argparse
 import json
+import os
 import sys
+from pathlib import Path
 
-sys.path.insert(0, "/home/mst/nixos/scripts/age")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from baseline import verdict  # DRAFT policy + EXPLICIT_MINOR regex
 
 
@@ -21,7 +23,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--ckpt", required=True)
     ap.add_argument("--rows", default="/tmp/opencode/age/accounts.jsonl")
-    ap.add_argument("--splits", default="/home/mst/.layatrain/laya-age")
+    ap.add_argument("--splits", default=os.path.expanduser("~/.layatrain/laya-age"))
     ap.add_argument("--out-json", default="/tmp/opencode/age/finetuned_verdicts.json")
     args = ap.parse_args()
 

@@ -19,14 +19,24 @@
       after = [ "network-online.target" "languagetool.service" ];
       wants = [ "network-online.target" ];
       wantedBy = [ "multi-user.target" ];
+      # Leading dash: a missing env file must not break `nixos-rebuild switch`
+      # itself (the unit fails below with instructions instead).
       serviceConfig = {
         User = config.ryoku.host.username;
-        EnvironmentFile = "${config.ryoku.host.homeDirectory}/.config/lt-proxy.env";
+        EnvironmentFile = "-${config.ryoku.host.homeDirectory}/.config/lt-proxy.env";
         # proxy.py is copied into the store at eval time — the unit must
         # not depend on the live flake checkout surviving at $FLAKE_DIR.
         ExecStart = "${pkgs.python3}/bin/python3 ${../scripts/proxy.py}";
         Restart = "on-failure";
       };
+      # Fail fast with the fix, not a bare EnvironmentFile error.
+      serviceConfig.ExecStartPre =
+        "${pkgs.writeShellScript "lt-proxy-secret-check" ''
+          if [ ! -s "${config.ryoku.host.homeDirectory}/.config/lt-proxy.env" ]; then
+            echo "lt-proxy: missing ${config.ryoku.host.homeDirectory}/.config/lt-proxy.env (GROQ_API_KEY) — see secrets/lt-proxy.env.example + scripts/provision-secrets.sh" >&2
+            exit 1
+          fi
+        ''}";
     };
   };
 }

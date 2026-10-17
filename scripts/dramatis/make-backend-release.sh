@@ -17,7 +17,7 @@
 #                         the embedded-secret scan
 #   DRAMATIS_PYPROTECT_SRC PyProtect checkout providing
 #                         pyprotect.compiler.secrets (default:
-#                         /home/mst/PyProtect). The embedded-secret scan
+#                         $HOME/PyProtect). The embedded-secret scan
 #                         is mandatory and fails the release on findings.
 #   DRAMATIS_VERSION      release version, e.g. 0.1.0
 #   DRAMATIS_MINISIGN_KEY private minisign secret-key path (outside any repository)
@@ -51,7 +51,7 @@ done
 # Mandatory, fail-closed: any credential-shaped literal in the sources
 # aborts the release. Vendored third-party code and VCS metadata are
 # out of scope; everything else in the tree is scanned.
-pyprotect_src="${DRAMATIS_PYPROTECT_SRC:-/home/mst/PyProtect}"
+pyprotect_src="${DRAMATIS_PYPROTECT_SRC:-$HOME/PyProtect}"
 if [ ! -f "$pyprotect_src/src/pyprotect/compiler/secrets.py" ]; then
   echo "make-backend-release: PyProtect not found at $pyprotect_src (set DRAMATIS_PYPROTECT_SRC)" >&2
   exit 1

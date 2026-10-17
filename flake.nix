@@ -39,17 +39,24 @@
         nixpkgs.legacyPackages.x86_64-linux.callPackage ./pkgs/nixified { };
       packages.x86_64-linux.opencode =
         nixpkgs.legacyPackages.x86_64-linux.callPackage ./pkgs/opencode { };
-      nixosConfigurations.nixos = nixpkgs.lib.nixosSystem {
-        system = "x86_64-linux";
+      # Multi-host helper: each hosts/<name>.nix is a thin per-machine
+      # override on top of the shared ./configuration.nix base.
+      # Add a new machine by copying hosts/generic.nix to hosts/<name>.nix
+      # and adding it to the list below — no other file needs editing.
+      # `nixos` stays the default for backwards compat (apply.sh, pins toolkit).
+      nixosConfigurations =
+        let
+          mkHost = hostFile: nixpkgs.lib.nixosSystem {
+            system = "x86_64-linux";
 
-        #Pass inputs down to other modules
-        specialArgs = { inherit inputs; };
+            #Pass inputs down to other modules
+            specialArgs = { inherit inputs; };
 
-        modules = [
-          ryoku.nixosModules.default
-          ./ryoku.nix
-          ./configuration.nix
-          ./hosts/nixos.nix
+            modules = [
+              ryoku.nixosModules.default
+              ./ryoku.nix
+              ./configuration.nix
+              hostFile
           hermes-agent.nixosModules.default
           nur.modules.nixos.default
           # Custom overlay — exposes ./pkgs/*.nix as pkgs.<name> (like NUR does for helium)
@@ -119,7 +126,12 @@
             home-manager.backupFileExtension = "hm-backup";
             home-manager.extraSpecialArgs = { inherit inputs; };
           }
-        ];
-      };
+          ];
+        };
+        in
+        {
+          nixos = mkHost ./hosts/nixos.nix;
+          generic = mkHost ./hosts/generic.nix;
+        };
     };
 }

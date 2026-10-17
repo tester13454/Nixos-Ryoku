@@ -1,12 +1,12 @@
 {
   my.features = {
-    dramatis = true;
+    dramatis = false;
     inference = false;
     gaming = true;
     steam = true;
     obs = true;
     moonlightSunshine = true;
-    languagetool = false;
+    languagetool = true;
     wallpaperEngine = true;
     vader3Pro = false;
     bedrock = true;

@@ -7,9 +7,12 @@ let
 in
 {
   options.hardware.vader3-pro = {
-    enable = lib.mkEnableOption "Flydigi Vader 3 Pro Bluetooth fix (Realtek BT + Xbox-compat + auto-reconnect)" // {
-      default = true;
-    };
+    # Default off: features.nix (my.features.vader3Pro, default false) drives
+    # this via `hardware.vader3-pro.enable = lib.mkDefault cfg.vader3Pro`
+    # (see modules/features.nix). An unconditional `default = true` here used
+    # to win over that mkDefault and enable the controller stack — plus its
+    # boot-time autoconnect retries — on machines that never owned one.
+    enable = lib.mkEnableOption "Flydigi Vader 3 Pro Bluetooth fix (Realtek BT + Xbox-compat + auto-reconnect)";
 
     mac = lib.mkOption {
       type = lib.types.str;

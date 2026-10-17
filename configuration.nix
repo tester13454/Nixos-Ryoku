@@ -1,8 +1,11 @@
-{ config, pkgs, inputs, ... }:
+{ config, lib, pkgs, inputs, ... }:
 
 {
   imports = [
-    ./hardware-configuration.nix
+    # NOTE: the hardware file is per-host (hosts/<name>.nix imports its own).
+    # ./hardware-configuration.nix is this machine's generated file, imported
+    # from hosts/nixos.nix. Fresh hosts get theirs from scripts/setup.sh
+    # (nixos-generate-config) — never copy UUIDs between machines.
     ./features.nix
     ./pins.nix
     ./modules
@@ -26,14 +29,13 @@
     publicKey = "RWTGq8K5cSamBY8uPPUP70dfelSjmi+5q4yvynK+yLuj4QR1so8MRAah";
   };
   myInference.loadDetect.ollamaUrl = "http://127.0.0.1:11434";
-  myPlatform.corsOrigins = [ "https://nixos.unicorn-mixolydian.ts.net" ];
+  # Per-host override (hosts/<name>.nix). Empty = loopback only.
+  myPlatform.corsOrigins = lib.mkDefault [ ];
   myPlatform.authRateLimit = 25;
-
-  boot.initrd.kernelModules = [ "f2fs" ];
   boot.loader.systemd-boot.enable = false;
   boot.loader.grub.enable = false;
   boot.loader.efi.canTouchEfiVariables = true;
-  boot.loader.efi.efiSysMountPoint = "/boot";
+  boot.loader.efi.efiSysMountPoint = lib.mkDefault "/boot";
   boot.loader.timeout = 3;
   boot.loader.limine = {
     enable = true;
@@ -61,6 +63,9 @@
   services.xserver.enable = true;
   services.displayManager.sddm.enable = true;
 
+  # Needs /etc/secrets/hermes.env (root-only, KEY=value). Fresh machines:
+  # run scripts/provision-secrets.sh first; scripts/setup.sh checks for it
+  # and aborts with instructions instead of failing mid-activation.
   services.hermes-agent = {
     enable = true;
     addToSystemPackages = true;
@@ -115,6 +120,10 @@
     priority = 100;
   };
 
+  # NOTE: listOf merges across files, so the generated hardware file's
+  # `swapDevices = [ ];` combines with this rather than conflicting.
+  # A host without the btrfs @swap subvolume opts out with
+  # `swapDevices = lib.mkForce [ ];` in hosts/<name>.nix.
   swapDevices = [
     {
       device = "/swap/swapfile";
@@ -155,7 +164,8 @@
 
   programs.nixified = {
     directory = config.ryoku.host.flakeDirectory;
-    flakeAttr = "nixos";
+    # Per-host override (hosts/<name>.nix sets its own flake attr).
+    flakeAttr = lib.mkDefault "nixos";
   };
 
   hardware.bluetooth = {
@@ -203,13 +213,16 @@
 
   system.stateVersion = "26.05";
 
+  # /mnt/data is optional: present on the operator machine, absent on a
+  # fresh install until the data disk is added (see docs/ONBOARDING.md).
+  # Scrub and backup targets follow the mount instead of failing without it.
   services.btrfs.autoScrub = {
     enable = true;
-    fileSystems = [ "/" "/mnt/data" ];
+    fileSystems = [ "/" ] ++ lib.optional (config.fileSystems ? "/mnt/data") "/mnt/data";
     interval = "weekly";
   };
 
-  services.btrbk.instances.btrbk = {
+  services.btrbk.instances.btrbk = lib.mkIf (config.fileSystems ? "/mnt/data") {
     onCalendar = "daily";
     settings = {
       snapshot_preserve_min = "2d";

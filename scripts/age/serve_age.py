@@ -17,7 +17,7 @@ import os
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-CKPT = os.environ.get("AGE_CKPT", "/home/mst/.layatrain/laya-age-1k/laya-age")
+CKPT = os.environ.get("AGE_CKPT", os.path.expanduser("~/.layatrain/laya-age-1k/laya-age"))
 HOST = os.environ.get("AGE_HOST", "127.0.0.1")
 PORT = int(os.environ.get("AGE_PORT", "8095"))
 
