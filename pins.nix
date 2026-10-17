@@ -43,6 +43,7 @@
   config,
   lib,
   pkgs,
+  inputs,
   ...
 }:
 
@@ -79,19 +80,13 @@ let
       t // d // cond;
 in
 {
-  # Auto-import every tracked pin module. pathExists guards a (tracked)
-  # empty/absent pins/ directory so removing the last pin cannot break
-  # evaluation.
-  imports =
-    let
-      dir = ./pins;
-      entries = lib.filterAttrs
-        (n: v: v == "regular" && lib.hasSuffix ".nix" n)
-        (builtins.readDir dir);
-    in
-    if builtins.pathExists dir
-    then map (n: dir + "/${n}") (lib.attrNames entries)
-    else [ ];
+  # Auto-import every tracked pin module via import-tree (the same
+  # discovery the parts/, modules/ and hosts/ trees use — one idiom
+  # repo-wide). A pin exists iff its file is tracked: untracked files are
+  # invisible to flake evaluation, so adding/removing a file is
+  # adding/removing a pin. Removing the last pin cannot break evaluation:
+  # an empty (or absent) tree imports nothing.
+  imports = [ (inputs.import-tree ./pins) ];
 
   options.myPins = lib.mkOption {
     description = ''

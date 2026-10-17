@@ -3,7 +3,7 @@
 # Shared defaults live in configuration.nix; only machine-specific
 # identity lives here so new hosts can be added without touching it.
 {
-  imports = [ ../hardware-configuration.nix ];
+  imports = [ ./nixos-hardware.nix ];
 
   networking.hostName = "Dramatis";
   networking.domain = null;
@@ -55,6 +55,6 @@
   # ever wiped. See modules/preflight.nix.
   my.preflight.languagetoolNgrams = true;
 
-  # Must match this host's key in flake.nix nixosConfigurations.
-  programs.nixified.flakeAttr = "Dramatis";
+  # programs.nixified.flakeAttr is derived from the flake attr name by
+  # parts/hosts.nix — no longer set here.
 }

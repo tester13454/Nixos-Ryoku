@@ -7,7 +7,7 @@
 # (hardware file, provision-secrets.sh, tailscale up).
 { config, lib, ... }:
 {
-  imports = [ ./hardware-generic.nix ];
+  imports = [ ./generic-hardware.nix ];
 
   # Fail-fast: the template cannot be built unchanged. setup.sh also checks,
   # but an assertion here means even a direct `nixos-rebuild --flake .#generic`
@@ -54,10 +54,7 @@
   # my.preflight.waydroidImages = true;       # headless `waydroid init`
 
   # No btrfs @swap subvolume on a fresh disk until you create one
-  # (see hosts/hardware-generic.nix header). Until then, zram covers swap.
+  # (see hosts/generic-hardware.nix header). Until then, zram covers swap.
   # Delete this line once /swap/swapfile exists.
   swapDevices = lib.mkForce [ ];
-
-  # Must match this host's key in flake.nix nixosConfigurations.
-  programs.nixified.flakeAttr = "generic";
 }

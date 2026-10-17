@@ -3,10 +3,11 @@
 #
 #   sudo ./scripts/setup.sh <host>
 #
-# <host> is the nixosConfigurations attribute (hosts/<host>.nix), e.g.
-# "generic" for the committed template or the name of the file you copied
-# it to. Every step is idempotent and prints what it does; nothing is
-# deleted or overwritten.
+# <host> is the nixosConfigurations attribute — copy hosts/generic.nix to
+# hosts/<host>.nix, edit it, `git add` it (hosts are auto-discovered from
+# hosts/*.nix; no flake.nix edit is needed), then run this script. Every
+# step is idempotent and prints what it does; nothing is deleted or
+# overwritten.
 #
 # What this does, in order:
 #   1. sanity: host file exists, username is not the template placeholder
@@ -52,7 +53,7 @@ else
   echo "==> 3/5 generating $HW_FILE from this machine's disks"
   nixos-generate-config --show-hardware-config > "$HW_FILE"
   # The template import must now point at the real hardware file.
-  sed -i "s|./hardware-generic.nix|./$HOST-hardware.nix|" "$HOST_FILE"
+  sed -i "s|./generic-hardware.nix|./$HOST-hardware.nix|" "$HOST_FILE"
   echo "    review $HW_FILE (UUIDs, kvm-amd/kvm-intel, /swap layout) before switching"
 fi
 

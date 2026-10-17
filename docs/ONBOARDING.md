@@ -1,10 +1,13 @@
 # Onboarding a fresh NixOS machine
 
-One page, top to bottom. The config is multi-host: shared defaults live in
-`configuration.nix`, per-machine identity in `hosts/<name>.nix`, and
-per-machine disks in `hosts/<name>-hardware.nix`. `hosts/nixos.nix` is the
-operator machine (exposed as both `.#nixos` and `.#Dramatis`); `hosts/generic.nix`
-is the template.
+One page, top to bottom. The config is multi-host and **dendritic**:
+shared defaults live in `configuration.nix`, per-machine identity in
+`hosts/<name>.nix`, per-machine disks in `hosts/<name>-hardware.nix`.
+`flake.nix` is one line — `flake-parts` + `import-tree` auto-discover
+everything from `parts/`, `modules/`, `hosts/` and `pins/` (the same
+mechanism the pin registry already used). Drop a file in, `git add` it,
+switch. **Untracked files are invisible to flake evaluation** — that is
+the one rule to remember.
 
 ## 1. Install NixOS (any profile)
 
@@ -20,21 +23,21 @@ once the subvolume exists. zram swap covers you either way.
 ```
 git clone <this-repo> ~/nixos && cd ~/nixos
 cp hosts/generic.nix hosts/<name>.nix
+git add hosts/<name>.nix
 ```
 
 Edit `hosts/<name>.nix`:
 
-- `networking.hostName` — must equal the flake attr you add next
+- `networking.hostName` — the machine's hostname
 - `ryoku.host.username` — the primary user; home defaults to `/home/<username>`
 - `myHost.cpuVendor` — `"amd"` or `"intel"`
 - `myPlatform.corsOrigins` — leave `[]` until tailscale gives you a MagicDNS name
 - `swapDevices = lib.mkForce [ ];` — delete the line once `/swap/swapfile` exists
 
-Add the host to `flake.nix`:
-
-```nix
-<name> = mkHost ./hosts/<name>.nix;
-```
+**No flake.nix edit is needed**: hosts are auto-discovered from
+`hosts/*.nix` (the `*-hardware.nix` files are skipped by the discovery
+convention), and the flake attr is the filename — `programs.nixified.flakeAttr`
+is derived from it, so it can never drift.
 
 ## 3. Run setup (does hardware + secrets + first switch)
 
@@ -102,3 +105,19 @@ enabling a flag never re-downloads existing data.
   (`my.features.dramatis = false`).
 - `/mnt/data` — the backup target. `btrbk`/`autoScrub` detect its absence and
   skip cleanly; add the disk later and they pick it up on next switch.
+
+## Repository map (dendritic)
+
+| Drop a file here… | …and it becomes | Rules |
+|---|---|---|
+| `parts/` | a flake-parts module (host wiring, packages output, the systems matrix) | `parts/parts.nix` lists the architectures the flake declares outputs for |
+| `modules/` | a NixOS module, auto-imported for every host | gate behavior behind `my.features.*` (all default off) so hosts opt in |
+| `hosts/` | a machine, flake attr = filename | `*-hardware.nix` skipped by discovery; `nixos` + `Dramatis` alias the operator machine |
+| `pkgs/<dir>/` | a package, in the overlay AND `.#packages` | needs `default.nix`; non-default entry files and deliberate exclusions go in `pkgs/default.nix`'s tables |
+| `pins/` | a pin (config override with a retirement condition) | exists iff tracked; see docs/pins.md |
+
+Adding a new feature: write `modules/<feature>.nix` with an option +
+`mkEnableOption` wiring in `modules/features.nix`, flip the flag in
+`hosts/<name>.nix`, `git add`, `nixified switch`. The systems matrix means
+`.#packages` evaluates on x86_64/aarch64, linux and darwin — a machine only
+ever builds its own architecture.

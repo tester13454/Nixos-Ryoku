@@ -3,8 +3,12 @@
 #
 #   sudo nixos-generate-config --show-hardware-config > hosts/<name>-hardware.nix
 #
-# then point hosts/<name>.nix at it (replace the ./hardware-generic.nix
+# then point hosts/<name>.nix at it (replace the ./generic-hardware.nix
 # import). scripts/setup.sh does both steps for you.
+#
+# The *-hardware.nix suffix is the discovery convention: parts/hosts.nix
+# auto-discovers every OTHER hosts/*.nix as a machine and skips files
+# matching *-hardware.nix.
 #
 # Layout notes (must match configuration.nix assumptions, or override them
 # in hosts/<name>.nix):

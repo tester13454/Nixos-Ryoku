@@ -2,14 +2,15 @@
 
 {
   imports = [
-    # NOTE: the hardware file is per-host (hosts/<name>.nix imports its own).
-    # ./hardware-configuration.nix is this machine's generated file, imported
-    # from hosts/nixos.nix. Fresh hosts get theirs from scripts/setup.sh
-    # (nixos-generate-config) — never copy UUIDs between machines.
-    # Feature selection is also per-host: hosts/<name>.nix sets my.features.*.
-    # Option definitions + feature->module wiring live in modules/features.nix.
+    # NOTE: the hardware file is per-host (hosts/<name>.nix imports its own
+    # <name>-hardware.nix). Feature selection is also per-host
+    # (hosts/<name>.nix sets my.features.*); option definitions + wiring
+    # live in modules/features.nix.
     ./pins.nix
-    ./modules
+    # Dendritic: every .nix file under modules/ is auto-imported — drop a
+    # feature file in, `git add` it, switch. (Untracked files are invisible
+    # to flake evaluation, same rule the pins registry lives by.)
+    (inputs.import-tree ./modules)
   ];
 
   myPlatform.linkvertise.apiKeyFile = "/etc/secrets/platform-lv-api-key";
