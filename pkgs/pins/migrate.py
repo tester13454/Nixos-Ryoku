@@ -22,8 +22,13 @@ def die(msg):
 
 
 def find_ranges(text):
-    """Every marker range: (name, begin_idx, end_idx) in line numbers."""
-    ranges = []
+    """Every marker range: (name, begin_idx, end_idx) in line numbers.
+
+    Also returns unmatched markers: an `end` without a begin, and begins
+    left open at EOF, so a corrupted registry is reported instead of
+    silently dropping half a pin.
+    """
+    ranges, unmatched = [], []
     open_at = {}
     for i, line in enumerate(text.splitlines()):
         m = re.match(r"^\s*# pin: (\S+) begin\s*$", line)
@@ -31,25 +36,44 @@ def find_ranges(text):
             open_at.setdefault(m.group(1), []).append(i)
             continue
         m = re.match(r"^\s*# pin: (\S+) end\s*$", line)
-        if m and open_at.get(m.group(1)):
-            start = open_at[m.group(1)].pop(0)
-            ranges.append((m.group(1), start, i))
-    return ranges
+        if m:
+            if open_at.get(m.group(1)):
+                start = open_at[m.group(1)].pop(0)
+                ranges.append((m.group(1), start, i))
+            else:
+                unmatched.append(f"line {i + 1}: `# pin: {m.group(1)} end` has no begin")
+    for name, starts in open_at.items():
+        for s in starts:
+            unmatched.append(f"line {s + 1}: `# pin: {name} begin` is never closed")
+    return ranges, unmatched
 
 
 def capture_attrset(lines, key):
-    """Capture the balanced-brace attrset body after `key = {`."""
+    """Capture the balanced-brace attrset body after `key = {`.
+
+    Brace counting is string- and comment-aware: braces inside double-
+    or single-quoted Nix strings and after a `#` comment do not affect
+    depth (a full Nix parser is not practical here, but the two classic
+    false-bottom cases — `description = "with } brace"` and trailing
+    comments — are handled).
+    """
     rx = re.compile(rf"^\s*{re.escape(key)} = \{{\s*$")
     for i, l in enumerate(lines):
         if rx.match(l):
             depth = 1
             out = []
             for j in range(i + 1, len(lines)):
-                depth += lines[j].count("{") - lines[j].count("}")
+                line = lines[j]
+                # strip line comments, then remove quoted strings, then
+                # count braces on what's left
+                code = re.sub(r"#.*$", "", line)
+                code = re.sub(r'"(?:[^"\\]|\\.)*"', '""', code)
+                code = re.sub(r"'(?:[^'\\]|\\.)*'", "''", code)
+                depth += code.count("{") - code.count("}")
                 if depth == 0:
                     # the closing `};` line is never appended — no strip
                     return out
-                out.append(lines[j])
+                out.append(line)
     return None
 
 
@@ -62,8 +86,13 @@ def main():
 
     text = open(pins_path).read()
     lines = text.splitlines()
-    ranges = find_ranges(text)
+    ranges, unmatched = find_ranges(text)
+    if unmatched:
+        for u in unmatched:
+            print(f"pins migrate: UNMATCHED MARKER: {u}", file=sys.stderr)
     if not ranges:
+        if unmatched:
+            die("marker pairs are inconsistent — fix the markers by hand first")
         print("pins migrate: no legacy marker blocks found — nothing to do")
         return
 
@@ -170,6 +199,17 @@ def main():
                   file=sys.stderr)
             continue
         open(outfile, "w").write("\n".join(out) + "\n")
+        # Validate the generated module BEFORE deleting the legacy blocks:
+        # a Nix syntax error in the new file must leave the pin intact.
+        v = subprocess.run(["nix-instantiate", "--parse", outfile],
+                           capture_output=True, text=True)
+        if v.returncode != 0:
+            os.remove(outfile)
+            failed.append(name)
+            print(f"pins migrate: WARNING: generated pins/{name}.nix failed "
+                  f"Nix syntax validation ({v.stderr.strip().splitlines()[-1] if v.stderr.strip() else 'parse error'}) "
+                  f"— legacy blocks kept; migrate BY HAND", file=sys.stderr)
+            continue
         migrated.append(name)
         # remove ALL of this pin's marker ranges
         for s, e in by_name[name]:
@@ -178,10 +218,21 @@ def main():
         print(f"pins migrate: {name} -> pins/{name}.nix")
 
     if migrated:
+        # Backup the pre-migration registry (belt and braces — git history
+        # also has it when tracked, but the backup survives even for an
+        # untracked or freshly-cloned-and-edited file).
+        bak = pins_path + ".pre-migrate"
+        if not os.path.exists(bak):
+            open(bak, "w").write(text)
+            print(f"pins migrate: backup of the original registry: {bak}")
         new_text = "\n".join(l for i, l in enumerate(lines) if i in keep) + "\n"
         open(pins_path, "w").write(new_text)
         if os.path.isdir(os.path.join(d, ".git")):
-            subprocess.run(["git", "-C", d, "add", "pins"], capture_output=True)
+            # Stage BOTH the new modules and the rewritten registry —
+            # flake evaluation only sees tracked files, and an unstaged
+            # pins.nix would leave the repo building the old registry.
+            subprocess.run(["git", "-C", d, "add", "pins", "pins.nix"],
+                           capture_output=True)
         print("pins migrate: legacy blocks removed from pins.nix")
         print("pins migrate: next: pins resolve   # regenerate pins-lock.nix")
 

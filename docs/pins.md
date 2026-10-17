@@ -212,6 +212,11 @@ and writes the result into `pins-lock.nix`. You never paste hashes.
 | `mesa-<27` | **Upper bound**: highest version < 27 | newest 26.x |
 | `mesa->=26.2-<26.3` | **Range** | newest 26.2.x |
 
+Rule of thumb: **3+ version components = exact, 1-2 components = a version
+line** (`26` and `26.2` name lines, `26.2.3` names one version). For a
+floating exact-line prefix use the trailing `*`; for anything else use a
+range. (Unit tests: `pkgs/pins/test_pins.py`.)
+
 ### Snapshot and passthrough specs
 
 | Spec | Meaning |

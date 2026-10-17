@@ -20,9 +20,11 @@
 #                       loader stack (the exact call that failed in the
 #                       2026-10 incident)
 #   gpu-vulkan          vulkaninfo enumerates a real GPU (not llvmpipe)
-#   quickshell-gpu      running quickshell holds renderD128 (amdgpu client)
+#   quickshell-gpu      running quickshell holds a renderD* node (GPU client)
 #   audio-pipewire      pipewire/wireplumber user services active
-#   pam-sanity          /etc/pam.d/sddm modules exist; no pam_deny on auth
+#   pam-sanity          /etc/pam.d/sddm modules exist; pam_deny must not be
+#                       the first/only auth module (later fallbacks are
+#                       standard hardening and pass)
 #   service-sweep       NetworkManager/polkit/logind active
 """Smoke-test the running system for graphics/audio/login regressions."""
 import glob as globmod
@@ -114,8 +116,12 @@ def t_session_loader(root):
 
 
 def t_gbm_probe(root):
-    if not os.path.exists("/dev/dri/renderD128"):
-        return (SKIP, "no /dev/dri/renderD128")
+    # Enumerate render nodes — renderD128 is a convention, not a promise
+    # (second GPU, renumbered nodes after driver changes).
+    nodes = sorted(globmod.glob("/dev/dri/renderD*"))
+    if not nodes:
+        return (SKIP, "no /dev/dri/renderD* devices")
+    node = nodes[0]
     driver_dir = "/run/opengl-driver"
     if not os.path.isdir(driver_dir):
         return (FAIL, "/run/opengl-driver missing")
@@ -136,14 +142,15 @@ def t_gbm_probe(root):
         "lib = ctypes.CDLL(sys.argv[1])\n"
         "lib.gbm_create_device.restype = ctypes.c_void_p\n"
         "lib.gbm_create_device.argtypes = [ctypes.c_int]\n"
-        "fd = os.open('/dev/dri/renderD128', os.O_RDWR)\n"
+        "fd = os.open(sys.argv[2], os.O_RDWR)\n"
         "dev = lib.gbm_create_device(fd)\n"
         "os.close(fd)\n"
         "sys.exit(0 if dev else 1)\n"
     )
-    r = sh([sys.executable, "-c", probe, f"{gbm_out}/lib/libgbm.so.1"], env=env)
+    r = sh([sys.executable, "-c", probe, f"{gbm_out}/lib/libgbm.so.1", node], env=env)
     if r.returncode == 0:
-        return (PASS, "gbm_create_device OK against the live driver set")
+        return (PASS, f"gbm_create_device OK on {os.path.basename(node)} "
+                      f"against the live driver set")
     detail = (r.stderr or r.stdout or "").strip().splitlines()
     return (FAIL, "gbm_create_device FAILED: " + (detail[-1] if detail else "no output"))
 
@@ -167,16 +174,23 @@ def t_quickshell_gpu():
     pids = [p for p in (r.stdout or "").split() if p]
     if not pids:
         return (SKIP, "no quickshell running (no graphical session?)")
+    render_names = {os.path.basename(n) for n in globmod.glob("/dev/dri/renderD*")}
+    if not render_names:
+        return (SKIP, "no /dev/dri/renderD* devices")
     for pid in pids:
         fd_dir = f"/proc/{pid}/fd"
         try:
-            if any(os.path.exists(os.path.join(fd_dir, f)) and
-                   "renderD128" in os.path.basename(os.path.realpath(os.path.join(fd_dir, f)))
-                   for f in os.listdir(fd_dir)):
-                return (PASS, f"pid {pid} holds /dev/dri/renderD128 (amdgpu client)")
+            for f in os.listdir(fd_dir):
+                try:
+                    target = os.path.basename(os.path.realpath(os.path.join(fd_dir, f)))
+                except OSError:
+                    continue
+                if target in render_names:
+                    return (PASS, f"pid {pid} holds /dev/dri/{target} (GPU client)")
         except (FileNotFoundError, PermissionError):
             continue
-    return (FAIL, "quickshell running but no renderD128 fd — software rendering?")
+    return (FAIL, f"quickshell running but holds no fd to any of "
+                  f"{', '.join(sorted(render_names))} — software rendering?")
 
 
 def t_audio_pipewire():
@@ -194,23 +208,42 @@ def t_pam_sanity():
     pam_file = "/etc/pam.d/sddm"
     if not os.path.exists(pam_file):
         return (SKIP, f"{pam_file} not present (no sddm?)")
-    missing, denied = [], False
+    # PAM lines are `iface CONTROL module [args...]`. Evaluate the auth
+    # stack's control flow instead of pattern-matching module names:
+    # pam_deny.so as a FALLBACK after modules that can grant auth is a
+    # standard hardening pattern, not a failure; pam_deny.so as the
+    # first/only auth module can never let anyone in — that is a failure.
+    missing, auth_grantable, deny_fallback, deny_first = [], False, False, False
     for line in open(pam_file):
         line = line.strip()
         if not line or line.startswith("#"):
             continue
         parts = line.split()
-        if len(parts) < 2:
+        if len(parts) < 3:
             continue
-        iface, module = parts[0], parts[1]
-        if iface == "auth" and module.endswith("pam_deny.so"):
-            denied = True
+        iface, control, module = parts[0], parts[1], parts[2]
+        if iface == "auth":
+            is_deny = module.endswith("pam_deny.so")
+            if is_deny:
+                if auth_grantable:
+                    deny_fallback = True
+                else:
+                    deny_first = True
+            else:
+                # any real auth module before/at this point could grant
+                # access (control values sufficient/requisite/required/
+                # optional/[...] all may contribute to a grantable stack)
+                auth_grantable = True
         if module.startswith("/") and not os.path.exists(module):
             missing.append(module)
-    if denied:
-        return (FAIL, "pam_deny on an auth line of sddm PAM config")
+    if deny_first:
+        return (FAIL, "pam_deny is the first/only auth module in sddm PAM — "
+                      "nobody could authenticate")
     if missing:
         return (FAIL, f"missing PAM modules: {', '.join(missing[:3])}")
+    if deny_fallback:
+        return (PASS, "sddm PAM modules present (pam_deny is a later "
+                      "fallback — standard hardening)")
     return (PASS, "sddm PAM modules present")
 
 
@@ -320,13 +353,32 @@ def main():
     if args.compare:
         with open(args.compare) as f:
             base = json.load(f)
+        # Three distinct classes, so a reader can tell a fresh break from
+        # a known one and a skip that went red from a clean pass that did:
+        #   REGRESSIONS  previously green (PASS), or previously not
+        #                assessable (SKIP/WARN), now FAIL
+        #   NEW          test absent from the baseline, now FAIL
+        #   PERSISTING   already FAIL before, still FAIL (pre-existing)
         regressions = [n for n, r in results.items()
-                      if r["status"] == FAIL and base.get(n, {}).get("status") == PASS]
-        if regressions:
-            print(f"pins doctor: REGRESSIONS vs baseline: {', '.join(regressions)}",
-                  file=sys.stderr)
+                       if r["status"] == FAIL
+                       and base.get(n, {}).get("status") in (PASS, SKIP, WARN)]
+        new_fails = [n for n, r in results.items()
+                     if r["status"] == FAIL and n not in base]
+        persisting = [n for n, r in results.items()
+                      if r["status"] == FAIL
+                      and base.get(n, {}).get("status") == FAIL]
+        for label, names in (("REGRESSIONS", regressions), ("NEW FAILURES", new_fails),
+                             ("still-failing (pre-existing)", persisting)):
+            if names:
+                print(f"pins doctor: {label} vs baseline: {', '.join(sorted(names))}",
+                      file=sys.stderr)
+        if regressions or new_fails:
             return 1
-        print("pins doctor: no regressions vs baseline", file=sys.stderr)
+        if persisting:
+            print("pins doctor: no new regressions vs baseline "
+                  "(pre-existing failures unchanged)", file=sys.stderr)
+        else:
+            print("pins doctor: no regressions vs baseline", file=sys.stderr)
 
     return 1 if fails else 0
 

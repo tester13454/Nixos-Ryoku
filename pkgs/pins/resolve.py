@@ -1,8 +1,9 @@
 # pins-resolve — expand pins.nix source specs into pins-lock.nix.
 #
 # Spec grammar (see pins.nix header for the user-facing doc):
-#   mesa-26.2.3     exact version
-#   mesa-26.2       prefix: highest 26.2.x ("best match")
+#   mesa-26.2.3     EXACT version (3+ components matches that version only)
+#   mesa-26.2       PREFIX: highest 26.2.x ("best match"); 1-2 components
+#                   name a version LINE, not a version
 #   mesa26          sugar for mesa-26 (highest 26.x)
 #   mesa            latest version
 #   mesa-26.2*      FLOATING prefix: re-resolved to the highest 26.2.x on
@@ -88,12 +89,25 @@ def parse_spec(spec):
         return clause
 
     # explicit separator: NAME-VERSION[*]
+    # Version semantics (matching the grammar doc above): a full version
+    # (3+ components) is EXACT — mesa-26.2.3 matches 26.2.3 and nothing
+    # else. A 1-2 component version is a line PREFIX — mesa-26.2 means
+    # "the highest 26.2.x". For a floating prefix use the trailing *
+    # (mesa-26.2.3*), for arbitrary lines use bounds (mesa->=26.2.3-<26.2.4).
     m = re.match(r"^(?P<name>[A-Za-z][A-Za-z0-9-]*?)-(?P<ver>\d[\d.]*?)(?P<star>\*)?$", spec)
-    if m:
+    if m and m.group("ver"):
+        kind = "exact" if m.group("ver").count(".") >= 2 else "prefix"
         return {
-            "kind": "latest" if not m.group("ver") else "prefix",
+            "kind": kind,
             "name": m.group("name"),
             "ver": m.group("ver"),
+            "float": bool(m.group("star")),
+        }
+    if m:
+        return {
+            "kind": "latest",
+            "name": m.group("name"),
+            "ver": None,
             "float": bool(m.group("star")),
         }
 
@@ -377,6 +391,32 @@ def emit_lock(entries):
     return "\n".join(lines) + "\n"
 
 
+def write_lock_atomic(path, entries):
+    """Write the lock via a temp file + parse-back validation + rename.
+
+    Validation: the emitted text must parse back to exactly the entries
+    handed in (same names, same url/sha256/spec) — a generation bug dies
+    here instead of corrupting the lock on disk. os.replace makes the
+    swap atomic, so no reader (nix eval, concurrent resolve) ever sees a
+    half-written file.
+    """
+    text = emit_lock(entries)
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        f.write(text)
+    parsed = {}
+    for m in re.finditer(r"sources\.([\w-]+) = \{(.*?)\};", text, re.S):
+        parsed[m.group(1)] = dict(re.findall(r'(\w+) = "([^"]*)";', m.group(2)))
+    if set(parsed) != set(entries):
+        die(f"internal error: lock round-trip mismatch "
+            f"({sorted(parsed)} != {sorted(entries)}) — not written")
+    for n, e in entries.items():
+        for k in ("url", "sha256", "spec"):
+            if k in e and parsed.get(n, {}).get(k) != e[k]:
+                die(f"internal error: lock field {n}.{k} round-trip mismatch — not written")
+    os.replace(tmp, path)
+
+
 # ---------------------------------------------------------------- main
 
 
@@ -411,82 +451,116 @@ def main():
     pins = json.loads(r.stdout)
 
     lock = parse_lock(lock_path)
-    entries = {}
+    # Original lock content, restored verbatim if the run aborts before
+    # its final write — no partially-updated lock may survive a crash.
+    original_text = open(lock_path).read() if os.path.exists(lock_path) else None
+    # Complete snapshot from the start: every REGISTERED pin's existing
+    # entry is present in `entries` before the loop runs, so a gating
+    # eval mid-loop sees the full lock (all other pins at their previous
+    # values) instead of only the pins processed so far. Pins in the lock
+    # but no longer in the registry are dropped, as before.
+    entries = {n: dict(lock[n]) for n in pins if n in lock}
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     dirty = False
+    finalized = False
 
-    for name in sorted(pins):
-        p = pins[name]
-        spec = p.get("source") or ""
-        if not spec:
-            say(f"{name}: no source spec (hand-written source) — lock: skipped")
-            continue
-
-        policy = "float" if spec.endswith("*") else "fixed"
-        old = lock.get(name)
-
-        needs = (
-            old is None
-            or old.get("spec") != spec
-            or name in args.re_resolve
-            or (policy == "float" and args.refresh)
-        )
-        if not needs:
-            entries[name] = dict(old)
-            continue
-
-        try:
-            res = resolve_spec(spec)
-        except SystemExit as e:
-            if old is not None:
-                say(f"{name}: resolution failed ({e}); keeping existing lock entry")
-                entries[name] = dict(old)
+    try:
+        for name in sorted(pins):
+            p = pins[name]
+            spec = p.get("source") or ""
+            if not spec:
+                entries.pop(name, None)
+                say(f"{name}: no source spec (hand-written source) — lock: skipped")
                 continue
-            raise
 
-        new = {
-            "url": res["url"], "sha256": res["sha256"], "spec": spec,
-            "policy": policy, "rev": res["rev"],
-            "resolvedVersion": res["resolvedVersion"],
-            "resolvedAt": now, "sourceDate": res["sourceDate"],
-        }
-        say(f"{name}: resolved '{spec}' -> {res['resolvedVersion'] or res['rev'][:12]} "
-            f"@ {res['rev'][:12]}")
+            policy = "float" if spec.endswith("*") else "fixed"
+            old = lock.get(name)
 
-        cond = p.get("condition") or {}
-        gate_pkg = p.get("gatePkg") or ""
-        must_gate = (not args.force and cond.get("type") == "glibc-compat"
-                     and old is not None)
-        if must_gate:
-            entries[name] = new
-            with open(lock_path, "w") as f:
-                f.write(emit_lock(entries))
-            ok, why = gate(root, name, cond, gate_pkg)
-            if not ok:
-                say(f"{name}: GATE REJECTED candidate ({why}) — keeping previous lock")
-                entries[name] = dict(old)
-            else:
-                say(f"{name}: gate OK ({why})")
-                dirty = True
-        else:
-            if cond.get("type") == "glibc-compat" and not args.force and gate_pkg and old is None:
+            needs = (
+                old is None
+                or old.get("spec") != spec
+                or name in args.re_resolve
+                or (policy == "float" and args.refresh)
+            )
+            if not needs:
+                continue
+
+            try:
+                res = resolve_spec(spec)
+            except SystemExit as e:
+                if old is not None:
+                    say(f"{name}: resolution failed ({e}); keeping existing lock entry")
+                    entries[name] = dict(old)
+                    continue
+                raise
+
+            new = {
+                "url": res["url"], "sha256": res["sha256"], "spec": spec,
+                "policy": policy, "rev": res["rev"],
+                "resolvedVersion": res["resolvedVersion"],
+                "resolvedAt": now, "sourceDate": res["sourceDate"],
+            }
+            say(f"{name}: resolved '{spec}' -> {res['resolvedVersion'] or res['rev'][:12]} "
+                f"@ {res['rev'][:12]}")
+
+            cond = p.get("condition") or {}
+            gate_pkg = p.get("gatePkg") or ""
+            # Gate when re-resolving a glibc-compat pin (gate() itself
+            # rejects "no gatePkg", preserving the must-have-gatePkg rule),
+            # or on first resolution when a gatePkg is available. Matches
+            # the original behavior: ungated first resolutions pass, all
+            # re-resolutions must gate unless --force.
+            must_gate = (not args.force and cond.get("type") == "glibc-compat"
+                         and (old is not None or bool(gate_pkg)))
+            if must_gate and old is not None:
+                # Provisional snapshot: candidate in, everything else at
+                # its current value — the gate evaluates the complete lock.
                 entries[name] = new
-                with open(lock_path, "w") as f:
-                    f.write(emit_lock(entries))
+                write_lock_atomic(lock_path, entries)
                 ok, why = gate(root, name, cond, gate_pkg)
                 if not ok:
-                    # never leave a rejected candidate active in the lock
+                    say(f"{name}: GATE REJECTED candidate ({why}) — keeping previous lock")
+                    entries[name] = dict(old)
+                else:
+                    say(f"{name}: gate OK ({why})")
+                    dirty = True
+            elif must_gate:
+                # First resolution of a gated pin: the candidate must pass
+                # or the pin is left unresolved (never a rejected active
+                # candidate in the final lock).
+                entries[name] = new
+                write_lock_atomic(lock_path, entries)
+                ok, why = gate(root, name, cond, gate_pkg)
+                if not ok:
                     entries.pop(name, None)
-                    with open(lock_path, "w") as f:
-                        f.write(emit_lock(entries))
                     die(f"{name}: first resolution failed the compatibility gate "
                         f"({why}); pick a different spec or use --force")
                 say(f"{name}: gate OK ({why})")
-            entries[name] = new
-            dirty = True
+                dirty = True
+            else:
+                entries[name] = new
+                dirty = True
 
-    with open(lock_path, "w") as f:
-        f.write(emit_lock(entries))
+        write_lock_atomic(lock_path, entries)
+        finalized = True
+    except BaseException:
+        if not finalized:
+            # Abort path (gate crash, die(), Ctrl-C): put the lock back
+            # exactly as it was found. A provisional write must never be
+            # the last write.
+            if original_text is not None:
+                tmp = lock_path + ".tmp"
+                with open(tmp, "w") as f:
+                    f.write(original_text)
+                os.replace(tmp, lock_path)
+            else:
+                try:
+                    os.remove(lock_path)
+                except FileNotFoundError:
+                    pass
+            say("aborted — pins-lock.nix restored to its pre-resolve state")
+        raise
+
     say(f"wrote {lock_path}")
 
     if os.path.isdir(os.path.join(d, ".git")):
