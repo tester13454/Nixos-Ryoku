@@ -25,4 +25,9 @@
   # the fix stack on. Fresh hosts default to off (features.nix) — they opt in
   # with `hardware.vader3-pro.enable = true;` plus their own MAC.
   hardware.vader3-pro.enable = true;
+
+  # English ngram data is already on disk (15G, /var/lib/languagetool/ngrams/en)
+  # so this runs as a skip-if-present no-op; it only matters if the dir is
+  # ever wiped. See modules/preflight.nix.
+  my.preflight.languagetoolNgrams = true;
 }

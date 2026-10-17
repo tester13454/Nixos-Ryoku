@@ -72,6 +72,21 @@ Verify: `./scripts/provision-secrets.sh --check`
   controller's MAC in your host file.
 - **Study OS**: needs `~/Study` checkout; enable via `my.features.studyos`.
 
+## 6. Preflight: opt-in asset downloads (`modules/preflight.nix`)
+
+Some modules expect multi-GB assets on disk that nothing provisions. Each
+preflight flag is default-off — enable per host in `hosts/<name>.nix`, or
+nothing downloads:
+
+| Flag | Downloads | Notes |
+|---|---|---|
+| `my.preflight.languagetoolNgrams` | LanguageTool ngram archives (en ~8.9G compressed) into `/var/lib/languagetool/ngrams/<lang>/` | Skip-if-present. Pick languages via `my.preflight.ngramLanguages` (en/de/es/fr/nl). Without ngrams LanguageTool silently degrades |
+| `my.preflight.agevisionModels` | Public ONNX models into `~/.agevision/models` (YuNet by default; add more via `my.preflight.agevisionSources`) | The FaceAge model is gated on Hugging Face — accept the license, download, place manually; the preflight unit fails fast with instructions until present |
+| `my.preflight.waydroidImages` | Android system/vendor images via headless `waydroid init` | Only when `/var/lib/waydroid/images` is empty |
+
+Each preflight unit is a oneshot that skips whatever is already present, so
+enabling a flag never re-downloads existing data.
+
 ## What is intentionally NOT portable
 
 - `~/Study`, `~/Projects/character-platform-ui`, `~/PyProtect`, model

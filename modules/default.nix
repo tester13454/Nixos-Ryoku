@@ -3,6 +3,7 @@
     ./features.nix
     ./feature-stack-shutdown.nix
     ./host-identity.nix
+    ./preflight.nix
     ./platform.nix
     ./dramatis-web.nix
     ./platform-anubis.nix

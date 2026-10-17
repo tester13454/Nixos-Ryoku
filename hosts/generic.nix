@@ -30,6 +30,12 @@
   # CPU vendor selects the right microcode + KVM module. Pick "amd" or "intel".
   myHost.cpuVendor = "amd";
 
+  # Opt-in asset downloads (modules/preflight.nix) — all default-off because
+  # they are multi-GB. Uncomment what you want:
+  # my.preflight.languagetoolNgrams = true;   # en is ~8.9G compressed
+  # my.preflight.agevisionModels = true;      # public ONNXs; gated FaceAge stays manual
+  # my.preflight.waydroidImages = true;       # headless `waydroid init`
+
   # No btrfs @swap subvolume on a fresh disk until you create one
   # (see hosts/hardware-generic.nix header). Until then, zram covers swap.
   # Delete this line once /swap/swapfile exists.
