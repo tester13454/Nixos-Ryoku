@@ -26,6 +26,7 @@ in {
     studyos = lib.mkEnableOption "the StudyOS user service";
     nixified = lib.mkEnableOption "the nixified update/rebuild helper";
     fightplanner = lib.mkEnableOption "the FightPlanner desktop entry (requires the AppImage in ~/Downloads/aria2 — see home.nix)";
+    ttOffline = lib.mkEnableOption "the TT-Offline downloader CLI (tt): TikTok FYP scraping + yt-dlp/Cobalt video + Spotify/YouTube music, with its dev python env and CLI media toolchain (source ships in pkgs/tt-offline/app)";
   };
 
   config = {

@@ -9,6 +9,15 @@
 }:
 
 let
+  # The application source ships with this flake (pkgs/tt-offline/app) —
+  # no external checkout, no TT_OFFLINE_SRC, no fixed $HOME path. The tree
+  # lands in the store read-only; every writable file (config, cookies,
+  # queue, library) is resolved by tt_config.py under TT_OFFLINE_HOME,
+  # which this wrapper defaults to ~/.local/share/tt-offline. Dev runs
+  # work the same against the working tree: `python cli.py` from
+  # pkgs/tt-offline/app with the env unset writes next to the checkout.
+  appDir = ./app;
+
   pythonEnv = python3.withPackages (ps: with ps; [
     click
     rich
@@ -26,18 +35,13 @@ writeShellApplication {
 
   text = ''
     export TT_OFFLINE_HOME="''${TT_OFFLINE_HOME:-$HOME/.local/share/tt-offline}"
-    SRC="''${TT_OFFLINE_SRC:-$HOME/TT-Offline/TT-Offline}"
-    if [ ! -f "$SRC/cli.py" ]; then
-      echo "tt: source not found at $SRC (set TT_OFFLINE_SRC)" >&2
-      exit 1
-    fi
     if [ ! -f "$TT_OFFLINE_HOME/config.json" ]; then
       mkdir -p "$TT_OFFLINE_HOME/scraper"
-      cp "$SRC/config.json" "$TT_OFFLINE_HOME/config.json"
+      cp "${appDir}/config.json" "$TT_OFFLINE_HOME/config.json"
       echo "tt: seeded default config at $TT_OFFLINE_HOME/config.json" >&2
       echo "tt: export TikTok cookies to $TT_OFFLINE_HOME/scraper/cookies.json" >&2
     fi
-    exec python "$SRC/cli.py" "$@"
+    exec "${pythonEnv}/bin/python" "${appDir}/cli.py" "$@"
   '';
 
   meta = with lib; {

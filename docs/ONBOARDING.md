@@ -72,6 +72,12 @@ Verify: `./scripts/provision-secrets.sh --check`
 - **Vader 3 Pro controller**: `hardware.vader3-pro.enable = true;` plus your
   controller's MAC in your host file.
 - **Study OS**: needs `~/Study` checkout; enable via `my.features.studyos`.
+- **TT-Offline (`tt`)**: enable `my.features.ttOffline` — the source ships in
+  `pkgs/tt-offline/app`, all writable state lives under
+  `~/.local/share/tt-offline` (auto-created). First use: export your TikTok
+  cookies to `~/.local/share/tt-offline/scraper/cookies.json`. Video/music
+  tools (yt-dlp/spotdl/deno) and the dev Python env come with the feature;
+  the Cobalt backend it can use is the separate `my.features.cobalt`.
 
 ## 6. Preflight: opt-in asset downloads (`modules/preflight.nix`)
 

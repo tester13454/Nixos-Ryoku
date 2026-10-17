@@ -46,6 +46,8 @@
     # Off: the FightPlanner AppImage is not currently in ~/Downloads/aria2.
     # Flip to true when it is back (home.nix pins the version).
     fightplanner = false;
+    # TT-Offline downloader CLI (`tt`) — source ships in pkgs/tt-offline/app.
+    ttOffline = true;
   };
 
   # English ngram data is already on disk (15G, /var/lib/languagetool/ngrams/en)
