@@ -41,6 +41,12 @@
   # CPU vendor selects the right microcode + KVM module. Pick "amd" or "intel".
   myHost.cpuVendor = "amd";
 
+  # Feature selection is per-host; every flag defaults to OFF
+  # (modules/features.nix). This template enables only the management
+  # helper — opt into the desktop stack (gaming/waydroid/genymotion/...)
+  # by flipping the flags you want here.
+  my.features.nixified = true;
+
   # Opt-in asset downloads (modules/preflight.nix) — all default-off because
   # they are multi-GB. Uncomment what you want:
   # my.preflight.languagetoolNgrams = true;   # en is ~8.9G compressed
