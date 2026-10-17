@@ -3,7 +3,8 @@
 One page, top to bottom. The config is multi-host: shared defaults live in
 `configuration.nix`, per-machine identity in `hosts/<name>.nix`, and
 per-machine disks in `hosts/<name>-hardware.nix`. `hosts/nixos.nix` is the
-operator machine; `hosts/generic.nix` is the template.
+operator machine (exposed as both `.#nixos` and `.#Dramatis`); `hosts/generic.nix`
+is the template.
 
 ## 1. Install NixOS (any profile)
 

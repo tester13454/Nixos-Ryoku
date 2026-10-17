@@ -1,4 +1,5 @@
-# Operator machine (Ryoku host "nixos", user "mst").
+# Operator machine (user "mst", hostname "Dramatis"; flake attrs `nixos` and
+# `Dramatis` both resolve to this host — see flake.nix).
 # Shared defaults live in configuration.nix; only machine-specific
 # identity lives here so new hosts can be added without touching it.
 {
