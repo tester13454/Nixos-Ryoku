@@ -25,6 +25,7 @@ in {
     tiktok = lib.mkEnableOption "the TikTok desktop app";
     studyos = lib.mkEnableOption "the StudyOS user service";
     nixified = lib.mkEnableOption "the nixified update/rebuild helper";
+    fightplanner = lib.mkEnableOption "the FightPlanner desktop entry (requires the AppImage in ~/Downloads/aria2 — see home.nix)";
   };
 
   config = {

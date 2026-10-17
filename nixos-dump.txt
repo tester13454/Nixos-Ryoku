@@ -1,7 +1,7 @@
 ================================================================================
  NixOS config dump
- generated: 2026-10-15 23:13 UTC
- files: 54 (.nix only)
+ generated: 2026-10-17 06:26 UTC
+ files: 57 (.nix only)
  scrubbed: <user> = username, <uuid>/<id> = disk ids, <device> = block devs
 ================================================================================
 
@@ -12,54 +12,57 @@ CONTENTS:
   4. flake.nix
   5. hardware-configuration.nix
   6. home.nix
-  7. hosts/nixos.nix
-  8. modules/age-serve.nix
-  9. modules/agevision.nix
- 10. modules/appimage.nix
- 11. modules/bedrock.nix
- 12. modules/cloudflare-warp.nix
- 13. modules/cobalt.nix
- 14. modules/default.nix
- 15. modules/dramatis-web.nix
- 16. modules/features.nix
- 17. modules/feature-stack-shutdown.nix
- 18. modules/flatpak.nix
- 19. modules/gaming.nix
- 20. modules/genymotion.nix
- 21. modules/host-identity.nix
- 22. modules/inference-load.nix
- 23. modules/inference.nix
- 24. modules/languagetool.nix
- 25. modules/moonlight-sunshine.nix
- 26. modules/nixified.nix
- 27. modules/obs.nix
- 28. modules/platform-anubis.nix
- 29. modules/platform.nix
- 30. modules/remote-access.nix
- 31. modules/vader3-pro.nix
- 32. modules/wallpaper-engine.nix
- 33. modules/waydroid-extras.nix
- 34. modules/waydroid.nix
- 35. packages.nix
- 36. pins-lock.nix
- 37. pins/mesa-glibc.nix
- 38. pins.nix
- 39. pkgs/charplatform-memory-worker-dev/default.nix
- 40. pkgs/charplatform-server/default.nix
- 41. pkgs/charplatform-server-dev/default.nix
- 42. pkgs/check-updates/default.nix
- 43. pkgs/genymotion/genymotion.nix
- 44. pkgs/hid-vader3/default.nix
- 45. pkgs/llama-cpp-decision/default.nix
- 46. pkgs/llama-cpp/default.nix
- 47. pkgs/nixified/default.nix
- 48. pkgs/onnxruntime-rocm-prebuilt/default.nix
- 49. pkgs/opencode/default.nix
- 50. pkgs/pins/default.nix
- 51. pkgs/ryogami-we/default.nix
- 52. pkgs/tiktok-desktop/default.nix
- 53. pkgs/tt-offline/default.nix
- 54. ryoku.nix
+  7. hosts/generic.nix
+  8. hosts/hardware-generic.nix
+  9. hosts/nixos.nix
+ 10. modules/age-serve.nix
+ 11. modules/agevision.nix
+ 12. modules/appimage.nix
+ 13. modules/bedrock.nix
+ 14. modules/cloudflare-warp.nix
+ 15. modules/cobalt.nix
+ 16. modules/default.nix
+ 17. modules/dramatis-web.nix
+ 18. modules/features.nix
+ 19. modules/feature-stack-shutdown.nix
+ 20. modules/flatpak.nix
+ 21. modules/gaming.nix
+ 22. modules/genymotion.nix
+ 23. modules/host-identity.nix
+ 24. modules/inference-load.nix
+ 25. modules/inference.nix
+ 26. modules/languagetool.nix
+ 27. modules/moonlight-sunshine.nix
+ 28. modules/nixified.nix
+ 29. modules/obs.nix
+ 30. modules/platform-anubis.nix
+ 31. modules/platform.nix
+ 32. modules/preflight.nix
+ 33. modules/remote-access.nix
+ 34. modules/vader3-pro.nix
+ 35. modules/wallpaper-engine.nix
+ 36. modules/waydroid-extras.nix
+ 37. modules/waydroid.nix
+ 38. packages.nix
+ 39. pins-lock.nix
+ 40. pins/mesa-glibc.nix
+ 41. pins.nix
+ 42. pkgs/charplatform-memory-worker-dev/default.nix
+ 43. pkgs/charplatform-server/default.nix
+ 44. pkgs/charplatform-server-dev/default.nix
+ 45. pkgs/check-updates/default.nix
+ 46. pkgs/genymotion/genymotion.nix
+ 47. pkgs/hid-vader3/default.nix
+ 48. pkgs/llama-cpp-decision/default.nix
+ 49. pkgs/llama-cpp/default.nix
+ 50. pkgs/nixified/default.nix
+ 51. pkgs/onnxruntime-rocm-prebuilt/default.nix
+ 52. pkgs/opencode/default.nix
+ 53. pkgs/pins/default.nix
+ 54. pkgs/ryogami-we/default.nix
+ 55. pkgs/tiktok-desktop/default.nix
+ 56. pkgs/tt-offline/default.nix
+ 57. ryoku.nix
 
 
 ================================================================================
@@ -79,7 +82,7 @@ let
     umask 077
     mkdir -p "$runtimeDir" "${stateDir}"
     if [ ! -s "$credentialFile" ]; then
-      echo "aria2: missing RPC credential" >&2
+      echo "aria2: missing RPC credential ($HOME/.config/aria2/rpc-secret) — run scripts/provision-secrets.sh" >&2
       exit 1
     fi
     if [ ! -e "${sessionFile}" ]; then
@@ -87,7 +90,7 @@ let
     fi
     secret="$(cat "$credentialFile")"
     if [ -z "$secret" ]; then
-      echo "aria2: empty RPC credential" >&2
+      echo "aria2: empty RPC credential — delete $HOME/.config/aria2/rpc-secret and run scripts/provision-secrets.sh" >&2
       exit 1
     fi
     tmpConfig="$runtimeConfig.tmp"
@@ -174,11 +177,14 @@ in
 ================================================================================
 FILE: configuration.nix
 ================================================================================
-{ config, pkgs, inputs, ... }:
+{ config, lib, pkgs, inputs, ... }:
 
 {
   imports = [
-    ./hardware-configuration.nix
+    # NOTE: the hardware file is per-host (hosts/<name>.nix imports its own).
+    # ./hardware-configuration.nix is this machine's generated file, imported
+    # from hosts/nixos.nix. Fresh hosts get theirs from scripts/setup.sh
+    # (nixos-generate-config) — never copy UUIDs between machines.
     ./features.nix
     ./pins.nix
     ./modules
@@ -202,14 +208,13 @@ FILE: configuration.nix
     publicKey = "RWTGq8K5cSamBY8uPPUP70dfelSjmi+5q4yvynK+yLuj4QR1so8MRAah";
   };
   myInference.loadDetect.ollamaUrl = "http://127.0.0.1:11434";
-  myPlatform.corsOrigins = [ "https://nixos.unicorn-mixolydian.ts.net" ];
+  # Per-host override (hosts/<name>.nix). Empty = loopback only.
+  myPlatform.corsOrigins = lib.mkDefault [ ];
   myPlatform.authRateLimit = 25;
-
-  boot.initrd.kernelModules = [ "f2fs" ];
   boot.loader.systemd-boot.enable = false;
   boot.loader.grub.enable = false;
   boot.loader.efi.canTouchEfiVariables = true;
-  boot.loader.efi.efiSysMountPoint = "/boot";
+  boot.loader.efi.efiSysMountPoint = lib.mkDefault "/boot";
   boot.loader.timeout = 3;
   boot.loader.limine = {
     enable = true;
@@ -237,6 +242,9 @@ FILE: configuration.nix
   services.xserver.enable = true;
   services.displayManager.<device>.enable = true;
 
+  # Needs /etc/secrets/hermes.env (root-only, KEY=value). Fresh machines:
+  # run scripts/provision-secrets.sh first; scripts/setup.sh checks for it
+  # and aborts with instructions instead of failing mid-activation.
   services.hermes-agent = {
     enable = true;
     addToSystemPackages = true;
@@ -291,6 +299,10 @@ FILE: configuration.nix
     priority = 100;
   };
 
+  # NOTE: listOf merges across files, so the generated hardware file's
+  # `swapDevices = [ ];` combines with this rather than conflicting.
+  # A host without the btrfs @swap subvolume opts out with
+  # `swapDevices = lib.mkForce [ ];` in hosts/<name>.nix.
   swapDevices = [
     {
       device = "/swap/swapfile";
@@ -331,7 +343,8 @@ FILE: configuration.nix
 
   programs.nixified = {
     directory = config.ryoku.host.flakeDirectory;
-    flakeAttr = "nixos";
+    # Per-host override (hosts/<name>.nix sets its own flake attr).
+    flakeAttr = lib.mkDefault "nixos";
   };
 
   hardware.bluetooth = {
@@ -379,13 +392,16 @@ FILE: configuration.nix
 
   system.stateVersion = "26.05";
 
+  # /mnt/data is optional: present on the operator machine, absent on a
+  # fresh install until the data disk is added (see docs/ONBOARDING.md).
+  # Scrub and backup targets follow the mount instead of failing without it.
   services.btrfs.autoScrub = {
     enable = true;
-    fileSystems = [ "/" "/mnt/data" ];
+    fileSystems = [ "/" ] ++ lib.optional (config.fileSystems ? "/mnt/data") "/mnt/data";
     interval = "weekly";
   };
 
-  services.btrbk.instances.btrbk = {
+  services.btrbk.instances.btrbk = lib.mkIf (config.fileSystems ? "/mnt/data") {
     onCalendar = "daily";
     settings = {
       snapshot_preserve_min = "2d";
@@ -420,7 +436,7 @@ FILE: features.nix
     steam = true;
     obs = true;
     moonlightSunshine = true;
-    languagetool = false;
+    languagetool = true;
     wallpaperEngine = true;
     vader3Pro = false;
     bedrock = true;
@@ -480,17 +496,24 @@ FILE: flake.nix
         nixpkgs.legacyPackages.x86_64-linux.callPackage ./pkgs/nixified { };
       packages.x86_64-linux.opencode =
         nixpkgs.legacyPackages.x86_64-linux.callPackage ./pkgs/opencode { };
-      nixosConfigurations.nixos = nixpkgs.lib.nixosSystem {
-        system = "x86_64-linux";
+      # Multi-host helper: each hosts/<name>.nix is a thin per-machine
+      # override on top of the shared ./configuration.nix base.
+      # Add a new machine by copying hosts/generic.nix to hosts/<name>.nix
+      # and adding it to the list below — no other file needs editing.
+      # `nixos` stays the default for backwards compat (apply.sh, pins toolkit).
+      nixosConfigurations =
+        let
+          mkHost = hostFile: nixpkgs.lib.nixosSystem {
+            system = "x86_64-linux";
 
-        #Pass inputs down to other modules
-        specialArgs = { inherit inputs; };
+            #Pass inputs down to other modules
+            specialArgs = { inherit inputs; };
 
-        modules = [
-          ryoku.nixosModules.default
-          ./ryoku.nix
-          ./configuration.nix
-          ./hosts/nixos.nix
+            modules = [
+              ryoku.nixosModules.default
+              ./ryoku.nix
+              ./configuration.nix
+              hostFile
           hermes-agent.nixosModules.default
           nur.modules.nixos.default
           # Custom overlay — exposes ./pkgs/*.nix as pkgs.<name> (like NUR does for helium)
@@ -560,8 +583,17 @@ FILE: flake.nix
             home-manager.backupFileExtension = "hm-backup";
             home-manager.extraSpecialArgs = { inherit inputs; };
           }
-        ];
-      };
+          ];
+        };
+        in
+        {
+          nixos = mkHost ./hosts/nixos.nix;
+          # Same operator machine under its hostname; hosts/nixos.nix sets
+          # programs.nixified.flakeAttr = "Dramatis", while the pins toolkit
+          # defaults to "nixos" (NIXIFIED_FLAKE) — both attrs must exist.
+          Dramatis = mkHost ./hosts/nixos.nix;
+          generic = mkHost ./hosts/generic.nix;
+        };
     };
 }
 ================================================================================
@@ -687,7 +719,11 @@ in
   # The AppImage itself stays in place (379MB, not copied into /nix/store);
   # Home Manager installs the .desktop entry + icon so it shows up in Hyprland launchers.
   # Requires programs.appimage.enable + binfmt (already set in configuration.nix).
-  xdg.desktopEntries.fightplanner = {
+  # Gated on the file existing at eval time so a fresh machine without the
+  # manually-placed AppImage gets no dead launcher entry (and no eval surprise
+  # once it is dropped into Downloads/aria2 and HM is re-switched).
+  xdg.desktopEntries.fightplanner = lib.mkIf
+    (builtins.pathExists "${config.home.homeDirectory}/Downloads/aria2/FightPlanner-4.0.0-beta.13-linux-x86_64.AppImage") {
     name = "FightPlanner";
     comment = "FightPlanner 4.0 - Your Ultimate Mod Manager";
     exec = "${config.home.homeDirectory}/Downloads/aria2/FightPlanner-4.0.0-beta.13-linux-x86_64.AppImage --no-sandbox %U";
@@ -836,14 +872,181 @@ in
   };
 }
 ================================================================================
+FILE: hosts/generic.nix
+================================================================================
+# Template for a new machine. Copy to hosts/<name>.nix, edit the three
+# values below, regenerate the hardware file, and add the host to
+# nixosConfigurations in flake.nix:
+#   <name> = mkHost ./hosts/<name>.nix;
+#
+# Setup helper: ./scripts/setup.sh <name> walks through the rest
+# (hardware file, provision-secrets.sh, tailscale up).
+{ lib, ... }:
+{
+  imports = [ ./hardware-generic.nix ];
+
+  networking.hostName = "nixos";
+  networking.domain = null;
+
+  # Primary user on this machine. Home directory defaults to /home/<username>
+  # (see modules/host-identity.nix); override ryoku.host.homeDirectory too
+  # if your homes live elsewhere.
+  ryoku.host.username = "CHANGE_ME";
+
+  # Private operator checkout (mystuff builds from local source) vs public
+  # install (signed release tarballs from configuration.nix myPlatform.release).
+  # Fresh / redistributed machines must keep this false.
+  myPlatform.usePrivateSource = false;
+
+  # Public origin(s) of the web client, for CORS. Empty = loopback only.
+  # Your tailnet MagicDNS goes here once `tailscale status` gives it to you,
+  # e.g. [ "https://myhost.tail123.ts.net" ]. See docs/ONBOARDING.md.
+  myPlatform.corsOrigins = [ ];
+
+  # CPU vendor selects the right microcode + KVM module. Pick "amd" or "intel".
+  myHost.cpuVendor = "amd";
+
+  # Opt-in asset downloads (modules/preflight.nix) — all default-off because
+  # they are multi-GB. Uncomment what you want:
+  # my.preflight.languagetoolNgrams = true;   # en is ~8.9G compressed
+  # my.preflight.agevisionModels = true;      # public ONNXs; gated FaceAge stays manual
+  # my.preflight.waydroidImages = true;       # headless `waydroid init`
+
+  # No btrfs @swap subvolume on a fresh disk until you create one
+  # (see hosts/hardware-generic.nix header). Until then, zram covers swap.
+  # Delete this line once /swap/swapfile exists.
+  swapDevices = lib.mkForce [ ];
+
+  # Must match this host's key in flake.nix nixosConfigurations.
+  programs.nixified.flakeAttr = "generic";
+}
+
+================================================================================
+FILE: hosts/hardware-generic.nix
+================================================================================
+# Template hardware file for a new machine. DO NOT USE AS-IS: every
+# /dev/disk/by-uuid below is a placeholder. Generate the real one with:
+#
+#   sudo nixos-generate-config --show-hardware-config > hosts/<name>-hardware.nix
+#
+# then point hosts/<name>.nix at it (replace the ./hardware-generic.nix
+# import). scripts/setup.sh does both steps for you.
+#
+# Layout notes (must match configuration.nix assumptions, or override them
+# in hosts/<name>.nix):
+#   /boot      vfat EFI mount (boot.loader.efi.efiSysMountPoint, default "/boot")
+#   /          btrfs subvol=@            (+ @nix, @swap, @snapshots siblings)
+#   /swap      btrfs subvol=@swap nodatacow (hosts the /swap/swapfile;
+#              without it, set `swapDevices = lib.mkForce [ ];` in hosts/<name>.nix)
+#   /mnt/data  OPTIONAL btrfs (autoScrub + btrbk follow it automatically;
+#              absent = backups silently skipped, boot unaffected)
+{ config, lib, pkgs, modulesPath, ... }:
+
+{
+  imports =
+    [ (modulesPath + "/installer/scan/not-detected.nix")
+    ];
+
+  boot.initrd.availableKernelModules = [ "xhci_pci" "ahci" "nvme" "usbhid" "usb_storage" "sd_mod" ];
+  boot.initrd.kernelModules = [ ];
+  # AMD example. Intel machines: [ "kvm-intel" ] (setup.sh fixes this up
+  # automatically from the generated config).
+  boot.kernelModules = [ "kvm-amd" ];
+  boot.extraModulePackages = [ ];
+
+  fileSystems."/" =
+    { device = "/dev/disk/by-uuid/<id>";
+      fsType = "btrfs";
+      options = [ "subvol=@" "compress=zstd:3" "noatime" ];
+      neededForBoot = true;
+    };
+
+  fileSystems."/nix" =
+    { device = "/dev/disk/by-uuid/<id>";
+      fsType = "btrfs";
+      options = [ "subvol=@nix" "compress=zstd:3" "noatime" ];
+      neededForBoot = true;
+    };
+
+  fileSystems."/swap" =
+    { device = "/dev/disk/by-uuid/<id>";
+      fsType = "btrfs";
+      options = [ "subvol=@swap" "nodatacow" "noatime" ];
+    };
+
+  fileSystems."/.snapshots" =
+    { device = "/dev/disk/by-uuid/<id>";
+      fsType = "btrfs";
+      options = [ "subvol=@snapshots" "noatime" ];
+    };
+
+  fileSystems."/boot" =
+    { device = "/dev/disk/by-uuid/<id>";
+      fsType = "vfat";
+      options = [ "fmask=0022" "dmask=0022" ];
+    };
+
+  fileSystems."/home" =
+    { device = "/dev/disk/by-uuid/<id>";
+      fsType = "btrfs";
+      options = [ "subvol=@home" "compress=zstd:3" "noatime" ];
+    };
+
+  fileSystems."/home-snapshots" =
+    { device = "/dev/disk/by-uuid/<id>";
+      fsType = "btrfs";
+      options = [ "subvol=@snapshots" "noatime" ];
+    };
+
+  # Optional: omit this whole block if the machine has no data disk.
+  # fileSystems."/mnt/data" =
+  #   { device = "/dev/disk/by-uuid/<id>";
+  #     fsType = "btrfs";
+  #     options = [ "subvol=@data" "compress=zstd:3" "noatime" "nofail" "x-gvfs-show" ];
+  #   };
+
+  swapDevices = [ ];
+
+  nixpkgs.hostPlatform = lib.mkDefault "x86_64-linux";
+  hardware.cpu.amd.updateMicrocode = lib.mkDefault config.hardware.enableRedistributableFirmware;
+}
+
+================================================================================
 FILE: hosts/nixos.nix
 ================================================================================
+# Operator machine (user "<user>", hostname "Dramatis"; flake attrs `nixos` and
+# `Dramatis` both resolve to this host — see flake.nix).
+# Shared defaults live in configuration.nix; only machine-specific
+# identity lives here so new hosts can be added without touching it.
 {
+  imports = [ ../hardware-configuration.nix ];
+
+  networking.hostName = "Dramatis";
+  networking.domain = null;
+
   ryoku.host.username = "<user>";
   # This is the private operator checkout: keep building proprietary
   # components from local source. Redistributed configurations default
   # usePrivateSource to false and must use signed release artifacts.
   myPlatform.usePrivateSource = true;
+
+  # Tailnet MagicDNS origin of the web client (CORS allowlist).
+  myPlatform.corsOrigins = [ "https://nixos.unicorn-mixolydian.ts.net" ];
+
+  myHost.cpuVendor = "amd";
+
+  # Must match this host's key in flake.nix nixosConfigurations.
+  programs.nixified.flakeAttr = "Dramatis";
+
+  # This machine owns the Vader 3 Pro (MAC in modules/vader3-pro.nix), so keep
+  # the fix stack on. Fresh hosts default to off (features.nix) — they opt in
+  # with `hardware.vader3-pro.enable = true;` plus their own MAC.
+  hardware.vader3-pro.enable = true;
+
+  # English ngram data is already on disk (15G, /var/lib/languagetool/ngrams/en)
+  # so this runs as a skip-if-present no-op; it only matters if the dir is
+  # ever wiped. See modules/preflight.nix.
+  my.preflight.languagetoolNgrams = true;
 }
 
 ================================================================================
@@ -1199,6 +1402,7 @@ FILE: modules/default.nix
     ./features.nix
     ./feature-stack-shutdown.nix
     ./host-identity.nix
+    ./preflight.nix
     ./platform.nix
     ./dramatis-web.nix
     ./platform-anubis.nix
@@ -1420,10 +1624,28 @@ FILE: modules/flatpak.nix
       wants = [ "network-online.target" ];
       path = [ pkgs.flatpak ];
       script = ''
-        flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo || true
-        flatpak install -y --noninteractive flathub us.zoom.Zoom || true
-        flatpak install -y --noninteractive flathub org.vinegarhq.Sober || true
-        flatpak install -y --noninteractive flathub io.github.hmlendea.geforcenow-electron || true
+        set -uo pipefail
+        FAIL=0
+        install_app() { # <app-id> — a network failure must be visible and retried
+          local id="$1"
+          if flatpak info "$id" >/dev/null 2>&1; then
+            echo "flatpak-manage: $id already installed, skipping"
+            return 0
+          fi
+          if ! flatpak install -y --noninteractive flathub "$id"; then
+            echo "flatpak-manage: FAILED to install $id — will retry on next boot/switch" >&2
+            FAIL=1
+            return 0
+          fi
+        }
+        flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo || FAIL=1
+        install_app us.zoom.Zoom
+        install_app org.vinegarhq.Sober
+        install_app io.github.hmlendea.geforcenow-electron
+        if [ "$FAIL" -eq 1 ]; then
+          echo "flatpak-manage: one or more installs failed (network?) — the unit stays failed and retries on next boot" >&2
+          exit 1
+        fi
       '';
       serviceConfig = {
         Type = "oneshot";
@@ -1514,10 +1736,27 @@ let
   cfg = config.ryoku.host;
 in
 {
+  options.myHost = {
+    cpuVendor = lib.mkOption {
+      type = lib.types.enum [ "amd" "intel" ];
+      default = "amd";
+      description = ''
+        CPU vendor of this machine. Drives the microcode-update default.
+        (The kvm-amd/kvm-intel module itself comes from the generated
+        hardware-configuration.nix — scripts/setup.sh regenerates it.)
+      '';
+    };
+  };
+
   options.ryoku.host = {
     username = lib.mkOption {
       type = lib.types.str;
-      description = "Primary user name for this device.";
+      description = ''
+        Primary user name for this device. Set it in hosts/<name>.nix
+        (copy hosts/generic.nix to start). Evaluation stops here with a
+        missing-option error otherwise — that is intentional fail-fast.
+      '';
+      example = "<user>";
     };
 
     homeDirectory = lib.mkOption {
@@ -1553,6 +1792,16 @@ in
     users.extraGroups.vboxusers.members = [ cfg.username ];
     home-manager.users.${cfg.username} = import ../home.nix;
     programs.nixified.directory = cfg.flakeDirectory;
+
+    # Microcode for the configured vendor. mkForce wins over the mkDefault
+    # line in the generated hardware-configuration.nix without a
+    # duplicate-definition conflict (only one branch ever defines anything).
+    # The kvm-amd/kvm-intel module itself always comes from the generated
+    # hardware file — scripts/setup.sh regenerates it per machine.
+    hardware.cpu.amd.updateMicrocode = lib.mkIf (config.myHost.cpuVendor == "amd")
+      (lib.mkForce config.hardware.enableRedistributableFirmware);
+    hardware.cpu.intel.updateMicrocode = lib.mkIf (config.myHost.cpuVendor == "intel")
+      (lib.mkForce config.hardware.enableRedistributableFirmware);
   };
 }
 
@@ -2661,14 +2910,24 @@ FILE: modules/languagetool.nix
       after = [ "network-online.target" "languagetool.service" ];
       wants = [ "network-online.target" ];
       wantedBy = [ "multi-user.target" ];
+      # Leading dash: a missing env file must not break `nixos-rebuild switch`
+      # itself (the unit fails below with instructions instead).
       serviceConfig = {
         User = config.ryoku.host.username;
-        EnvironmentFile = "${config.ryoku.host.homeDirectory}/.config/lt-proxy.env";
+        EnvironmentFile = "-${config.ryoku.host.homeDirectory}/.config/lt-proxy.env";
         # proxy.py is copied into the store at eval time — the unit must
         # not depend on the live flake checkout surviving at $FLAKE_DIR.
         ExecStart = "${pkgs.python3}/bin/python3 ${../scripts/proxy.py}";
         Restart = "on-failure";
       };
+      # Fail fast with the fix, not a bare EnvironmentFile error.
+      serviceConfig.ExecStartPre =
+        "${pkgs.writeShellScript "lt-proxy-secret-check" ''
+          if [ ! -s "${config.ryoku.host.homeDirectory}/.config/lt-proxy.env" ]; then
+            echo "lt-proxy: missing ${config.ryoku.host.homeDirectory}/.config/lt-proxy.env (GROQ_API_KEY) — see secrets/lt-proxy.env.example + scripts/provision-secrets.sh" >&2
+            exit 1
+          fi
+        ''}";
     };
   };
 }
@@ -4336,6 +4595,226 @@ in
 }
 
 ================================================================================
+FILE: modules/preflight.nix
+================================================================================
+# Preflight: opt-in downloaders for runtime assets that modules expect on
+# disk but that no unit provisions. Mirrors features.nix — each flag is
+# default-off so a fresh host only pulls multi-GB data it actually asked
+# for. Assets that CANNOT be fetched by a script (account logins, gated
+# Hugging Face models, private checkouts) are deliberately excluded and
+# stay documented in docs/ONBOARDING.md with fail-fast unit messages
+# where applicable.
+#
+#   my.preflight.languagetoolNgrams  /var/lib/languagetool/ngrams/<lang>/
+#                                   LanguageTool silently degrades without
+#                                   ngram data; the zips are public.
+#   my.preflight.agevisionModels    ~/.agevision/models — the three PUBLIC
+#                                   ONNX files. faceage_dino_fp32.onnx is
+#                                   HF-gated and can never be auto-fetched;
+#                                   the unit fails fast with instructions.
+#   my.preflight.waydroidImages     /var/lib/waydroid/images — normally
+#                                   only filled by interactive
+#                                   `waydroid init`; here it runs headless.
+#
+# All fetch units are skip-if-present and RemainAfterExit, so re-enabling
+# or re-booting never re-downloads what is already there.
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}: let
+  cfg = config.my.preflight;
+  host = config.ryoku.host;
+  ngramDir = "/var/lib/languagetool/ngrams";
+
+  # LanguageTool ngram archive index (verified 2026-10-16; sizes are the
+  # compressed zips as served by languagetool.org). Supported languages
+  # only — an unsupported one fails the unit rather than downloading junk.
+  ngramUrls = {
+    en = "https://languagetool.org/download/ngram-data/ngrams-en-20150817.zip"; # 8.9G
+    de = "https://languagetool.org/download/ngram-data/ngrams-de-20150819.zip"; # 1.6G
+    es = "https://languagetool.org/download/ngram-data/ngrams-es-20150915.zip"; # 1.6G
+    fr = "https://languagetool.org/download/ngram-data/ngrams-fr-20150913.zip"; # 1.7G
+    nl = "https://languagetool.org/download/ngram-data/ngrams-nl-20181229.zip"; # 1.1G
+  };
+
+  # Required files and their provenance, from serve_agevision.py.
+  # faceage is gated (license acceptance is a human step); MiniFASNet has
+  # no canonical public URL the operator pinned, so both stay manual —
+  # sources below cover what CAN be fetched.
+  agevisionModelsDir = config.myPlatform.ageVision.models;
+  fetchLines = lib.concatStringsSep "\n" (
+    lib.mapAttrsToList (
+      file: url: "  fetch_model \"${file}\" \"${url}\""
+    ) cfg.agevisionSources
+  );
+
+  ngramFetch = pkgs.writeShellScript "preflight-lt-ngrams" ''
+    set -euo pipefail
+    mkdir -p "${ngramDir}"
+    fetch_lang() {
+      local lang="$1" url="$2"
+      local dir="${ngramDir}/$lang"
+      if [ -n "$(ls -A "$dir" 2>/dev/null)" ]; then
+        echo "preflight/ngrams: $lang already present, skipping"
+        return 0
+      fi
+      echo "preflight/ngrams: downloading $lang archive (this can take a while)..."
+      local zip="${ngramDir}/.$lang.zip.part"
+      curl -fL --retry 3 -C - -o "$zip" "$url"
+      # Archives unpack to <lang>/{1,2,3}grams at the top level; the
+      # post-unzip check catches any upstream layout change.
+      unzip -o -d "${ngramDir}" "$zip"
+      rm -f "$zip"
+      if [ -z "$(ls -A "$dir" 2>/dev/null)" ]; then
+        echo "preflight/ngrams: archive for $lang did not produce $dir — check the zip layout" >&2
+        exit 1
+      fi
+      echo "preflight/ngrams: $lang installed"
+    }
+    # Supported languages are enforced by the ngramLanguages option type,
+    # so every entry here has a verified URL.
+  ${lib.concatStringsSep "\n" (
+    map (lang: ''
+      fetch_lang "${lang}" "${ngramUrls.${lang}}"
+    '') cfg.ngramLanguages
+  )}
+  '';
+
+  agevisionFetch = pkgs.writeShellScript "preflight-agevision-models" ''
+    set -uo pipefail
+    models="${agevisionModelsDir}"
+    mkdir -p "$models"
+    MISSING=""
+    fetch_model() { # <file> <url> — skip-if-present, .part atomic move
+      local f="$1" u="$2"
+      [ -s "$models/$f" ] && return 0
+      echo "preflight/agevision: fetching $f"
+      if ! curl -fL --retry 3 -o "$models/$f.part" "$u"; then
+        rm -f "$models/$f.part"
+        MISSING="$MISSING
+  - $f (download failed)"
+        return 0
+      fi
+      mv "$models/$f.part" "$models/$f"
+    }
+    require_model() { # <file> <how-to-get-it>
+      local f="$1" hint="$2"
+      [ -s "$models/$f" ] && return 0
+      MISSING="$MISSING
+  - $f ($hint)"
+    }
+    # Public models with known-good sources:
+${fetchLines}
+    # No canonical public source pinned by the operator:
+    require_model fas_v2_80x80.onnx "no public source pinned; set my.preflight.agevisionSources or place the MiniFASNet V2 ONNX manually"
+    require_model fas_v1se_80x80.onnx "no public source pinned; set my.preflight.agevisionSources or place the MiniFASNet V1SE ONNX manually"
+    # Gated on Hugging Face — license acceptance cannot be scripted:
+    require_model faceage_dino_fp32.onnx "gated: accept the license at huggingface.co/TrungTran/faceage_ClientScan, download, and place it in $models"
+    if [ -n "$MISSING" ]; then
+      echo "preflight/agevision: models still missing:$MISSING" >&2
+      echo "  The agevision sidecar will not start until they are present." >&2
+      exit 1
+    fi
+    echo "preflight/agevision: all required models present"
+  '';
+
+  waydroidFetch = pkgs.writeShellScript "preflight-waydroid-images" ''
+    set -euo pipefail
+    images="/var/lib/waydroid/images"
+    if [ -n "$(ls -A "$images" 2>/dev/null)" ]; then
+      echo "preflight/waydroid: images already present, skipping"
+      exit 0
+    fi
+    echo "preflight/waydroid: images absent, running waydroid init (headless OTA download)..."
+    ${lib.getExe config.virtualisation.waydroid.package} init
+    [ -n "$(ls -A "$images" 2>/dev/null)" ] || {
+      echo "preflight/waydroid: waydroid init completed but $images is still empty" >&2
+      exit 1
+    }
+    echo "preflight/waydroid: images installed"
+  '';
+in {
+  options.my.preflight = {
+    languagetoolNgrams = lib.mkEnableOption "downloading LanguageTool ngram data into ${ngramDir} (multi-GB per language, only runs when my.features.languagetool is on)";
+
+    ngramLanguages = lib.mkOption {
+      type = lib.types.listOf (lib.types.enum (lib.attrNames ngramUrls));
+      default = [ "en" ];
+      description = "Languages whose ngram archives preflight downloads. en alone is ~8.9G compressed.";
+    };
+
+    agevisionModels = lib.mkEnableOption "downloading the public agevision ONNX models (YuNet + operator-pinned sources) into the agevision models directory. The gated FaceAge model is never auto-fetched; the unit fails fast with instructions instead";
+
+    agevisionSources = lib.mkOption {
+      type = lib.types.attrsOf lib.types.str;
+      default = {
+        # Canonical OpenCV zoo YuNet (verified serving the exact
+        # yunet_2023mar.onnx the sidecar loads).
+        "yunet_2023mar.onnx" = "https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx";
+      };
+      description = "filename -> URL of public ONNX models to fetch. Extend with MiniFASNet V2/V1SE URLs if you have verified ones; unknown-but-required files are reported, never guessed.";
+    };
+
+    waydroidImages = lib.mkEnableOption "running headless `waydroid init` when /var/lib/waydroid/images is empty (only does anything when my.features.waydroid is on)";
+  };
+
+  config = lib.mkMerge [
+    (lib.mkIf (cfg.languagetoolNgrams && config.my.features.languagetool) {
+      systemd.services.preflight-lt-ngrams = {
+        description = "Preflight: fetch LanguageTool ngram data (skip-if-present)";
+        wantedBy = [ "multi-user.target" ];
+        # LanguageTool scans the languageModel dir lazily per checked
+        # language, so data landing after the JVM started is picked up
+        # without a restart.
+        after = [ "network-online.target" ];
+        wants = [ "network-online.target" ];
+        path = [ pkgs.curl pkgs.unzip pkgs.coreutils ];
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+          ExecStart = "${ngramFetch}";
+          TimeoutStartSec = "4h";
+        };
+      };
+    })
+
+    (lib.mkIf (cfg.agevisionModels && config.myPlatform.enable && config.myPlatform.ageVision.enable) {
+      systemd.services.preflight-agevision-models = {
+        description = "Preflight: fetch public agevision ONNX models (skip-if-present)";
+        wantedBy = [ "multi-user.target" ];
+        after = [ "network-online.target" ];
+        wants = [ "network-online.target" ];
+        path = [ pkgs.curl pkgs.coreutils ];
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+          ExecStart = "${agevisionFetch}";
+          TimeoutStartSec = "30min";
+          User = host.username;
+        };
+      };
+    })
+
+    (lib.mkIf (cfg.waydroidImages && config.my.features.waydroid) {
+      systemd.services.preflight-waydroid-images = {
+        description = "Preflight: headless waydroid init (skip-if-present)";
+        wantedBy = [ "multi-user.target" ];
+        after = [ "network-online.target" "waydroid-container.service" ];
+        wants = [ "network-online.target" ];
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+          ExecStart = "${waydroidFetch}";
+          TimeoutStartSec = "1h";
+        };
+      };
+    })
+  ];
+}
+
+================================================================================
 FILE: modules/remote-access.nix
 ================================================================================
 # ~/nixos/modules/remote-access.nix — Tailscale, and how the app is reached.
@@ -4436,9 +4915,12 @@ let
 in
 {
   options.hardware.vader3-pro = {
-    enable = lib.mkEnableOption "Flydigi Vader 3 Pro Bluetooth fix (Realtek BT + Xbox-compat + auto-reconnect)" // {
-      default = true;
-    };
+    # Default off: features.nix (my.features.vader3Pro, default false) drives
+    # this via `hardware.vader3-pro.enable = lib.mkDefault cfg.vader3Pro`
+    # (see modules/features.nix). An unconditional `default = true` here used
+    # to win over that mkDefault and enable the controller stack — plus its
+    # boot-time autoconnect retries — on machines that never owned one.
+    enable = lib.mkEnableOption "Flydigi Vader 3 Pro Bluetooth fix (Realtek BT + Xbox-compat + auto-reconnect)";
 
     mac = lib.mkOption {
       type = lib.types.str;
@@ -4852,7 +5334,11 @@ PYEOF
       read -r user
       [ -n "$user" ] || { echo "we-add: username required (paid app, anonymous fails)" >&2; exit 1; }
     fi
-    tmp=$(mktemp -d)
+    tmp="$HOME/.cache/wallpaper-engine/weadd-$id-$$"
+    mkdir -p "$tmp"
+    # NOTE: temp dir lives under $HOME, NOT /tmp: the nixpkgs steamcmd is a
+    # bubblewrap FHS env whose /tmp is a private mount — a fresh /tmp dir is
+    # invisible inside it ("Can't chdir to /tmp/...").
     trap 'rm -rf "$tmp"' EXIT
     echo "we-add: downloading $id via steamcmd (login $user; Guard code if asked)…"
     if ! steamcmd +force_install_dir "$tmp" +login "$user" +workshop_download_item 431960 "$id" +quit; then

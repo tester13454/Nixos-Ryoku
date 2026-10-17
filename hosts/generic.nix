@@ -5,9 +5,20 @@
 #
 # Setup helper: ./scripts/setup.sh <name> walks through the rest
 # (hardware file, provision-secrets.sh, tailscale up).
-{ lib, ... }:
+{ config, lib, ... }:
 {
   imports = [ ./hardware-generic.nix ];
+
+  # Fail-fast: the template cannot be built unchanged. setup.sh also checks,
+  # but an assertion here means even a direct `nixos-rebuild --flake .#generic`
+  # (or forgetting to copy the template at all) stops with instructions
+  # instead of producing a machine named after a placeholder.
+  assertions = [
+    {
+      assertion = config.ryoku.host.username != "CHANGE_ME";
+      message = "hosts/generic.nix: ryoku.host.username is still the CHANGE_ME placeholder — copy this file to hosts/<name>.nix and set a real user (or run scripts/setup.sh <name>).";
+    }
+  ];
 
   networking.hostName = "nixos";
   networking.domain = null;

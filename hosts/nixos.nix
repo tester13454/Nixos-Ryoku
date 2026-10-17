@@ -19,16 +19,40 @@
 
   myHost.cpuVendor = "amd";
 
-  # Must match this host's key in flake.nix nixosConfigurations.
-  programs.nixified.flakeAttr = "Dramatis";
-
-  # This machine owns the Vader 3 Pro (MAC in modules/vader3-pro.nix), so keep
-  # the fix stack on. Fresh hosts default to off (features.nix) — they opt in
-  # with `hardware.vader3-pro.enable = true;` plus their own MAC.
-  hardware.vader3-pro.enable = true;
+  # Feature selection is per-host (option defaults are all off; wiring in
+  # modules/features.nix). This is the full operator profile:
+  my.features = {
+    dramatis = false; # platform stack off while not in use
+    inference = false;
+    gaming = true;
+    steam = true;
+    obs = true;
+    moonlightSunshine = true;
+    languagetool = true;
+    wallpaperEngine = true;
+    # This machine owns the Vader 3 Pro (MAC default in modules/vader3-pro.nix
+    # — override `hardware.vader3-pro.mac` if the controller changes).
+    vader3Pro = true;
+    bedrock = true;
+    waydroid = true;
+    genymotion = true;
+    cobalt = true;
+    flatpak = true;
+    appImage = true;
+    cloudflareWarp = true;
+    tiktok = true;
+    studyos = false;
+    nixified = true;
+    # Off: the FightPlanner AppImage is not currently in ~/Downloads/aria2.
+    # Flip to true when it is back (home.nix pins the version).
+    fightplanner = false;
+  };
 
   # English ngram data is already on disk (15G, /var/lib/languagetool/ngrams/en)
   # so this runs as a skip-if-present no-op; it only matters if the dir is
   # ever wiped. See modules/preflight.nix.
   my.preflight.languagetoolNgrams = true;
+
+  # Must match this host's key in flake.nix nixosConfigurations.
+  programs.nixified.flakeAttr = "Dramatis";
 }

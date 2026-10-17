@@ -21,6 +21,22 @@
     [ (modulesPath + "/installer/scan/not-detected.nix")
     ];
 
+  # Fail-fast: placeholder UUIDs must never reach a real build. scripts/setup.sh
+  # replaces this file with generated output, but the assertion catches a
+  # hand-copied template before nixos-rebuild does something confusing.
+  assertions =
+    let
+      placeholderMounts = lib.filterAttrs
+        (_: fs: lib.hasInfix "CHANGE-ME" fs.device)
+        config.fileSystems;
+    in
+    [
+      {
+        assertion = placeholderMounts == { };
+        message = "hosts/hardware-generic.nix: placeholder disk UUIDs still present for ${lib.concatStringsSep ", " (lib.attrNames placeholderMounts)} — generate a real hardware file with scripts/setup.sh or nixos-generate-config.";
+      }
+    ];
+
   boot.initrd.availableKernelModules = [ "xhci_pci" "ahci" "nvme" "usbhid" "usb_storage" "sd_mod" ];
   boot.initrd.kernelModules = [ ];
   # AMD example. Intel machines: [ "kvm-intel" ] (setup.sh fixes this up

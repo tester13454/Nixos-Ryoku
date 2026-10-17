@@ -6,7 +6,8 @@
     # ./hardware-configuration.nix is this machine's generated file, imported
     # from hosts/nixos.nix. Fresh hosts get theirs from scripts/setup.sh
     # (nixos-generate-config) — never copy UUIDs between machines.
-    ./features.nix
+    # Feature selection is also per-host: hosts/<name>.nix sets my.features.*.
+    # Option definitions + feature->module wiring live in modules/features.nix.
     ./pins.nix
     ./modules
   ];
@@ -243,5 +244,15 @@
         };
       };
     };
+  };
+
+  # Runtime mount guards: a mount declared in fileSystems is not proof it
+  # actually mounted (unplugged data disk, nofail). nixpkgs' scrub template
+  # already RequiresMountsFor=%f (hard failure); this turns that into a clean
+  # skip, and skips the whole btrbk run when its backup target is gone rather
+  # than erroring daily into the journal.
+  systemd.services."btrfs-scrub@".unitConfig.ConditionPathIsMountPoint = "%f";
+  systemd.services.btrbk-btrbk = lib.mkIf (config.fileSystems ? "/mnt/data") {
+    unitConfig.ConditionPathIsMountPoint = "/mnt/data";
   };
 }
