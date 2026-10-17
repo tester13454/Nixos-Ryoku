@@ -2,13 +2,14 @@
 # and may be overwritten by future invocations.  Please make changes to
 # /etc/nixos/configuration.nix instead.
 #
-# Verified disk layout (checked against lsblk/findmnt 2026-10-17):
-#   nvme1n1p1  2ec55e18  btrfs  /  @nix  @swap  @snapshots
-#                                   (F2FS->btrfs migration of 2026-10-13 done:
-#                                    /, /nix, /swap, /.snapshots all btrfs here)
-#   nvme1n1p6  aa5b4cff  btrfs  /home @home, and /home-snapshots @snapshots
-#   nvme0n1p1  B53D-10AE  vfat  /boot
-#   nvme0n1p2  1b21075a  btrfs  /mnt/data @data (present and mounted)
+# Verified disk layout (checked against lsblk/findmnt 2026-10-17; the dump
+# script scrubs device names and UUIDs, so this comment needs no redaction):
+#   nvme1n1p1  btrfs  /  @nix  @swap  @snapshots
+#                          (F2FS->btrfs migration of 2026-10-13 done:
+#                           /, /nix, /swap, /.snapshots all btrfs here)
+#   nvme1n1p6  btrfs  /home @home, and /home-snapshots @snapshots
+#   nvme0n1p1  vfat   /boot
+#   nvme0n1p2  btrfs  /mnt/data @data (present and mounted)
 #
 # Snapshot separation: /.snapshots (of /) lives on nvme1n1p1 and
 # /home-snapshots (of /home) lives on nvme1n1p6 — different partitions,

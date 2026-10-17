@@ -24,6 +24,7 @@ sanitize() {
     -e 's#/dev/disk/by-(uuid|id)/[^"]+#/dev/disk/by-\1/<id>#g' \
     -e 's|\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b|<uuid>|g' \
     -e 's|\b[0-9A-F]{4}-[0-9A-F]{4}\b|<uuid>|g' \
+    -e 's|\b[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}\b|<mac>|g' \
     -e 's#\b(nvme[0-9]+n[0-9]+(p[0-9]+)?|sd[a-z]+[0-9]*|vd[a-z]+[0-9]*|hd[a-z]+[0-9]+|mmcblk[0-9]+(p[0-9]+)?)\b#<device>#g'
 }
 
@@ -32,7 +33,7 @@ sanitize() {
   echo " NixOS config dump"
   echo " generated: $(date -u '+%Y-%m-%d %H:%M UTC')"
   echo " files: ${#FILES[@]} (.nix only)"
-  echo " scrubbed: <user> = username, <uuid>/<id> = disk ids, <device> = block devs"
+  echo " scrubbed: <user> = username, <uuid>/<id> = disk ids, <device> = block devs, <mac> = hardware addresses"
   echo "================================================================================"
   echo
   echo "CONTENTS:"

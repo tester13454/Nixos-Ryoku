@@ -1,68 +1,73 @@
 ================================================================================
  NixOS config dump
- generated: 2026-10-17 06:26 UTC
- files: 57 (.nix only)
- scrubbed: <user> = username, <uuid>/<id> = disk ids, <device> = block devs
+ generated: 2026-10-17 21:59 UTC
+ files: 62 (.nix only)
+ scrubbed: <user> = username, <uuid>/<id> = disk ids, <device> = block devs, <mac> = hardware addresses
 ================================================================================
 
 CONTENTS:
   1. aria2.nix
   2. configuration.nix
-  3. features.nix
-  4. flake.nix
-  5. hardware-configuration.nix
-  6. home.nix
-  7. hosts/generic.nix
-  8. hosts/hardware-generic.nix
-  9. hosts/nixos.nix
- 10. modules/age-serve.nix
- 11. modules/agevision.nix
- 12. modules/appimage.nix
- 13. modules/bedrock.nix
- 14. modules/cloudflare-warp.nix
- 15. modules/cobalt.nix
- 16. modules/default.nix
- 17. modules/dramatis-web.nix
- 18. modules/features.nix
- 19. modules/feature-stack-shutdown.nix
- 20. modules/flatpak.nix
- 21. modules/gaming.nix
- 22. modules/genymotion.nix
- 23. modules/host-identity.nix
- 24. modules/inference-load.nix
- 25. modules/inference.nix
- 26. modules/languagetool.nix
- 27. modules/moonlight-sunshine.nix
- 28. modules/nixified.nix
- 29. modules/obs.nix
- 30. modules/platform-anubis.nix
- 31. modules/platform.nix
- 32. modules/preflight.nix
- 33. modules/remote-access.nix
- 34. modules/vader3-pro.nix
- 35. modules/wallpaper-engine.nix
- 36. modules/waydroid-extras.nix
- 37. modules/waydroid.nix
- 38. packages.nix
- 39. pins-lock.nix
- 40. pins/mesa-glibc.nix
- 41. pins.nix
- 42. pkgs/charplatform-memory-worker-dev/default.nix
- 43. pkgs/charplatform-server/default.nix
- 44. pkgs/charplatform-server-dev/default.nix
- 45. pkgs/check-updates/default.nix
- 46. pkgs/genymotion/genymotion.nix
- 47. pkgs/hid-vader3/default.nix
- 48. pkgs/llama-cpp-decision/default.nix
- 49. pkgs/llama-cpp/default.nix
- 50. pkgs/nixified/default.nix
- 51. pkgs/onnxruntime-rocm-prebuilt/default.nix
- 52. pkgs/opencode/default.nix
- 53. pkgs/pins/default.nix
- 54. pkgs/ryogami-we/default.nix
- 55. pkgs/tiktok-desktop/default.nix
- 56. pkgs/tt-offline/default.nix
- 57. ryoku.nix
+  3. flake.nix
+  4. home.nix
+  5. hosts/generic-hardware.nix
+  6. hosts/generic.nix
+  7. hosts/nixos-hardware.nix
+  8. hosts/nixos.nix
+  9. modules/age-serve.nix
+ 10. modules/agevision.nix
+ 11. modules/appimage.nix
+ 12. modules/bedrock.nix
+ 13. modules/cloudflare-warp.nix
+ 14. modules/cobalt.nix
+ 15. modules/dramatis-web.nix
+ 16. modules/features.nix
+ 17. modules/feature-stack-shutdown.nix
+ 18. modules/flatpak.nix
+ 19. modules/gaming.nix
+ 20. modules/genymotion.nix
+ 21. modules/host-identity.nix
+ 22. modules/inference-load.nix
+ 23. modules/inference.nix
+ 24. modules/languagetool.nix
+ 25. modules/moonlight-sunshine.nix
+ 26. modules/nixified.nix
+ 27. modules/obs.nix
+ 28. modules/platform-anubis.nix
+ 29. modules/platform.nix
+ 30. modules/preflight.nix
+ 31. modules/remote-access.nix
+ 32. modules/vader3-pro.nix
+ 33. modules/wallpaper-engine.nix
+ 34. modules/waydroid-extras.nix
+ 35. modules/waydroid.nix
+ 36. packages.nix
+ 37. parts/hosts.nix
+ 38. parts/overlay.nix
+ 39. parts/packages.nix
+ 40. parts/parts.nix
+ 41. pins/hyprland-elf-wrapper.nix
+ 42. pins-lock.nix
+ 43. pins/mesa-glibc.nix
+ 44. pins.nix
+ 45. pkgs/charplatform-memory-worker-dev/default.nix
+ 46. pkgs/charplatform-server/default.nix
+ 47. pkgs/charplatform-server-dev/default.nix
+ 48. pkgs/check-updates/default.nix
+ 49. pkgs/default.nix
+ 50. pkgs/fixes.nix
+ 51. pkgs/genymotion/genymotion.nix
+ 52. pkgs/hid-vader3/default.nix
+ 53. pkgs/llama-cpp-decision/default.nix
+ 54. pkgs/llama-cpp/default.nix
+ 55. pkgs/nixified/default.nix
+ 56. pkgs/onnxruntime-rocm-prebuilt/default.nix
+ 57. pkgs/opencode/default.nix
+ 58. pkgs/pins/default.nix
+ 59. pkgs/ryogami-we/default.nix
+ 60. pkgs/tiktok-desktop/default.nix
+ 61. pkgs/tt-offline/default.nix
+ 62. ryoku.nix
 
 
 ================================================================================
@@ -135,7 +140,12 @@ in
       enable-rpc = true;
       rpc-listen-all = false;
       rpc-listen-port = 6800;
-      rpc-allow-origin-all = true;
+      # No browser client uses this RPC (only local tooling + the secret),
+      # so cross-origin browser requests are denied outright — rpc-secret
+      # stays the auth for local clients. If you ever add a web UI (e.g.
+      # aria-ng), it must be served from an allowed origin or this flips
+      # back to true deliberately.
+      rpc-allow-origin-all = false;
       enable-dht = true;
       dht-listen-port = 6881;
       listen-port = 6881;
@@ -181,13 +191,15 @@ FILE: configuration.nix
 
 {
   imports = [
-    # NOTE: the hardware file is per-host (hosts/<name>.nix imports its own).
-    # ./hardware-configuration.nix is this machine's generated file, imported
-    # from hosts/nixos.nix. Fresh hosts get theirs from scripts/setup.sh
-    # (nixos-generate-config) — never copy UUIDs between machines.
-    ./features.nix
+    # NOTE: the hardware file is per-host (hosts/<name>.nix imports its own
+    # <name>-hardware.nix). Feature selection is also per-host
+    # (hosts/<name>.nix sets my.features.*); option definitions + wiring
+    # live in modules/features.nix.
     ./pins.nix
-    ./modules
+    # Dendritic: every .nix file under modules/ is auto-imported — drop a
+    # feature file in, `git add` it, switch. (Untracked files are invisible
+    # to flake evaluation, same rule the pins registry lives by.)
+    (inputs.import-tree ./modules)
   ];
 
   myPlatform.linkvertise.apiKeyFile = "/etc/secrets/platform-lv-api-key";
@@ -423,32 +435,15 @@ FILE: configuration.nix
       };
     };
   };
-}
 
-================================================================================
-FILE: features.nix
-================================================================================
-{
-  my.features = {
-    dramatis = false;
-    inference = false;
-    gaming = true;
-    steam = true;
-    obs = true;
-    moonlightSunshine = true;
-    languagetool = true;
-    wallpaperEngine = true;
-    vader3Pro = false;
-    bedrock = true;
-    waydroid = true;
-    genymotion = true;
-    cobalt = true;
-    flatpak = true;
-    appImage = true;
-    cloudflareWarp = true;
-    tiktok = true;
-    studyos = false;
-    nixified = true;
+  # Runtime mount guards: a mount declared in fileSystems is not proof it
+  # actually mounted (unplugged data disk, nofail). nixpkgs' scrub template
+  # already RequiresMountsFor=%f (hard failure); this turns that into a clean
+  # skip, and skips the whole btrbk run when its backup target is gone rather
+  # than erroring daily into the journal.
+  systemd.services."btrfs-scrub@".unitConfig.ConditionPathIsMountPoint = "%f";
+  systemd.services.btrbk-btrbk = lib.mkIf (config.fileSystems ? "/mnt/data") {
+    unitConfig.ConditionPathIsMountPoint = "/mnt/data";
   };
 }
 
@@ -481,200 +476,21 @@ FILE: flake.nix
       url = "github:Wyze3306/BedrockOnLinux";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    # Dendritic substrate: flake-parts renders the flake schema from module
+    # options; import-tree discovers the parts/ modules below (and the
+    # modules/, hosts/, pins/ trees they wire). Pin import-tree to signed
+    # releases — it is a single pure-builtins default.nix.
+    flake-parts.url = "github:hercules-ci/flake-parts";
+    import-tree.url = "github:denful/import-tree/v0.3.0";
   };
 
-  outputs = { self, nixpkgs, ryoku, ryoku-nixpkgs, hermes-agent, nur, home-manager, llm-agents, bedrock-on-linux, ... }@inputs:
-    {
-      # `nix build .#tt-offline` — standalone package (also exposed as pkgs.tt-offline)
-      packages.x86_64-linux.tt-offline =
-        nixpkgs.legacyPackages.x86_64-linux.callPackage ./pkgs/tt-offline { };
-      packages.x86_64-linux.charplatform-server-dev =
-        nixpkgs.legacyPackages.x86_64-linux.callPackage ./pkgs/charplatform-server-dev { };
-      packages.x86_64-linux.charplatform-memory-worker-dev =
-        nixpkgs.legacyPackages.x86_64-linux.callPackage ./pkgs/charplatform-memory-worker-dev { };
-      packages.x86_64-linux.nixified =
-        nixpkgs.legacyPackages.x86_64-linux.callPackage ./pkgs/nixified { };
-      packages.x86_64-linux.opencode =
-        nixpkgs.legacyPackages.x86_64-linux.callPackage ./pkgs/opencode { };
-      # Multi-host helper: each hosts/<name>.nix is a thin per-machine
-      # override on top of the shared ./configuration.nix base.
-      # Add a new machine by copying hosts/generic.nix to hosts/<name>.nix
-      # and adding it to the list below — no other file needs editing.
-      # `nixos` stays the default for backwards compat (apply.sh, pins toolkit).
-      nixosConfigurations =
-        let
-          mkHost = hostFile: nixpkgs.lib.nixosSystem {
-            system = "x86_64-linux";
-
-            #Pass inputs down to other modules
-            specialArgs = { inherit inputs; };
-
-            modules = [
-              ryoku.nixosModules.default
-              ./ryoku.nix
-              ./configuration.nix
-              hostFile
-          hermes-agent.nixosModules.default
-          nur.modules.nixos.default
-          # Custom overlay — exposes ./pkgs/*.nix as pkgs.<name> (like NUR does for helium)
-          # Usage in packages.nix/home.nix: just add `tiktok-desktop` to home.packages
-          {
-            nixpkgs.overlays = [
-              (final: prev: {
-                tiktok-desktop = final.callPackage ./pkgs/tiktok-desktop {};
-                charplatform-server = final.callPackage ./pkgs/charplatform-server {};
-                charplatform-server-dev = final.callPackage ./pkgs/charplatform-server-dev {};
-                charplatform-memory-worker-dev = final.callPackage ./pkgs/charplatform-memory-worker-dev {};
-                tt-offline = final.callPackage ./pkgs/tt-offline {};
-                nixified = final.callPackage ./pkgs/nixified {};
-                pins = final.callPackage ./pkgs/pins {};
-                check-updates = final.callPackage ./pkgs/check-updates {};
-                opencode = final.callPackage ./pkgs/opencode {};
-                # Prebuilt ONNX Runtime w/ AMD MIGraphX EP. nixpkgs' own
-                # `rocmSupport = true` has no binary-cache substitute, so it
-                # means a multi-hour local onnxruntime compile. This wraps AMD's
-                # official prebuilt instead. Used by modules/obs.nix.
-                onnxruntime-rocm-prebuilt = final.callPackage ./pkgs/onnxruntime-rocm-prebuilt {};
-                # llama.cpp v0.5.0 for the platform's embedding + rerank sidecar.
-                # nixpkgs pins v0.4.1, which has no /v1/rerank. See the file
-                # header for why decision models need a separate derivation.
-                llama-cpp-050 = final.callPackage ./pkgs/llama-cpp { };
-                llama-cpp-decision = final.callPackage ./pkgs/llama-cpp-decision { };
-                freebuff = inputs.llm-agents.packages.${prev.stdenv.hostPlatform.system}.freebuff;
-                # Fix genymotion 3.8.0 URL 403 — use local 3.10.0 derivation (upstream .bin removed)
-                genymotion = final.callPackage ./pkgs/genymotion/genymotion.nix {};
-                # Fix 2026-10-02: lazarus' postInstall strips build-time `-rpath` flags out
-                # of $NIX_LDFLAGS with sed, leaving a leading/trailing space behind; the new
-                # wrapProgram PATH-segment validation then rejects it and lazarus-qt6 (build
-                # dep of goverlay, modules/gaming.nix) dies with:
-                #   #error --prefix NIX_LDFLAGS would introduce an empty PATH-like segment
-                # Local copy of upstream fix d02c4b3 ("lazarus: fix build") — remove once
-                # nixos-unstable contains that commit.
-                lazarus-qt6 = prev.lazarus-qt6.overrideAttrs (old: {
-                  postInstall =
-                    assert prev.lib.hasInfix "| sed -re 's/-rpath [^ ]+//g'" old.postInstall;
-                    builtins.replaceStrings
-                      [ "| sed -re 's/-rpath [^ ]+//g'" ]
-                      [ "| sed -re 's/-rpath [^ ]+//g' | sed -re 's/(^ *| *$)//g;'" ]
-                      old.postInstall;
-                });
-                # Fix 2026-09-17: upstream microsoft/playwright-python re-tagged v1.63.0,
-                # so nixpkgs pin sha256-DHMX... no longer matches (got sha256-RwIn...).
-                # Override src until upstream nixpkgs fixes the hash.
-                pythonPackagesExtensions = prev.pythonPackagesExtensions ++ [
-                  (py-final: py-prev: {
-                    playwright = py-prev.playwright.overrideAttrs (_old: {
-                      src = prev.fetchFromGitHub {
-                        owner = "microsoft";
-                        repo = "playwright-python";
-                        tag = "v1.63.0";
-                        hash = "sha256-RwIn+0EcHnStjORVFmT7gp4bGjl+qer1FgtI3+aPF2w=";
-                      };
-                    });
-                  })
-                ];
-              })
-            ];
-          }
-          home-manager.nixosModules.home-manager
-          {
-            home-manager.useGlobalPkgs = true;
-            home-manager.useUserPackages = true;
-            home-manager.backupFileExtension = "hm-backup";
-            home-manager.extraSpecialArgs = { inherit inputs; };
-          }
-          ];
-        };
-        in
-        {
-          nixos = mkHost ./hosts/nixos.nix;
-          # Same operator machine under its hostname; hosts/nixos.nix sets
-          # programs.nixified.flakeAttr = "Dramatis", while the pins toolkit
-          # defaults to "nixos" (NIXIFIED_FLAKE) — both attrs must exist.
-          Dramatis = mkHost ./hosts/nixos.nix;
-          generic = mkHost ./hosts/generic.nix;
-        };
-    };
-}
-================================================================================
-FILE: hardware-configuration.nix
-================================================================================
-# Do not modify this file!  It was generated by ‘nixos-generate-config’
-# and may be overwritten by future invocations.  Please make changes
-# to /etc/nixos/configuration.nix instead.
-#
-# F2FS -> Btrfs migration (2026-10-13):
-#   /        = btrfs (<device>) subvol=@       (was f2fs <device>)
-#   /nix     = btrfs subvol=@nix
-#   /swap    = btrfs subvol=@swap (nodatacow, hosts 16G swapfile)
-#   /home    = still f2fs (<device>) until phase 3, then btrfs on <device>
-#   /mnt/data= removed for now; becomes btrfs on <device> in phase 4
-{ config, lib, pkgs, modulesPath, ... }:
-
-{
-  imports =
-    [ (modulesPath + "/installer/scan/not-detected.nix")
-    ];
-
-  boot.initrd.availableKernelModules = [ "xhci_pci" "ahci" "nvme" "usbhid" "usb_storage" "sd_mod" "btrfs" ];
-  boot.initrd.kernelModules = [ ];
-  boot.kernelModules = [ "kvm-amd" ];
-  boot.extraModulePackages = [ ];
-
-  fileSystems."/" =
-    { device = "/dev/disk/by-uuid/<id>";
-      fsType = "btrfs";
-      options = [ "subvol=@" "compress=zstd:3" "noatime" ];
-      neededForBoot = true;
-    };
-
-  fileSystems."/nix" =
-    { device = "/dev/disk/by-uuid/<id>";
-      fsType = "btrfs";
-      options = [ "subvol=@nix" "compress=zstd:3" "noatime" ];
-      neededForBoot = true;
-    };
-
-  fileSystems."/swap" =
-    { device = "/dev/disk/by-uuid/<id>";
-      fsType = "btrfs";
-      options = [ "subvol=@swap" "nodatacow" "noatime" ];
-    };
-
-  fileSystems."/.snapshots" =
-    { device = "/dev/disk/by-uuid/<id>";
-      fsType = "btrfs";
-      options = [ "subvol=@snapshots" "noatime" ];
-    };
-
-  fileSystems."/boot" =
-    { device = "/dev/disk/by-uuid/<id>";
-      fsType = "vfat";
-      options = [ "fmask=0022" "dmask=0022" ];
-    };
-
-  fileSystems."/home" =
-    { device = "/dev/disk/by-uuid/<id>";
-      fsType = "btrfs";
-      options = [ "subvol=@home" "compress=zstd:3" "noatime" ];
-    };
-
-  fileSystems."/home-snapshots" =
-    { device = "/dev/disk/by-uuid/<id>";
-      fsType = "btrfs";
-      options = [ "subvol=@snapshots" "noatime" ];
-    };
-
-  fileSystems."/mnt/data" =
-    { device = "/dev/disk/by-uuid/<id>";
-      fsType = "btrfs";
-      options = [ "subvol=@data" "compress=zstd:3" "noatime" "nofail" "x-gvfs-show" ];
-    };
-
-  swapDevices = [ ];
-
-  nixpkgs.hostPlatform = lib.mkDefault "x86_64-linux";
-  hardware.cpu.amd.updateMicrocode = lib.mkDefault config.hardware.enableRedistributableFirmware;
+  # Every non-entry-point .nix file under parts/ is a flake-parts module,
+  # auto-imported (dendritic pattern; see docs/ONBOARDING.md). The tree is
+  # only as visible as git makes it: new part files must be `git add`-ed
+  # before they evaluate.
+  outputs = inputs:
+    inputs.flake-parts.lib.mkFlake { inherit inputs; }
+      (inputs.import-tree ./parts);
 }
 
 ================================================================================
@@ -719,11 +535,13 @@ in
   # The AppImage itself stays in place (379MB, not copied into /nix/store);
   # Home Manager installs the .desktop entry + icon so it shows up in Hyprland launchers.
   # Requires programs.appimage.enable + binfmt (already set in configuration.nix).
-  # Gated on the file existing at eval time so a fresh machine without the
-  # manually-placed AppImage gets no dead launcher entry (and no eval surprise
-  # once it is dropped into Downloads/aria2 and HM is re-switched).
-  xdg.desktopEntries.fightplanner = lib.mkIf
-    (builtins.pathExists "${config.home.homeDirectory}/Downloads/aria2/FightPlanner-4.0.0-beta.13-linux-x86_64.AppImage") {
+  #
+  # Gated on an explicit feature flag (my.features.fightplanner, hosts/<name>.nix)
+  # rather than an eval-time builtins.pathExists on the AppImage: eval must not
+  # depend on live filesystem state, or the same flake evaluates differently
+  # between machines and invocations. Flip the flag on once the AppImage is in
+  # ~/Downloads/aria2; the entry points at the file by version.
+  xdg.desktopEntries.fightplanner = lib.mkIf osConfig.my.features.fightplanner {
     name = "FightPlanner";
     comment = "FightPlanner 4.0 - Your Ultimate Mod Manager";
     exec = "${config.home.homeDirectory}/Downloads/aria2/FightPlanner-4.0.0-beta.13-linux-x86_64.AppImage --no-sandbox %U";
@@ -872,65 +690,19 @@ in
   };
 }
 ================================================================================
-FILE: hosts/generic.nix
-================================================================================
-# Template for a new machine. Copy to hosts/<name>.nix, edit the three
-# values below, regenerate the hardware file, and add the host to
-# nixosConfigurations in flake.nix:
-#   <name> = mkHost ./hosts/<name>.nix;
-#
-# Setup helper: ./scripts/setup.sh <name> walks through the rest
-# (hardware file, provision-secrets.sh, tailscale up).
-{ lib, ... }:
-{
-  imports = [ ./hardware-generic.nix ];
-
-  networking.hostName = "nixos";
-  networking.domain = null;
-
-  # Primary user on this machine. Home directory defaults to /home/<username>
-  # (see modules/host-identity.nix); override ryoku.host.homeDirectory too
-  # if your homes live elsewhere.
-  ryoku.host.username = "CHANGE_ME";
-
-  # Private operator checkout (mystuff builds from local source) vs public
-  # install (signed release tarballs from configuration.nix myPlatform.release).
-  # Fresh / redistributed machines must keep this false.
-  myPlatform.usePrivateSource = false;
-
-  # Public origin(s) of the web client, for CORS. Empty = loopback only.
-  # Your tailnet MagicDNS goes here once `tailscale status` gives it to you,
-  # e.g. [ "https://myhost.tail123.ts.net" ]. See docs/ONBOARDING.md.
-  myPlatform.corsOrigins = [ ];
-
-  # CPU vendor selects the right microcode + KVM module. Pick "amd" or "intel".
-  myHost.cpuVendor = "amd";
-
-  # Opt-in asset downloads (modules/preflight.nix) — all default-off because
-  # they are multi-GB. Uncomment what you want:
-  # my.preflight.languagetoolNgrams = true;   # en is ~8.9G compressed
-  # my.preflight.agevisionModels = true;      # public ONNXs; gated FaceAge stays manual
-  # my.preflight.waydroidImages = true;       # headless `waydroid init`
-
-  # No btrfs @swap subvolume on a fresh disk until you create one
-  # (see hosts/hardware-generic.nix header). Until then, zram covers swap.
-  # Delete this line once /swap/swapfile exists.
-  swapDevices = lib.mkForce [ ];
-
-  # Must match this host's key in flake.nix nixosConfigurations.
-  programs.nixified.flakeAttr = "generic";
-}
-
-================================================================================
-FILE: hosts/hardware-generic.nix
+FILE: hosts/generic-hardware.nix
 ================================================================================
 # Template hardware file for a new machine. DO NOT USE AS-IS: every
 # /dev/disk/by-uuid below is a placeholder. Generate the real one with:
 #
 #   sudo nixos-generate-config --show-hardware-config > hosts/<name>-hardware.nix
 #
-# then point hosts/<name>.nix at it (replace the ./hardware-generic.nix
+# then point hosts/<name>.nix at it (replace the ./generic-hardware.nix
 # import). scripts/setup.sh does both steps for you.
+#
+# The *-hardware.nix suffix is the discovery convention: parts/hosts.nix
+# auto-discovers every OTHER hosts/*.nix as a machine and skips files
+# matching *-hardware.nix.
 #
 # Layout notes (must match configuration.nix assumptions, or override them
 # in hosts/<name>.nix):
@@ -945,6 +717,22 @@ FILE: hosts/hardware-generic.nix
 {
   imports =
     [ (modulesPath + "/installer/scan/not-detected.nix")
+    ];
+
+  # Fail-fast: placeholder UUIDs must never reach a real build. scripts/setup.sh
+  # replaces this file with generated output, but the assertion catches a
+  # hand-copied template before nixos-rebuild does something confusing.
+  assertions =
+    let
+      placeholderMounts = lib.filterAttrs
+        (_: fs: lib.hasInfix "CHANGE-ME" fs.device)
+        config.fileSystems;
+    in
+    [
+      {
+        assertion = placeholderMounts == { };
+        message = "hosts/hardware-generic.nix: placeholder disk UUIDs still present for ${lib.concatStringsSep ", " (lib.attrNames placeholderMounts)} — generate a real hardware file with scripts/setup.sh or nixos-generate-config.";
+      }
     ];
 
   boot.initrd.availableKernelModules = [ "xhci_pci" "ahci" "nvme" "usbhid" "usb_storage" "sd_mod" ];
@@ -1012,6 +800,158 @@ FILE: hosts/hardware-generic.nix
 }
 
 ================================================================================
+FILE: hosts/generic.nix
+================================================================================
+# Template for a new machine. Copy to hosts/<name>.nix, edit the three
+# values below, regenerate the hardware file, and add the host to
+# nixosConfigurations in flake.nix:
+#   <name> = mkHost ./hosts/<name>.nix;
+#
+# Setup helper: ./scripts/setup.sh <name> walks through the rest
+# (hardware file, provision-secrets.sh, tailscale up).
+{ config, lib, ... }:
+{
+  imports = [ ./generic-hardware.nix ];
+
+  # Fail-fast: the template cannot be built unchanged. setup.sh also checks,
+  # but an assertion here means even a direct `nixos-rebuild --flake .#generic`
+  # (or forgetting to copy the template at all) stops with instructions
+  # instead of producing a machine named after a placeholder.
+  assertions = [
+    {
+      assertion = config.ryoku.host.username != "CHANGE_ME";
+      message = "hosts/generic.nix: ryoku.host.username is still the CHANGE_ME placeholder — copy this file to hosts/<name>.nix and set a real user (or run scripts/setup.sh <name>).";
+    }
+  ];
+
+  networking.hostName = "nixos";
+  networking.domain = null;
+
+  # Primary user on this machine. Home directory defaults to /home/<username>
+  # (see modules/host-identity.nix); override ryoku.host.homeDirectory too
+  # if your homes live elsewhere.
+  ryoku.host.username = "CHANGE_ME";
+
+  # Private operator checkout (mystuff builds from local source) vs public
+  # install (signed release tarballs from configuration.nix myPlatform.release).
+  # Fresh / redistributed machines must keep this false.
+  myPlatform.usePrivateSource = false;
+
+  # Public origin(s) of the web client, for CORS. Empty = loopback only.
+  # Your tailnet MagicDNS goes here once `tailscale status` gives it to you,
+  # e.g. [ "https://myhost.tail123.ts.net" ]. See docs/ONBOARDING.md.
+  myPlatform.corsOrigins = [ ];
+
+  # CPU vendor selects the right microcode + KVM module. Pick "amd" or "intel".
+  myHost.cpuVendor = "amd";
+
+  # Feature selection is per-host; every flag defaults to OFF
+  # (modules/features.nix). This template enables only the management
+  # helper — opt into the desktop stack (gaming/waydroid/genymotion/...)
+  # by flipping the flags you want here.
+  my.features.nixified = true;
+
+  # Opt-in asset downloads (modules/preflight.nix) — all default-off because
+  # they are multi-GB. Uncomment what you want:
+  # my.preflight.languagetoolNgrams = true;   # en is ~8.9G compressed
+  # my.preflight.agevisionModels = true;      # public ONNXs; gated FaceAge stays manual
+  # my.preflight.waydroidImages = true;       # headless `waydroid init`
+
+  # No btrfs @swap subvolume on a fresh disk until you create one
+  # (see hosts/generic-hardware.nix header). Until then, zram covers swap.
+  # Delete this line once /swap/swapfile exists.
+  swapDevices = lib.mkForce [ ];
+}
+
+================================================================================
+FILE: hosts/nixos-hardware.nix
+================================================================================
+# Do not modify this file!  It was generated by ‘nixos-generate-config’
+# and may be overwritten by future invocations.  Please make changes to
+# /etc/nixos/configuration.nix instead.
+#
+# Verified disk layout (checked against lsblk/findmnt 2026-10-17; the dump
+# script scrubs device names and UUIDs, so this comment needs no redaction):
+#   <device>  btrfs  /  @nix  @swap  @snapshots
+#                          (F2FS->btrfs migration of 2026-10-13 done:
+#                           /, /nix, /swap, /.snapshots all btrfs here)
+#   <device>  btrfs  /home @home, and /home-snapshots @snapshots
+#   <device>  vfat   /boot
+#   <device>  btrfs  /mnt/data @data (present and mounted)
+#
+# Snapshot separation: /.snapshots (of /) lives on <device> and
+# /home-snapshots (of /home) lives on <device> — different partitions,
+# each with its own @snapshots subvolume, so the two btrbk snapshot sets
+# are genuinely independent and cannot interfere or share space.
+{ config, lib, pkgs, modulesPath, ... }:
+
+{
+  imports =
+    [ (modulesPath + "/installer/scan/not-detected.nix")
+    ];
+
+  boot.initrd.availableKernelModules = [ "xhci_pci" "ahci" "nvme" "usbhid" "usb_storage" "sd_mod" "btrfs" ];
+  boot.initrd.kernelModules = [ ];
+  boot.kernelModules = [ "kvm-amd" ];
+  boot.extraModulePackages = [ ];
+
+  fileSystems."/" =
+    { device = "/dev/disk/by-uuid/<id>";
+      fsType = "btrfs";
+      options = [ "subvol=@" "compress=zstd:3" "noatime" ];
+      neededForBoot = true;
+    };
+
+  fileSystems."/nix" =
+    { device = "/dev/disk/by-uuid/<id>";
+      fsType = "btrfs";
+      options = [ "subvol=@nix" "compress=zstd:3" "noatime" ];
+      neededForBoot = true;
+    };
+
+  fileSystems."/swap" =
+    { device = "/dev/disk/by-uuid/<id>";
+      fsType = "btrfs";
+      options = [ "subvol=@swap" "nodatacow" "noatime" ];
+    };
+
+  fileSystems."/.snapshots" =
+    { device = "/dev/disk/by-uuid/<id>";
+      fsType = "btrfs";
+      options = [ "subvol=@snapshots" "noatime" ];
+    };
+
+  fileSystems."/boot" =
+    { device = "/dev/disk/by-uuid/<id>";
+      fsType = "vfat";
+      options = [ "fmask=0022" "dmask=0022" ];
+    };
+
+  fileSystems."/home" =
+    { device = "/dev/disk/by-uuid/<id>";
+      fsType = "btrfs";
+      options = [ "subvol=@home" "compress=zstd:3" "noatime" ];
+    };
+
+  fileSystems."/home-snapshots" =
+    { device = "/dev/disk/by-uuid/<id>";
+      fsType = "btrfs";
+      options = [ "subvol=@snapshots" "noatime" ];
+    };
+
+  fileSystems."/mnt/data" =
+    { device = "/dev/disk/by-uuid/<id>";
+      fsType = "btrfs";
+      options = [ "subvol=@data" "compress=zstd:3" "noatime" "nofail" "x-gvfs-show" ];
+    };
+
+  swapDevices = [ ];
+
+  nixpkgs.hostPlatform = lib.mkDefault "x86_64-linux";
+  hardware.cpu.amd.updateMicrocode = lib.mkDefault config.hardware.enableRedistributableFirmware;
+}
+
+================================================================================
 FILE: hosts/nixos.nix
 ================================================================================
 # Operator machine (user "<user>", hostname "Dramatis"; flake attrs `nixos` and
@@ -1019,7 +959,7 @@ FILE: hosts/nixos.nix
 # Shared defaults live in configuration.nix; only machine-specific
 # identity lives here so new hosts can be added without touching it.
 {
-  imports = [ ../hardware-configuration.nix ];
+  imports = [ ./nixos-hardware.nix ];
 
   networking.hostName = "Dramatis";
   networking.domain = null;
@@ -1035,18 +975,44 @@ FILE: hosts/nixos.nix
 
   myHost.cpuVendor = "amd";
 
-  # Must match this host's key in flake.nix nixosConfigurations.
-  programs.nixified.flakeAttr = "Dramatis";
-
-  # This machine owns the Vader 3 Pro (MAC in modules/vader3-pro.nix), so keep
-  # the fix stack on. Fresh hosts default to off (features.nix) — they opt in
-  # with `hardware.vader3-pro.enable = true;` plus their own MAC.
-  hardware.vader3-pro.enable = true;
+  # Feature selection is per-host (option defaults are all off; wiring in
+  # modules/features.nix). This is the full operator profile:
+  my.features = {
+    dramatis = false; # platform stack off while not in use
+    inference = false;
+    gaming = true;
+    steam = true;
+    obs = true;
+    moonlightSunshine = true;
+    languagetool = true;
+    wallpaperEngine = true;
+    # This machine owns the Vader 3 Pro (MAC default in modules/vader3-pro.nix
+    # — override `hardware.vader3-pro.mac` if the controller changes).
+    vader3Pro = true;
+    bedrock = true;
+    waydroid = true;
+    genymotion = true;
+    cobalt = true;
+    flatpak = true;
+    appImage = true;
+    cloudflareWarp = true;
+    tiktok = true;
+    studyos = false;
+    nixified = true;
+    # Off: the FightPlanner AppImage is not currently in ~/Downloads/aria2.
+    # Flip to true when it is back (home.nix pins the version).
+    fightplanner = false;
+    # TT-Offline downloader CLI (`tt`) — source ships in pkgs/tt-offline/app.
+    ttOffline = true;
+  };
 
   # English ngram data is already on disk (15G, /var/lib/languagetool/ngrams/en)
   # so this runs as a skip-if-present no-op; it only matters if the dir is
   # ever wiped. See modules/preflight.nix.
   my.preflight.languagetoolNgrams = true;
+
+  # programs.nixified.flakeAttr is derived from the flake attr name by
+  # parts/hosts.nix — no longer set here.
 }
 
 ================================================================================
@@ -1384,7 +1350,10 @@ FILE: modules/cobalt.nix
     virtualisation.oci-containers = {
       backend = "podman";
       containers.cobalt = {
-        image = "ghcr.io/imputnet/cobalt:latest";
+        # Pinned version, not :latest — a mutable tag makes deployments
+        # non-reproducible (an unseen upstream update changes behavior
+        # on the next pull without any config change). Bump deliberately.
+        image = "ghcr.io/imputnet/cobalt:7.10.2";
         ports = [ "127.0.0.1:9000:9000" ];
         environment = {
           API_URL = "http://localhost:9000";
@@ -1392,41 +1361,6 @@ FILE: modules/cobalt.nix
       };
     };
   };
-}
-
-================================================================================
-FILE: modules/default.nix
-================================================================================
-{
-  imports = [
-    ./features.nix
-    ./feature-stack-shutdown.nix
-    ./host-identity.nix
-    ./preflight.nix
-    ./platform.nix
-    ./dramatis-web.nix
-    ./platform-anubis.nix
-    ./inference.nix
-    ./inference-load.nix
-    ./age-serve.nix
-    ./agevision.nix
-    ./remote-access.nix
-    ./nixified.nix
-    ./gaming.nix
-    ./obs.nix
-    ./moonlight-sunshine.nix
-    ./languagetool.nix
-    ./wallpaper-engine.nix
-    ./vader3-pro.nix
-    ./bedrock.nix
-    ./waydroid-extras.nix
-    ./waydroid.nix
-    ./genymotion.nix
-    ./cobalt.nix
-    ./flatpak.nix
-    ./appimage.nix
-    ./cloudflare-warp.nix
-  ];
 }
 
 ================================================================================
@@ -1501,6 +1435,8 @@ in {
     tiktok = lib.mkEnableOption "the TikTok desktop app";
     studyos = lib.mkEnableOption "the StudyOS user service";
     nixified = lib.mkEnableOption "the nixified update/rebuild helper";
+    fightplanner = lib.mkEnableOption "the FightPlanner desktop entry (requires the AppImage in ~/Downloads/aria2 — see home.nix)";
+    ttOffline = lib.mkEnableOption "the TT-Offline downloader CLI (tt): TikTok FYP scraping + yt-dlp/Cobalt video + Spotify/YouTube music, with its dev python env and CLI media toolchain (source ships in pkgs/tt-offline/app)";
   };
 
   config = {
@@ -1651,6 +1587,16 @@ FILE: modules/flatpak.nix
         Type = "oneshot";
         RemainAfterExit = true;
         TimeoutStartSec = "10min";
+        # A failed install (network down at boot, flathub hiccup) must
+        # retry by itself, not wait for the next reboot/switch. oneshot +
+        # Restart=on-failure re-runs the whole script — which is
+        # skip-if-installed, so completed apps are not re-downloaded.
+        Restart = "on-failure";
+        RestartSec = "120s";
+        # ~40 minutes of retrying covers a router reboot or captive
+        # portal login; after that it waits for the next boot/switch.
+        StartLimitBurst = 20;
+        StartLimitIntervalSec = "45min";
       };
     };
   };
@@ -4608,16 +4554,26 @@ FILE: modules/preflight.nix
 #   my.preflight.languagetoolNgrams  /var/lib/languagetool/ngrams/<lang>/
 #                                   LanguageTool silently degrades without
 #                                   ngram data; the zips are public.
-#   my.preflight.agevisionModels    ~/.agevision/models — the three PUBLIC
-#                                   ONNX files. faceage_dino_fp32.onnx is
-#                                   HF-gated and can never be auto-fetched;
-#                                   the unit fails fast with instructions.
+#   my.preflight.agevisionModels    ~/.agevision/models — the PUBLIC
+#                                   ONNX files with pinned sources +
+#                                   sha256 verification. faceage_dino_fp32
+#                                   .onnx is HF-gated and can never be
+#                                   auto-fetched; the unit fails fast
+#                                   with instructions.
 #   my.preflight.waydroidImages     /var/lib/waydroid/images — normally
 #                                   only filled by interactive
 #                                   `waydroid init`; here it runs headless.
 #
-# All fetch units are skip-if-present and RemainAfterExit, so re-enabling
-# or re-booting never re-downloads what is already there.
+# Completion/retry model (all three downloaders):
+#   * A download is complete when its *expected content* is present, not
+#     when its directory is merely non-empty — partial extractions are
+#     detected and re-done.
+#   * Everything extracts into a staging directory first; the final move
+#     is a same-filesystem rename, so an interrupted run can never leave
+#     a half-installed asset behind.
+#   * Failed/interrupted runs retry cleanly on the next unit start with
+#     no manual cleanup: extraction output is re-done from the persisted
+#     archive, and the archive download resumes mid-transfer (curl -C -).
 {
   config,
   lib,
@@ -4629,8 +4585,11 @@ FILE: modules/preflight.nix
   ngramDir = "/var/lib/languagetool/ngrams";
 
   # LanguageTool ngram archive index (verified 2026-10-16; sizes are the
-  # compressed zips as served by languagetool.org). Supported languages
-  # only — an unsupported one fails the unit rather than downloading junk.
+  # compressed zips as served by languagetool.org). The dated filenames are
+  # immutable snapshots, so these URLs are stable. Official sha256s are not
+  # published — verify via my.preflight.ngramHashes if you want to pin them
+  # yourself (the 8.9G en archive makes re-hashing after each download
+  # cheap relative to the transfer).
   ngramUrls = {
     en = "https://languagetool.org/download/ngram-data/ngrams-en-20150817.zip"; # 8.9G
     de = "https://languagetool.org/download/ngram-data/ngrams-de-20150819.zip"; # 1.6G
@@ -4642,42 +4601,77 @@ FILE: modules/preflight.nix
   # Required files and their provenance, from serve_agevision.py.
   # faceage is gated (license acceptance is a human step); MiniFASNet has
   # no canonical public URL the operator pinned, so both stay manual —
-  # sources below cover what CAN be fetched.
+  # sources below cover what CAN be fetched and verified.
   agevisionModelsDir = config.myPlatform.ageVision.models;
   fetchLines = lib.concatStringsSep "\n" (
     lib.mapAttrsToList (
       file: url: "  fetch_model \"${file}\" \"${url}\""
     ) cfg.agevisionSources
   );
+  hashLines = lib.concatStringsSep "\n" (
+    lib.mapAttrsToList (
+      file: hash: "  known_hash[\"${file}\"]=\"${hash}\""
+    ) cfg.agevisionHashes
+  );
 
   ngramFetch = pkgs.writeShellScript "preflight-lt-ngrams" ''
     set -euo pipefail
     mkdir -p "${ngramDir}"
-    fetch_lang() {
-      local lang="$1" url="$2"
+    # Complete = our completion marker, or pre-existing data (at least one
+    # *grams dir — the layout LanguageTool reads). Anything else — empty,
+    # or a partial extraction — is (re)done from staging.
+    lang_complete() {
+      local dir="$1"
+      [ -e "$dir/.preflight-complete" ] && return 0
+      ls -d "$dir"/*grams >/dev/null 2>&1
+    }
+    fetch_lang() { # <lang> <url> <sha256-or-"">
+      local lang="$1" url="$2" want_hash="''${3:-}"
       local dir="${ngramDir}/$lang"
-      if [ -n "$(ls -A "$dir" 2>/dev/null)" ]; then
+      local staging="${ngramDir}/.staging-$lang"
+      if lang_complete "$dir"; then
         echo "preflight/ngrams: $lang already present, skipping"
         return 0
       fi
-      echo "preflight/ngrams: downloading $lang archive (this can take a while)..."
-      local zip="${ngramDir}/.$lang.zip.part"
-      curl -fL --retry 3 -C - -o "$zip" "$url"
+      echo "preflight/ngrams: installing $lang (staging in $staging)"
+      # Staging persists between runs so an interrupted multi-GB transfer
+      # resumes (curl -C -) instead of restarting; only the extraction
+      # output is cleaned. If the resume itself fails (changed source,
+      # corrupt partial), fall back to a fresh download.
+      mkdir -p "$staging/extracted"
+      rm -rf "$staging/extracted"/*
+      if ! curl -fL --retry 3 -C - -o "$staging/lang.zip" "$url"; then
+        echo "preflight/ngrams: resume failed for $lang, restarting download from scratch" >&2
+        rm -f "$staging/lang.zip"
+        curl -fL --retry 3 -o "$staging/lang.zip" "$url"
+      fi
+      if [ -n "$want_hash" ]; then
+        echo "preflight/ngrams: verifying sha256 of $lang archive"
+        got_hash="$(sha256sum "$staging/lang.zip" | cut -d' ' -f1)"
+        if [ "$got_hash" != "$want_hash" ]; then
+          echo "preflight/ngrams: sha256 mismatch for $lang (got $got_hash, want $want_hash) — aborting, nothing installed" >&2
+          exit 1
+        fi
+      fi
+      unzip -o -d "$staging/extracted" "$staging/lang.zip"
       # Archives unpack to <lang>/{1,2,3}grams at the top level; the
-      # post-unzip check catches any upstream layout change.
-      unzip -o -d "${ngramDir}" "$zip"
-      rm -f "$zip"
-      if [ -z "$(ls -A "$dir" 2>/dev/null)" ]; then
-        echo "preflight/ngrams: archive for $lang did not produce $dir — check the zip layout" >&2
+      # staging check catches any upstream layout change before install.
+      if ! ls -d "$staging/extracted/$lang"/*grams >/dev/null 2>&1; then
+        echo "preflight/ngrams: archive for $lang did not unpack to $lang/*grams — layout change? nothing installed" >&2
         exit 1
       fi
+      rm -rf "$dir"
+      # Same-filesystem rename: the install step is atomic.
+      mv "$staging/extracted/$lang" "$dir"
+      touch "$dir/.preflight-complete"
+      rm -rf "$staging"
       echo "preflight/ngrams: $lang installed"
     }
     # Supported languages are enforced by the ngramLanguages option type,
-    # so every entry here has a verified URL.
+    # so every entry here has a verified URL (and hash, when configured).
   ${lib.concatStringsSep "\n" (
     map (lang: ''
-      fetch_lang "${lang}" "${ngramUrls.${lang}}"
+      fetch_lang "${lang}" "${ngramUrls.${lang}}" "${cfg.ngramHashes.${lang} or ""}"
     '') cfg.ngramLanguages
   )}
   '';
@@ -4687,7 +4681,10 @@ FILE: modules/preflight.nix
     models="${agevisionModelsDir}"
     mkdir -p "$models"
     MISSING=""
-    fetch_model() { # <file> <url> — skip-if-present, .part atomic move
+    AUTO_FAILED=""
+    declare -A known_hash
+${hashLines}
+    fetch_model() { # <file> <url> — skip-if-present, .part atomic, hash-verified
       local f="$1" u="$2"
       [ -s "$models/$f" ] && return 0
       echo "preflight/agevision: fetching $f"
@@ -4695,7 +4692,19 @@ FILE: modules/preflight.nix
         rm -f "$models/$f.part"
         MISSING="$MISSING
   - $f (download failed)"
+        AUTO_FAILED="$AUTO_FAILED $f"
         return 0
+      fi
+      if [ -n "''${known_hash[$f]:-}" ]; then
+        got="$(sha256sum "$models/$f.part" | cut -d' ' -f1)"
+        if [ "$got" != "''${known_hash[$f]}" ]; then
+          echo "preflight/agevision: sha256 mismatch for $f (got $got, want ''${known_hash[$f]}) — discarding" >&2
+          rm -f "$models/$f.part"
+          MISSING="$MISSING
+  - $f (sha256 mismatch — source changed?)"
+          AUTO_FAILED="$AUTO_FAILED $f"
+          return 0
+        fi
       fi
       mv "$models/$f.part" "$models/$f"
     }
@@ -4705,7 +4714,7 @@ FILE: modules/preflight.nix
       MISSING="$MISSING
   - $f ($hint)"
     }
-    # Public models with known-good sources:
+    # Public models with known-good, immutable sources:
 ${fetchLines}
     # No canonical public source pinned by the operator:
     require_model fas_v2_80x80.onnx "no public source pinned; set my.preflight.agevisionSources or place the MiniFASNet V2 ONNX manually"
@@ -4714,7 +4723,12 @@ ${fetchLines}
     require_model faceage_dino_fp32.onnx "gated: accept the license at huggingface.co/TrungTran/faceage_ClientScan, download, and place it in $models"
     if [ -n "$MISSING" ]; then
       echo "preflight/agevision: models still missing:$MISSING" >&2
-      echo "  The agevision sidecar will not start until they are present." >&2
+      if [ -n "$AUTO_FAILED" ]; then
+        echo "  Auto-fetch failures ($AUTO_FAILED) are retried on the next unit start —" >&2
+        echo "  no cleanup needed." >&2
+      fi
+      echo "  MANUAL STEPS REMAIN (see the per-file hints above); the agevision" >&2
+      echo "  sidecar will not start until every model is present." >&2
       exit 1
     fi
     echo "preflight/agevision: all required models present"
@@ -4723,14 +4737,25 @@ ${fetchLines}
   waydroidFetch = pkgs.writeShellScript "preflight-waydroid-images" ''
     set -euo pipefail
     images="/var/lib/waydroid/images"
-    if [ -n "$(ls -A "$images" 2>/dev/null)" ]; then
-      echo "preflight/waydroid: images already present, skipping"
+    # Complete = the actual system/vendor images, not just a non-empty dir:
+    # a partially-initialized /var/lib/waydroid (config present, one image
+    # missing) must re-init with -f, not be treated as done.
+    images_complete() {
+      [ -s "$images/system.img" ] && [ -s "$images/vendor.img" ]
+    }
+    if images_complete; then
+      echo "preflight/waydroid: system+vendor images present, skipping"
       exit 0
     fi
-    echo "preflight/waydroid: images absent, running waydroid init (headless OTA download)..."
-    ${lib.getExe config.virtualisation.waydroid.package} init
-    [ -n "$(ls -A "$images" 2>/dev/null)" ] || {
-      echo "preflight/waydroid: waydroid init completed but $images is still empty" >&2
+    if [ -d /var/lib/waydroid ] && [ -e /var/lib/waydroid/waydroid.cfg ]; then
+      echo "preflight/waydroid: partial initialization found, forcing re-init..."
+      ${lib.getExe config.virtualisation.waydroid.package} init -f
+    else
+      echo "preflight/waydroid: images absent, running headless waydroid init (OTA download)..."
+      ${lib.getExe config.virtualisation.waydroid.package} init
+    fi
+    images_complete || {
+      echo "preflight/waydroid: init completed but system.img/vendor.img are still missing in $images" >&2
       exit 1
     }
     echo "preflight/waydroid: images installed"
@@ -4745,25 +4770,40 @@ in {
       description = "Languages whose ngram archives preflight downloads. en alone is ~8.9G compressed.";
     };
 
-    agevisionModels = lib.mkEnableOption "downloading the public agevision ONNX models (YuNet + operator-pinned sources) into the agevision models directory. The gated FaceAge model is never auto-fetched; the unit fails fast with instructions instead";
+    ngramHashes = lib.mkOption {
+      type = lib.types.attrsOf lib.types.str;
+      default = { };
+      description = "Optional sha256 per language (attr key = language code). Verified before install; a mismatch aborts without touching existing data.";
+    };
+
+    agevisionModels = lib.mkEnableOption "downloading the public agevision ONNX models into the agevision models directory. The gated FaceAge model is never auto-fetched; the unit fails fast with instructions instead";
 
     agevisionSources = lib.mkOption {
       type = lib.types.attrsOf lib.types.str;
       default = {
-        # Canonical OpenCV zoo YuNet (verified serving the exact
-        # yunet_2023mar.onnx the sidecar loads).
-        "yunet_2023mar.onnx" = "https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx";
+        # OpenCV zoo YuNet, pinned to the immutable commit that serves the
+        # exact yunet_2023mar.onnx the sidecar loads (branch HEAD would be
+        # mutable). URL verified against the local file 2026-10-17.
+        "yunet_2023mar.onnx" = "https://github.com/opencv/opencv_zoo/raw/f12e12798e8314f7c074a6656816c048dcc95b7a/models/face_detection_yunet/face_detection_yunet_2023mar.onnx";
       };
       description = "filename -> URL of public ONNX models to fetch. Extend with MiniFASNet V2/V1SE URLs if you have verified ones; unknown-but-required files are reported, never guessed.";
     };
 
-    waydroidImages = lib.mkEnableOption "running headless `waydroid init` when /var/lib/waydroid/images is empty (only does anything when my.features.waydroid is on)";
+    agevisionHashes = lib.mkOption {
+      type = lib.types.attrsOf lib.types.str;
+      default = {
+        "yunet_2023mar.onnx" = "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4";
+      };
+      description = "sha256 per fetched model (attr key = filename). Verified after download, before install; empty entries skip verification.";
+    };
+
+    waydroidImages = lib.mkEnableOption "running headless `waydroid init` when the Android system/vendor images are missing (only does anything when my.features.waydroid is on)";
   };
 
   config = lib.mkMerge [
     (lib.mkIf (cfg.languagetoolNgrams && config.my.features.languagetool) {
       systemd.services.preflight-lt-ngrams = {
-        description = "Preflight: fetch LanguageTool ngram data (skip-if-present)";
+        description = "Preflight: fetch LanguageTool ngram data (skip-if-complete)";
         wantedBy = [ "multi-user.target" ];
         # LanguageTool scans the languageModel dir lazily per checked
         # language, so data landing after the JVM started is picked up
@@ -4782,7 +4822,7 @@ in {
 
     (lib.mkIf (cfg.agevisionModels && config.myPlatform.enable && config.myPlatform.ageVision.enable) {
       systemd.services.preflight-agevision-models = {
-        description = "Preflight: fetch public agevision ONNX models (skip-if-present)";
+        description = "Preflight: fetch public agevision ONNX models (skip-if-complete)";
         wantedBy = [ "multi-user.target" ];
         after = [ "network-online.target" ];
         wants = [ "network-online.target" ];
@@ -4799,7 +4839,7 @@ in {
 
     (lib.mkIf (cfg.waydroidImages && config.my.features.waydroid) {
       systemd.services.preflight-waydroid-images = {
-        description = "Preflight: headless waydroid init (skip-if-present)";
+        description = "Preflight: headless waydroid init (skip-if-complete)";
         wantedBy = [ "multi-user.target" ];
         after = [ "network-online.target" "waydroid-container.service" ];
         wants = [ "network-online.target" ];
@@ -4910,7 +4950,7 @@ FILE: modules/vader3-pro.nix
 
 let
   cfg = config.hardware.vader3-pro;
-  vaderMac = "A4:C1:38:30:E4:3B";
+  vaderMac = "<mac>";
   hid-vader3 = config.boot.kernelPackages.callPackage ../pkgs/hid-vader3 { };
 in
 {
@@ -5684,43 +5724,22 @@ FILE: packages.nix
       vlc
       mpv
       ffmpeg      # includes ffprobe; compressor.py + yt-dlp -x need both
-      exodus      # Crypto wallet with Trezor integration and built-in Exchange
-      yt-dlp      # music playlists / TikTok fallback (2026.08.19 verified)
-      deno        # yt-dlp JS-challenge (EJS) + spotDL "made for kids" fix
-      spotdl      # Spotify playlist -> YouTube audio + tags (needs Spotify API keys)
-      steamcmd    # Wallpaper Engine workshop downloads for we-add (needs Steam login)
       ariang
       imv
       grim
       slurp
       wl-clipboard
+      steamcmd    # Wallpaper Engine workshop downloads for we-add (needs Steam login)
 
       # Dev / runtime
       nodejs
       go
       rustup
 
-      # TT-Offline Python env — replaces Arch `pip install -r requirements.txt` venv.
-      # Provides click/rich/httpx/pytest/playwright directly; yt-dlp/spotdl are
-      # separate binaries above (CLI-subprocess, not Python imports).
-      (python3.withPackages (ps: with ps; [
-        click
-        rich
-        httpx
-        pytest
-        playwright
-        playwright-stealth
-      ]))
-
-      # Custom: TT-Offline CLI (`tt`) — same overlay pattern.
-      # Self-contained: Python deps + yt-dlp/ffmpeg/mpv/spotdl/deno on PATH,
-      # default config.json seeded to ~/.local/share/tt-offline on first run.
-      tt-offline
-
       # Ente Auth — now directly from nixpkgs (was custom AppImage wrapper)
       # was: custom mkDerivation fetching AppImage and --appimage-extract without FHS patching
       # fix: pkgs.ente-auth handles Electron/FHS wrapping correctly; for raw AppImages use
-      # programs.appimage.enable + appimageTools.wrapType2
+      #      programs.appimage.enable + appimageTools.wrapType2
       ente-auth
       freebuff
     ]
@@ -5735,7 +5754,244 @@ FILE: packages.nix
     ]
     ++ lib.optionals osConfig.my.features.cloudflareWarp [
       cloudflare-warp
+    ]
+    # TT-Offline (`tt`) — the downloader stack, gated on its own feature
+    # (hosts/<name>.nix). The CLI package is self-contained (Python deps +
+    # yt-dlp/ffmpeg/mpv/spotdl/deno on PATH inside the wrapper); the
+    # entries here are the loose binaries for direct/dev use and the dev
+    # python env (`python3 cli.py` from pkgs/tt-offline/app, pytest).
+    # General media tools (vlc/mpv/ffmpeg) stay ungated above.
+    ++ lib.optionals osConfig.my.features.ttOffline [
+      yt-dlp      # music playlists / TikTok fallback (2026.08.19 verified)
+      deno        # yt-dlp JS-challenge (EJS) + spotDL "made for kids" fix
+      spotdl      # Spotify playlist -> YouTube audio + tags (needs Spotify API keys)
+      (python3.withPackages (ps: with ps; [
+        click
+        rich
+        httpx
+        pytest
+        playwright
+        playwright-stealth
+      ]))
+      tt-offline
     ];
+}
+
+================================================================================
+FILE: parts/hosts.nix
+================================================================================
+# parts/hosts.nix — every NixOS machine this flake can build.
+#
+# Hosts are discovered from hosts/*.nix (the *-hardware.nix convention
+# files are excluded): adding a machine is copying hosts/generic.nix to
+# hosts/<name>.nix, editing it, and `git add` — no other file changes.
+#
+# Aliases: two flake attrs may point at the same host file. The operator
+# machine is reachable as both `.#nixos` (the pins toolkit's default,
+# NIXIFIED_FLAKE) and `.#Dramatis` (its hostname); both must exist.
+#
+# flakeAttr: `programs.nixified.flakeAttr` is derived from the attr name
+# by a per-host shim below — it can no longer drift from the attr it
+# names (previously hand-maintained inside each host file).
+{ self, inputs, lib, ... }:
+
+let
+  hostsDir = ../hosts;
+
+  # Discover host files: every .nix directly under hosts/ except the
+  # *-hardware.nix convention files. (leaves-mode: the call itself
+  # returns the file list.)
+  hostFiles = builtins.filter
+    (p:
+      lib.hasSuffix ".nix" (toString p)
+      && !lib.hasInfix "-hardware" (toString p))
+    (inputs.import-tree.leaves ../hosts);
+
+  hostName = p: lib.removeSuffix ".nix" (baseNameOf (toString p));
+
+  fileFor = builtins.listToAttrs (map (p: {
+    name = hostName p;
+    value = p;
+  }) hostFiles);
+
+  # Same host file under extra attr names.
+  aliases = {
+    nixos = "nixos"; # pins toolkit default (NIXIFIED_FLAKE=nixos) -> operator machine
+    Dramatis = "nixos"; # its hostname (programs.nixified.flakeAttr)
+  };
+
+  # The machine's flake attr, injected so it always matches the key.
+  flakeAttrShim = name: {
+    programs.nixified.flakeAttr = name;
+  };
+
+  mkHost = name: file: inputs.nixpkgs.lib.nixosSystem {
+    system = "x86_64-linux";
+
+    # Pass inputs down to other modules — unchanged from the pre-parts
+    # flake; 27 modules read `inputs` from here.
+    specialArgs = { inherit inputs; };
+
+    modules = [
+      inputs.ryoku.nixosModules.default
+      ../ryoku.nix
+      ../configuration.nix
+      (flakeAttrShim name)
+      file
+      inputs.hermes-agent.nixosModules.default
+      inputs.nur.modules.nixos.default
+      self.nixosModules.custom-pkgs
+      inputs.home-manager.nixosModules.home-manager
+      {
+        home-manager.useGlobalPkgs = true;
+        home-manager.useUserPackages = true;
+        home-manager.backupFileExtension = "hm-backup";
+        home-manager.extraSpecialArgs = { inherit inputs; };
+      }
+    ];
+  };
+in
+{
+  flake.nixosConfigurations =
+    builtins.mapAttrs (name: file: mkHost name file) fileFor
+    // builtins.mapAttrs (alias: target: mkHost alias fileFor.${target}) aliases;
+}
+
+================================================================================
+FILE: parts/overlay.nix
+================================================================================
+# parts/overlay.nix — the custom nixpkgs overlay, built from the single
+# package registry (pkgs/default.nix) plus the freebuff input passthrough
+# and the nixpkgs fix layers (pkgs/fixes.nix). Applied inside every host
+# via parts/hosts.nix (per-host nixpkgs, as before — hosts keep their own
+# pkgs instantiation; the registry only names the paths).
+{ inputs, ... }:
+
+let
+  registry = import ../pkgs { inherit (inputs) import-tree; };
+
+  # The registry entries: same table the flake's .#packages consumes.
+  registryOverlay = final: _prev:
+    builtins.mapAttrs
+      (_name: path: final.callPackage path { })
+      registry.entries;
+
+  # Not a callPackage: a passthrough of the llm-agents input's prebuilt.
+  passthroughOverlay = final: _prev: {
+    freebuff = inputs.llm-agents.packages.${final.stdenv.hostPlatform.system}.freebuff;
+  };
+in
+{
+  flake.nixosModules.custom-pkgs = {
+    nixpkgs.overlays = [
+      registryOverlay
+      passthroughOverlay
+      (import ../pkgs/fixes.nix)
+    ];
+  };
+}
+
+================================================================================
+FILE: parts/packages.nix
+================================================================================
+# parts/packages.nix — the flake's packages output, generated from the
+# same registry the overlay uses (pkgs/default.nix). One table, two
+# consumers: `nix build .#<name>` and `pkgs.<name>` inside every host can
+# no longer drift apart.
+#
+# Multi-arch: the systems matrix (parts/parts.nix) lists linux and darwin,
+# x86_64 and aarch64; perSystem below runs for each. Packages that only
+# make sense on some of those are guarded with mkIf so every listed
+# system still EVALUATES (building still happens only where you ask).
+{ inputs, lib, ... }:
+
+let
+  registry = import ../pkgs { inherit (inputs) import-tree; };
+in
+{
+  perSystem = { pkgs, system, ... }: {
+    packages =
+      builtins.mapAttrs
+        (_name: path: pkgs.callPackage path { })
+        registry.entries
+      # Passthrough package, same as the overlay's. Key is absent (not
+      # mkIf-disabled) on non-linux systems: a defined-but-valueless
+      # option breaks `nix flake show`'s enumeration.
+      // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+        freebuff = inputs.llm-agents.packages.${system}.freebuff;
+      };
+  };
+}
+
+================================================================================
+FILE: parts/parts.nix
+================================================================================
+# The systems matrix: every architecture this flake declares outputs for.
+# `perSystem` blocks in the other parts materialize once per entry here; a
+# given machine only ever builds its own, so listing darwin or aarch64 costs
+# nothing on an x86_64 host. Arch-limited packages are guarded individually
+# (see parts/packages.nix) so every listed system evaluates.
+#
+# NixOS hosts themselves are per-machine and stay where they are declared
+# (parts/hosts.nix); an ARM host would set its own `system` there.
+{
+  config.systems = [
+    "x86_64-linux"
+    "aarch64-linux"
+    "x86_64-darwin"
+    "aarch64-darwin"
+  ];
+}
+
+================================================================================
+FILE: pins/hyprland-elf-wrapper.nix
+================================================================================
+# pins/hyprland-elf-wrapper.nix — managed by the pins toolkit.
+#
+# One pin per file under pins/; the loader (pins.nix) auto-imports every
+# tracked *.nix here via builtins.readDir, so removing a pin is deleting
+# its file and adding one is creating a new file (see `pins add`).
+# Each file is self-contained: metadata under myPins.<name> (consumed by
+# the pins toolkit), the resolved source from pins-lock.nix (none here —
+# this pin overrides config only, it fetches nothing), and the overrides
+# it forces wrapped in mkIf <pin>.enable.
+#
+# Condition is manual: no mechanical type can detect "upstream ships the
+# ELF again" (stale-path would expire on any rebuild since store paths
+# move; version-until would need a guessed fix version). Remove after
+# verifying: `pins check` still reports this ACTIVE; once Ryoku ships a
+# Hyprland whose bin/Hyprland is the ELF, `pins remove hyprland-elf-wrapper`.
+{ config, lib, pkgs, ... }:
+
+{
+  config = lib.mkMerge [
+    {
+      myPins.hyprland-elf-wrapper = {
+        enable = true;
+        description = ''
+          nixpkgs (2026-10) added an ensure-wrapper-integrity system
+          check: every security.wrappers.*.source must be an ELF — a
+          setuid *script* wrapper is an env-injection risk. Ryoku's
+          pinned Hyprland 0.56.2 ships bin/Hyprland as a shell script
+          that execs bin/.Hyprland-wrapped, so building against current
+          nixos-unstable dies at the check. This pin points the Hyprland
+          setuid wrapper at the real ELF inside the same package — which
+          is what setuid should wrap anyway. Remove after verifying
+          Ryoku ships a Hyprland whose bin/Hyprland is the ELF again
+          (file $out/bin/Hyprland, not .Hyprland-wrapped).
+        '';
+        condition = {
+          type = "manual";
+        };
+      };
+    }
+
+    (lib.mkIf config.myPins.hyprland-elf-wrapper.enable {
+      # mkForce: Ryoku's module sets the source plainly; this pin must win.
+      security.wrappers.Hyprland.source = lib.mkForce
+        "${config.programs.hyprland.package}/bin/.Hyprland-wrapped";
+    })
+  ];
 }
 
 ================================================================================
@@ -5859,6 +6115,7 @@ FILE: pins.nix
   config,
   lib,
   pkgs,
+  inputs,
   ...
 }:
 
@@ -5895,19 +6152,13 @@ let
       t // d // cond;
 in
 {
-  # Auto-import every tracked pin module. pathExists guards a (tracked)
-  # empty/absent pins/ directory so removing the last pin cannot break
-  # evaluation.
-  imports =
-    let
-      dir = ./pins;
-      entries = lib.filterAttrs
-        (n: v: v == "regular" && lib.hasSuffix ".nix" n)
-        (builtins.readDir dir);
-    in
-    if builtins.pathExists dir
-    then map (n: dir + "/${n}") (lib.attrNames entries)
-    else [ ];
+  # Auto-import every tracked pin module via import-tree (the same
+  # discovery the parts/, modules/ and hosts/ trees use — one idiom
+  # repo-wide). A pin exists iff its file is tracked: untracked files are
+  # invisible to flake evaluation, so adding/removing a file is
+  # adding/removing a pin. Removing the last pin cannot break evaluation:
+  # an empty (or absent) tree imports nothing.
+  imports = [ (inputs.import-tree ./pins) ];
 
   options.myPins = lib.mkOption {
     description = ''
@@ -6500,6 +6751,118 @@ writeShellApplication {
 }
 
 ================================================================================
+FILE: pkgs/default.nix
+================================================================================
+# pkgs/default.nix — the package registry: the ONE table naming every
+# custom package in this flake. Both consumers — the per-host nixpkgs
+# overlay (parts/overlay.nix) and the flake's perSystem packages output
+# (parts/packages.nix) — build from these entries, so a package can never
+# exist in one and drift from the other (previously five attrs were
+# registered twice, through two different nixpkgs instantiations).
+#
+# Registration rules:
+#   * Every pkgs/<dir>/default.nix is discovered automatically — add a
+#     directory with a default.nix and `git add` it; it is in the overlay
+#     and in .#packages with no other edit.
+#   * `renames` — discovered packages whose attr name differs from the
+#     directory name (llama-cpp builds as llama-cpp-050).
+#   * `extra`  — packages whose entry file is not <dir>/default.nix.
+#   * `excluded` — NOT overlayed on purpose: consumed by callPackage at
+#     their use site (kernel-version- or input-argument-matched). Listed
+#     here so the registry is exhaustive and the exclusion is deliberate.
+#
+# Not in this table: `freebuff` (passthrough of an llm-agents input
+# package, see parts/overlay.nix) and the nixpkgs fix layers
+# (pkgs/fixes.nix) — those patch existing derivations rather than add new
+# ones.
+{ import-tree }:
+
+let
+  # Every <dir>/default.nix exactly one level under pkgs/. leaves-mode
+  # returns the file list (not modules); import-tree filters match
+  # RELATIVE paths (hence no leading .*/ — this file itself, at depth 0,
+  # and non-default entry files like genymotion.nix fall out of the set).
+  discovered = import-tree.leaves.match "/[^/]+/default\.nix" ./.;
+
+  attrOf = p: builtins.baseNameOf (dirOf p);
+
+  renames = {
+    llama-cpp = "llama-cpp-050";
+  };
+
+  excluded = [
+    # pkgs/hid-vader3: callPackage'd by modules/vader3-pro.nix against the
+    # HOST KERNEL's kernelPackages — overlaying it on the wrong kernel
+    # would build a broken out-of-tree module.
+    "hid-vader3"
+    # pkgs/ryogami-we: callPackage'd by modules/wallpaper-engine.nix with
+    # build arguments (ryoku source pin) that only that call site knows.
+    "ryogami-we"
+  ];
+
+  auto = builtins.listToAttrs (map
+    (p: {
+      name = renames.${attrOf p} or (attrOf p);
+      value = p;
+    })
+    (builtins.filter (p: !builtins.elem (attrOf p) excluded) discovered));
+
+  extra = {
+    # Upstream .bin URL 403 fix lives in a non-default entry file
+    # (pkgs/genymotion/genymotion.nix) — also referenced by
+    # pkgs/check-updates' version table; do not move it.
+    genymotion = ./genymotion/genymotion.nix;
+  };
+in
+{
+  entries = auto // extra;
+  inherit excluded;
+}
+
+================================================================================
+FILE: pkgs/fixes.nix
+================================================================================
+# pkgs/fixes.nix — nixpkgs fix layers: patches to EXISTING derivations,
+# not new packages (those live in pkgs/default.nix's registry). Kept as a
+# separate overlay so package registration and nixpkgs patching stay
+# visibly distinct. Each fix carries its removal condition.
+
+final: prev: {
+  # Fix 2026-10-02: lazarus' postInstall strips build-time `-rpath` flags out
+  # of $NIX_LDFLAGS with sed, leaving a leading/trailing space behind; the new
+  # wrapProgram PATH-segment validation then rejects it and lazarus-qt6 (build
+  # dep of goverlay, modules/gaming.nix) dies with:
+  #   #error --prefix NIX_LDFLAGS would introduce an empty PATH-like segment
+  # Local copy of upstream fix d02c4b3 ("lazarus: fix build") — remove once
+  # nixos-unstable contains that commit.
+  lazarus-qt6 = prev.lazarus-qt6.overrideAttrs (old: {
+    postInstall =
+      assert prev.lib.hasInfix "| sed -re 's/-rpath [^ ]+//g'" old.postInstall;
+      builtins.replaceStrings
+        [ "| sed -re 's/-rpath [^ ]+//g'" ]
+        [ "| sed -re 's/-rpath [^ ]+//g' | sed -re 's/(^ *| *$)//g;'" ]
+        old.postInstall;
+  });
+
+  # Fix 2026-09-17: upstream microsoft/playwright-python re-tagged v1.63.0,
+  # so the nixpkgs pin (sha256-DHMX...) no longer matches (got sha256-RwIn...).
+  # Applied as a pythonPackagesExtension so it reaches every python env in
+  # the system profile. Remove once nixos-unstable carries the corrected hash.
+  pythonPackagesExtensions = prev.pythonPackagesExtensions ++ [
+    (py-final: py-prev: {
+      playwright = py-prev.playwright.overrideAttrs (_old: {
+        src = prev.fetchFromGitHub {
+          owner = "microsoft";
+          repo = "playwright-python";
+          tag = "v1.63.0";
+          hash = "sha256-RwIn+0EcHnStjORVFmT7gp4bGjl+qer1FgtI3+aPF2w=";
+        };
+      });
+    })
+  ];
+}
+
+================================================================================
 FILE: pkgs/genymotion/genymotion.nix
 ================================================================================
 { stdenv
@@ -6942,8 +7305,9 @@ writeShellApplication {
              NIXIFIED_PINS_AUTO=0    skip the pins guard after update
              NIXIFIED_PINS_RESOLVE=1  re-resolve floating pins after update (network)
              NIXIFIED_DOCTOR=0       skip pins doctor pre/post-update smoke tests
-             NIXIFIED_AUTO_ROLLBACK=1  roll back without prompting when doctor fails
-             NIXIFIED_COMMIT_AFTER_ROLLBACK=1  commit even after a rollback
+              NIXIFIED_AUTO_ROLLBACK=1  roll back without prompting when doctor fails
+              NIXIFIED_COMMIT_AFTER_ROLLBACK=1  commit even after a rollback
+              NIXIFIED_COMMIT_DESPITE_FAILURES=1  commit even when the doctor found regressions and no rollback was done
              NIXIFIED_UPDATES_AUTO=1  also auto-apply upstream version bumps (default: report only)
 
       nixified clean
@@ -7063,6 +7427,7 @@ writeShellApplication {
       fi
       # --- Pin Doctor: post-update verification ------------------------
       ROLLED_BACK=0
+      DOCTOR_FAILED=0
       if [ "''${NIXIFIED_DOCTOR:-1}" != "0" ]; then
         echo "==> pins doctor (post-update)" >&2
         DOCTOR_OUT="$(mktemp)"
@@ -7070,6 +7435,7 @@ writeShellApplication {
           tail -n 1 "$DOCTOR_OUT" >&2
         else
           cat "$DOCTOR_OUT" >&2
+          DOCTOR_FAILED=1
           NEW_SYS="$(readlink -f /run/current-system)"
           echo "==> pins doctor: regressions detected — root-cause analysis:" >&2
           RCA_OUT="$(mktemp)"
@@ -7109,9 +7475,19 @@ writeShellApplication {
           fi
         fi
       fi
+      # Commit policy: never push a known-broken update. After a rollback
+      # the lock describes the broken rev (kept locally for inspection);
+      # when the doctor failed but no rollback was performed, committing
+      # would publish the same breakage to every other machine that pulls
+      # the repo — so it is held back too, unless explicitly overridden.
       if [ "$ROLLED_BACK" = "1" ] && [ "''${NIXIFIED_COMMIT_AFTER_ROLLBACK:-0}" != "1" ]; then
         echo "nixified: skipping commit after rollback (set" >&2
         echo "nixified: NIXIFIED_COMMIT_AFTER_ROLLBACK=1 to commit anyway)" >&2
+      elif [ "$DOCTOR_FAILED" = "1" ] && [ "''${NIXIFIED_COMMIT_DESPITE_FAILURES:-0}" != "1" ]; then
+        echo "nixified: doctor found regressions and no rollback was performed —" >&2
+        echo "nixified: NOT committing/pushing a known-broken flake.lock." >&2
+        echo "nixified: fix forward (see the pin suggestion above) or set" >&2
+        echo "nixified: NIXIFIED_COMMIT_DESPITE_FAILURES=1 to push anyway." >&2
       else
         commit_and_push
       fi
@@ -8209,6 +8585,15 @@ FILE: pkgs/tt-offline/default.nix
 }:
 
 let
+  # The application source ships with this flake (pkgs/tt-offline/app) —
+  # no external checkout, no TT_OFFLINE_SRC, no fixed $HOME path. The tree
+  # lands in the store read-only; every writable file (config, cookies,
+  # queue, library) is resolved by tt_config.py under TT_OFFLINE_HOME,
+  # which this wrapper defaults to ~/.local/share/tt-offline. Dev runs
+  # work the same against the working tree: `python cli.py` from
+  # pkgs/tt-offline/app with the env unset writes next to the checkout.
+  appDir = ./app;
+
   pythonEnv = python3.withPackages (ps: with ps; [
     click
     rich
@@ -8226,18 +8611,13 @@ writeShellApplication {
 
   text = ''
     export TT_OFFLINE_HOME="''${TT_OFFLINE_HOME:-$HOME/.local/share/tt-offline}"
-    SRC="''${TT_OFFLINE_SRC:-$HOME/TT-Offline/TT-Offline}"
-    if [ ! -f "$SRC/cli.py" ]; then
-      echo "tt: source not found at $SRC (set TT_OFFLINE_SRC)" >&2
-      exit 1
-    fi
     if [ ! -f "$TT_OFFLINE_HOME/config.json" ]; then
       mkdir -p "$TT_OFFLINE_HOME/scraper"
-      cp "$SRC/config.json" "$TT_OFFLINE_HOME/config.json"
+      cp "${appDir}/config.json" "$TT_OFFLINE_HOME/config.json"
       echo "tt: seeded default config at $TT_OFFLINE_HOME/config.json" >&2
       echo "tt: export TikTok cookies to $TT_OFFLINE_HOME/scraper/cookies.json" >&2
     fi
-    exec python "$SRC/cli.py" "$@"
+    exec "${pythonEnv}/bin/python" "${appDir}/cli.py" "$@"
   '';
 
   meta = with lib; {
