@@ -131,6 +131,10 @@
         in
         {
           nixos = mkHost ./hosts/nixos.nix;
+          # Same operator machine under its hostname; hosts/nixos.nix sets
+          # programs.nixified.flakeAttr = "Dramatis", while the pins toolkit
+          # defaults to "nixos" (NIXIFIED_FLAKE) — both attrs must exist.
+          Dramatis = mkHost ./hosts/nixos.nix;
           generic = mkHost ./hosts/generic.nix;
         };
     };
