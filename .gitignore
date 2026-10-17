@@ -3,3 +3,6 @@ result
 # Python bytecode from running the worker and its tests directly
 __pycache__/
 *.pyc
+
+# nixos-rebuild build-vm disk image (nixos.qcow2 / <hostname>.qcow2)
+*.qcow2
