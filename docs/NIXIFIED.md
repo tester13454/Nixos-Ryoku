@@ -59,8 +59,10 @@ In order, every time:
      (automatic with `NIXIFIED_AUTO_ROLLBACK=1`);
    - it proposes the **exact pin command** that would have prevented the
      break, and can create it for you on the spot;
-   - after a rollback it **skips the commit** by default, so a broken
-     `flake.lock` never reaches the remote.
+    - after a rollback it **skips the commit** by default, so a broken
+      `flake.lock` never reaches the remote — and declining the rollback
+      holds the commit back too (`NIXIFIED_COMMIT_DESPITE_FAILURES=1`
+      overrides);
 7. **Commit + push** — stages `flake.lock`, `pins-lock.nix` and all *tracked*
    modifications, commits (`chore(flake): update <date>`) and pushes.
    Untracked files are deliberately left alone — downloads, secrets and
@@ -141,6 +143,7 @@ Passthrough to the pin toolkit — everything in
 | `NIXIFIED_DOCTOR` | `1` | `0` = skip pre/post doctor smoke tests |
 | `NIXIFIED_AUTO_ROLLBACK` | `0` | `1` = roll back without prompting when doctor fails |
 | `NIXIFIED_COMMIT_AFTER_ROLLBACK` | `0` | `1` = commit even after a rollback |
+| `NIXIFIED_COMMIT_DESPITE_FAILURES` | `0` | `1` = commit even when the doctor found regressions and no rollback was done |
 | `NIXIFIED_UPDATES_AUTO` | `0` | `1` = auto-apply local package bumps (default: report only) |
 | `NIXIFIED_PUSH_ARGS` | *(empty)* | Extra args to `git push` |
 
@@ -232,8 +235,18 @@ with `nixified diff`, then commit yourself.
 - `update` never activates a system that didn't build.
 - The doctor only protects what's in the pin registry; unprotected breakage
   is caught by *you*, and the fix is to add a pin so it's caught next time.
+- A failed doctor never reaches the repo: after a rollback the commit is
+  skipped, and **when regressions are detected but you decline the rollback,
+  the commit is held back too** (`NIXIFIED_COMMIT_DESPITE_FAILURES=1`
+  overrides) — a known-broken `flake.lock` is never pushed for other
+  machines to pull.
 - Rollback is one command and instant (`--rollback`), because generations
   are only pruned by `clean`/`nix.gc`, which keep 3 and 7 days respectively.
+  The Limine boot menu keeps the last 10 generations (`maxGenerations`),
+  always covering everything the profile retains. Between a `clean` and the
+  next switch, older menu entries may reference GC'd paths — Limine's
+  `hash_mismatch_panic: no` means picking one just drops back to the menu
+  rather than hanging; entries refresh on the next rebuild.
 - Commits are tracked-files-only by default — deliberate, so scratch files
   and secrets can't leak into an update commit. If you want everything in,
   say so explicitly with `NIXIFIED_ADD_UNTRACKED=1`.

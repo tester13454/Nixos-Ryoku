@@ -65,7 +65,12 @@ in
       enable-rpc = true;
       rpc-listen-all = false;
       rpc-listen-port = 6800;
-      rpc-allow-origin-all = true;
+      # No browser client uses this RPC (only local tooling + the secret),
+      # so cross-origin browser requests are denied outright — rpc-secret
+      # stays the auth for local clients. If you ever add a web UI (e.g.
+      # aria-ng), it must be served from an allowed origin or this flips
+      # back to true deliberately.
+      rpc-allow-origin-all = false;
       enable-dht = true;
       dht-listen-port = 6881;
       listen-port = 6881;

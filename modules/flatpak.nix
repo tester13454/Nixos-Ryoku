@@ -49,6 +49,16 @@
         Type = "oneshot";
         RemainAfterExit = true;
         TimeoutStartSec = "10min";
+        # A failed install (network down at boot, flathub hiccup) must
+        # retry by itself, not wait for the next reboot/switch. oneshot +
+        # Restart=on-failure re-runs the whole script — which is
+        # skip-if-installed, so completed apps are not re-downloaded.
+        Restart = "on-failure";
+        RestartSec = "120s";
+        # ~40 minutes of retrying covers a router reboot or captive
+        # portal login; after that it waits for the next boot/switch.
+        StartLimitBurst = 20;
+        StartLimitIntervalSec = "45min";
       };
     };
   };

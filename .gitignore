@@ -6,3 +6,6 @@ __pycache__/
 
 # nixos-rebuild build-vm disk image (nixos.qcow2 / <hostname>.qcow2)
 *.qcow2
+
+# pins migrate's safety backup of the pre-migration registry
+pins.nix.pre-migrate

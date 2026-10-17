@@ -40,8 +40,9 @@ writeShellApplication {
              NIXIFIED_PINS_AUTO=0    skip the pins guard after update
              NIXIFIED_PINS_RESOLVE=1  re-resolve floating pins after update (network)
              NIXIFIED_DOCTOR=0       skip pins doctor pre/post-update smoke tests
-             NIXIFIED_AUTO_ROLLBACK=1  roll back without prompting when doctor fails
-             NIXIFIED_COMMIT_AFTER_ROLLBACK=1  commit even after a rollback
+              NIXIFIED_AUTO_ROLLBACK=1  roll back without prompting when doctor fails
+              NIXIFIED_COMMIT_AFTER_ROLLBACK=1  commit even after a rollback
+              NIXIFIED_COMMIT_DESPITE_FAILURES=1  commit even when the doctor found regressions and no rollback was done
              NIXIFIED_UPDATES_AUTO=1  also auto-apply upstream version bumps (default: report only)
 
       nixified clean
@@ -161,6 +162,7 @@ writeShellApplication {
       fi
       # --- Pin Doctor: post-update verification ------------------------
       ROLLED_BACK=0
+      DOCTOR_FAILED=0
       if [ "''${NIXIFIED_DOCTOR:-1}" != "0" ]; then
         echo "==> pins doctor (post-update)" >&2
         DOCTOR_OUT="$(mktemp)"
@@ -168,6 +170,7 @@ writeShellApplication {
           tail -n 1 "$DOCTOR_OUT" >&2
         else
           cat "$DOCTOR_OUT" >&2
+          DOCTOR_FAILED=1
           NEW_SYS="$(readlink -f /run/current-system)"
           echo "==> pins doctor: regressions detected — root-cause analysis:" >&2
           RCA_OUT="$(mktemp)"
@@ -207,9 +210,19 @@ writeShellApplication {
           fi
         fi
       fi
+      # Commit policy: never push a known-broken update. After a rollback
+      # the lock describes the broken rev (kept locally for inspection);
+      # when the doctor failed but no rollback was performed, committing
+      # would publish the same breakage to every other machine that pulls
+      # the repo — so it is held back too, unless explicitly overridden.
       if [ "$ROLLED_BACK" = "1" ] && [ "''${NIXIFIED_COMMIT_AFTER_ROLLBACK:-0}" != "1" ]; then
         echo "nixified: skipping commit after rollback (set" >&2
         echo "nixified: NIXIFIED_COMMIT_AFTER_ROLLBACK=1 to commit anyway)" >&2
+      elif [ "$DOCTOR_FAILED" = "1" ] && [ "''${NIXIFIED_COMMIT_DESPITE_FAILURES:-0}" != "1" ]; then
+        echo "nixified: doctor found regressions and no rollback was performed —" >&2
+        echo "nixified: NOT committing/pushing a known-broken flake.lock." >&2
+        echo "nixified: fix forward (see the pin suggestion above) or set" >&2
+        echo "nixified: NIXIFIED_COMMIT_DESPITE_FAILURES=1 to push anyway." >&2
       else
         commit_and_push
       fi

@@ -69,13 +69,33 @@ need_root_file /etc/secrets/platform-lv-callback-secret "Linkvertise callback se
 
 echo "==> user secrets ($TARGET_HOME)"
 if [ "$(id -u)" -eq 0 ]; then
+  # Run as the target user (not root) so ownership is correct from the
+  # start; the lt-proxy.env template is copied from secrets/ when present,
+  # else a bare placeholder line is written. Files are never overwritten.
+  SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  CREATED=0
   su "$TARGET_USER" -c "
     set -euo pipefail
     f='$TARGET_HOME/.config/aria2/rpc-secret'
     if [ ! -s \"\$f\" ]; then mkdir -p '$TARGET_HOME/.config/aria2'; openssl rand -hex 32 > \"\$f\"; chmod 600 \"\$f\"; echo '  generated: aria2 rpc-secret'; else echo '  ok: aria2 rpc-secret'; fi
+  " || FAIL=1
+  su "$TARGET_USER" -c "
+    set -euo pipefail
     f='$TARGET_HOME/.config/lt-proxy.env'
-    if [ ! -s \"\$f\" ]; then echo '  MISSING: lt-proxy.env (GROQ_API_KEY=...; see secrets/lt-proxy.env.example)'; else echo '  ok: lt-proxy.env'; fi
-  "
+    if [ ! -s \"\$f\" ]; then
+      mkdir -p '$TARGET_HOME/.config'
+      if [ -f '$SCRIPT_DIR/../secrets/lt-proxy.env.example' ]; then
+        cp '$SCRIPT_DIR/../secrets/lt-proxy.env.example' \"\$f\"
+      else
+        printf 'GROQ_API_KEY=paste-your-key-here\n' > \"\$f\"
+      fi
+      chmod 600 \"\$f\"
+      echo '  created: lt-proxy.env TEMPLATE — fill in GROQ_API_KEY (secrets/lt-proxy.env.example)' >&2
+      exit 1
+    fi
+    grep -q '^GROQ_API_KEY=paste-your-key-here' \"\$f\" 2>/dev/null && { echo '  UNFILLED: lt-proxy.env still has the placeholder key' >&2; exit 1; }
+    exit 0
+  " || FAIL=1
 else
   need_user_file "$TARGET_HOME/.config/aria2/rpc-secret" "aria2 RPC secret" openssl rand -hex 32
   need_user_file "$TARGET_HOME/.config/lt-proxy.env" "GROQ_API_KEY=... (see secrets/lt-proxy.env.example)"
