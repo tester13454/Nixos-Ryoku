@@ -4,12 +4,14 @@
 , git
 , openssh
 , nixos-rebuild
+, pins
+, check-updates
 }:
 
 writeShellApplication {
   name = "nixified";
 
-  runtimeInputs = [ nix git openssh nixos-rebuild ];
+  runtimeInputs = [ nix git openssh nixos-rebuild pins check-updates ];
 
   text = ''
     set -euo pipefail
@@ -35,6 +37,12 @@ writeShellApplication {
              NIXIFIED_KEEP_GENERATIONS=N  generations to keep (default 3)
              NIXIFIED_ADD_UNTRACKED=1  'git add -A' instead of tracked-only
              NIXIFIED_MSG="custom message"  override commit message
+             NIXIFIED_PINS_AUTO=0    skip the pins guard after update
+             NIXIFIED_PINS_RESOLVE=1  re-resolve floating pins after update (network)
+             NIXIFIED_DOCTOR=0       skip pins doctor pre/post-update smoke tests
+             NIXIFIED_AUTO_ROLLBACK=1  roll back without prompting when doctor fails
+             NIXIFIED_COMMIT_AFTER_ROLLBACK=1  commit even after a rollback
+             NIXIFIED_UPDATES_AUTO=1  also auto-apply upstream version bumps (default: report only)
 
       nixified clean
         delete all generations except the last N (system + user profiles),
@@ -49,6 +57,9 @@ writeShellApplication {
         nix flake check $DIR [args]
       nixified diff
         git -C $DIR status + diff --stat
+      nixified pin …
+        passthrough to the pins toolkit (check/apply/resolve/add/list/
+        enable/disable/remove/migrate/doctor — see: pins help)
     USAGE
     }
 
@@ -95,6 +106,7 @@ writeShellApplication {
       # Untracked files (downloads, secrets, scratch) are left alone unless
       # NIXIFIED_ADD_UNTRACKED=1 explicitly opts into 'git add -A'.
       git add flake.lock 2>/dev/null || true
+      git add pins-lock.nix 2>/dev/null || true
       if [ "''${NIXIFIED_ADD_UNTRACKED:-0}" = "1" ]; then
         git add -A
       else
@@ -118,11 +130,89 @@ writeShellApplication {
       split_on_dashdash "$@"
       require_dir
       sudo -v
+      # --- Pin Doctor: pre-update baseline -----------------------------
+      DOCTOR_BASE="''${XDG_CACHE_HOME:-$HOME/.cache}/pins/doctor-baseline.json"
+      OLD_SYS="$(readlink -f /run/current-system)"
+      if [ "''${NIXIFIED_DOCTOR:-1}" != "0" ]; then
+        echo "==> pins doctor (pre-update baseline)" >&2
+        pins doctor --save-base "$DOCTOR_BASE" >/dev/null 2>&1 || true
+      fi
       echo "==> nix flake update (''${FLAKE_ARGS[*]:-defaults})" >&2
       nix flake update "''${FLAKE_ARGS[@]}"
       echo "==> sudo nixos-rebuild switch --flake $TARGET ''${REBUILD_ARGS[*]}" >&2
       sudo nixos-rebuild switch --flake "$TARGET" "''${REBUILD_ARGS[@]}"
-      commit_and_push
+      # Pin registry guard: removes pins whose conditions expired, and
+      # (opt-in, needs network) re-floats floating pins gate-checked.
+      if [ "''${NIXIFIED_PINS_RESOLVE:-0}" = "1" ]; then
+        echo "==> pins resolve --refresh (floating pins)" >&2
+        pins resolve --refresh || true
+      fi
+      if [ "''${NIXIFIED_PINS_AUTO:-1}" != "0" ]; then
+        echo "==> pins apply (pin guard)" >&2
+        pins apply || true
+      fi
+      # Local-package update check: reports newer upstream versions; with
+      # NIXIFIED_UPDATES_AUTO=1 it also bumps version + hashes (build-verified).
+      echo "==> check-updates (local package versions)" >&2
+      if [ "''${NIXIFIED_UPDATES_AUTO:-0}" = "1" ]; then
+        check-updates --apply || true
+      else
+        check-updates || true
+      fi
+      # --- Pin Doctor: post-update verification ------------------------
+      ROLLED_BACK=0
+      if [ "''${NIXIFIED_DOCTOR:-1}" != "0" ]; then
+        echo "==> pins doctor (post-update)" >&2
+        DOCTOR_OUT="$(mktemp)"
+        if pins doctor --compare "$DOCTOR_BASE" >"$DOCTOR_OUT" 2>&1; then
+          tail -n 1 "$DOCTOR_OUT" >&2
+        else
+          cat "$DOCTOR_OUT" >&2
+          NEW_SYS="$(readlink -f /run/current-system)"
+          echo "==> pins doctor: regressions detected — root-cause analysis:" >&2
+          RCA_OUT="$(mktemp)"
+          pins doctor --rca "$OLD_SYS" "$NEW_SYS" | tee "$RCA_OUT" >&2
+          SUGGESTION="$(grep -m1 '^pin-suggestion:' "$RCA_OUT" | cut -d' ' -f2- || true)"
+          rm -f "$DOCTOR_OUT" "$RCA_OUT"
+          # Rollback prompt (auto with NIXIFIED_AUTO_ROLLBACK=1).
+          DO_ROLLBACK=0
+          if [ "''${NIXIFIED_AUTO_ROLLBACK:-0}" = "1" ]; then
+            DO_ROLLBACK=1
+          elif [ -t 0 ]; then
+            read -r -p "nixified: roll back to the previous generation? [y/N] " _ans
+            case "''${_ans:-}" in y|Y|yes|YES) DO_ROLLBACK=1 ;; esac
+          fi
+          if [ "$DO_ROLLBACK" = "1" ]; then
+            echo "==> sudo nixos-rebuild switch --rollback" >&2
+            sudo nixos-rebuild switch --rollback >/dev/null 2>&1 || true
+            ROLLED_BACK=1
+            echo "nixified: rolled back. NOTE: flake.lock still describes the" >&2
+            echo "nixified: broken update — add a pin (see suggestion above) or" >&2
+            echo "nixified: revert flake.lock before the next rebuild." >&2
+          fi
+          # Pin-suggester: offer to create the suggested rollback pin.
+          if [ -n "$SUGGESTION" ]; then
+            echo "nixified: suggested rollback pin:" >&2
+            echo "  $SUGGESTION" >&2
+            CREATE_PIN=0
+            if [ -t 0 ] && [ "$ROLLED_BACK" = "0" ]; then
+              read -r -p "nixified: create it now? [y/N] " _ans2
+              case "''${_ans2:-}" in y|Y|yes|YES) CREATE_PIN=1 ;; esac
+            fi
+            if [ "$CREATE_PIN" = "1" ]; then
+              # shellcheck disable=SC2086
+              $SUGGESTION && pins resolve || true
+              echo "nixified: pin created — rebuild to activate it." >&2
+            fi
+          fi
+        fi
+      fi
+      if [ "$ROLLED_BACK" = "1" ] && [ "''${NIXIFIED_COMMIT_AFTER_ROLLBACK:-0}" != "1" ]; then
+        echo "nixified: skipping commit after rollback (set" >&2
+        echo "nixified: NIXIFIED_COMMIT_AFTER_ROLLBACK=1 to commit anyway)" >&2
+      else
+        commit_and_push
+      fi
       if [ "''${NIXIFIED_NO_CLEAN:-0}" = "1" ]; then
         echo "nixified: NIXIFIED_NO_CLEAN=1, skipping clean" >&2
       else
@@ -183,6 +273,7 @@ writeShellApplication {
       boot) shift; cmd_boot "$@" ;;
       check) shift; cmd_check "$@" ;;
       diff|status) shift; cmd_diff "$@" ;;
+      pin|pins) shift; exec pins "$@" ;;
       clean|gc) shift; cmd_clean "$@" ;;
       -h|--help|help|"") usage; [ -z "''${1:-}" ] && exit 1 || exit 0 ;;
       *) echo "nixified: unknown command '$1'" >&2; usage; exit 1 ;;

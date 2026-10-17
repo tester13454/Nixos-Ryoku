@@ -21,8 +21,10 @@
       wantedBy = [ "multi-user.target" ];
       serviceConfig = {
         User = config.ryoku.host.username;
-        EnvironmentFile = "/home/mst/.config/lt-proxy.env";
-        ExecStart = "${pkgs.python3}/bin/python3 /home/mst/nixos/scripts/proxy.py";
+        EnvironmentFile = "${config.ryoku.host.homeDirectory}/.config/lt-proxy.env";
+        # proxy.py is copied into the store at eval time — the unit must
+        # not depend on the live flake checkout surviving at $FLAKE_DIR.
+        ExecStart = "${pkgs.python3}/bin/python3 ${../scripts/proxy.py}";
         Restart = "on-failure";
       };
     };

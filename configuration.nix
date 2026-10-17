@@ -4,6 +4,7 @@
   imports = [
     ./hardware-configuration.nix
     ./features.nix
+    ./pins.nix
     ./modules
   ];
 
@@ -148,6 +149,8 @@
     curl
     pkgs.nur.repos.Ev357.helium
     wl-clipboard
+    pins # pins.nix registry toolkit: check/apply/resolve (runs in `nixified update`)
+    check-updates # upstream version checker for pkgs/* (also runs in `nixified update`)
   ];
 
   programs.nixified = {
@@ -176,11 +179,11 @@
   hardware.steam-hardware.enable = true;
   hardware.enableRedistributableFirmware = true;
 
+  # NOTE: the temporary Mesa/GL pin moved to pins.nix (myPins.mesa-glibc);
+  # managed + auto-removable via `check-pins` (runs in `nixified update`).
   hardware.graphics = {
     enable = true;
-    enable32Bit = true;
-    package = inputs.nixpkgs-gl-good.legacyPackages.${pkgs.stdenv.hostPlatform.system}.mesa;
-    package32 = inputs.nixpkgs-gl-good.legacyPackages.${pkgs.stdenv.hostPlatform.system}.pkgsi686Linux.mesa;
+    enable32Bit = true; # Crucial for 32-bit Steam UI/OpenGL/Vulkan
   };
 
   programs.steam = {

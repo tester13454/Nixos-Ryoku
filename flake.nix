@@ -13,17 +13,6 @@
       url = "github:NixOS/nixpkgs/56c02bc00adcf003215cc4bd996d6efaf4cff188";
     };
     nur.url = "github:nix-community/NUR";
-    # TEMPORARY PIN (2026-10-03): locked nixpkgs is mid glibc
-    # 2.42 -> 2.44 transition. Its rebuilt mesa needs GLIBC_2.43+, but
-    # Ryoku's pinned Hyprland 0.56.2 / quickshell 0.3.0 RUNPATH-pin libm
-    # 2.42, so gbm_create_device fails -> "no allocator available" ->
-    # Hyprland SIGABRT after SDDM login (gens 125/126/127/205).
-    # Hyprland 0.56.2's store path is UNCHANGED even after nixpkgs updates
-    # (verified 2026-10-06), so this pin stays until Ryoku rebuilds Hyprland.
-    # REMOVE once programs.hyprland.package's store path changes and re-test.
-    nixpkgs-gl-good = {
-      url = "github:NixOS/nixpkgs/20b1ddd1aa5ace70c9468305030aa4f9ef79671b";
-    };
     hermes-agent.url = "github:NousResearch/hermes-agent";
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     llm-agents.url = "github:numtide/llm-agents.nix";
@@ -74,6 +63,8 @@
                 charplatform-memory-worker-dev = final.callPackage ./pkgs/charplatform-memory-worker-dev {};
                 tt-offline = final.callPackage ./pkgs/tt-offline {};
                 nixified = final.callPackage ./pkgs/nixified {};
+                pins = final.callPackage ./pkgs/pins {};
+                check-updates = final.callPackage ./pkgs/check-updates {};
                 opencode = final.callPackage ./pkgs/opencode {};
                 # Prebuilt ONNX Runtime w/ AMD MIGraphX EP. nixpkgs' own
                 # `rocmSupport = true` has no binary-cache substitute, so it

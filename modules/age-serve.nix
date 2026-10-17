@@ -7,9 +7,10 @@
 # any chat-critical path: a dead shadow classifier degrades to
 # classifier_unavailable, never to failed turns.
 #
-# The model directory lives outside the store (/home/mst/.layatrain),
-# because a 2GB checkpoint does not belong in /nix/store. The unit pins
-# code (serve_age.py into a wrapped venv) and pins laya==0.4.2 at runtime.
+# The model directory lives outside the store (under the primary user's
+# home, via ryoku.host.homeDirectory), because a 2GB checkpoint does not
+# belong in /nix/store. The unit pins code (serve_age.py into a wrapped
+# venv) and pins laya==0.4.2 at runtime.
 {
   config,
   lib,
@@ -18,7 +19,7 @@
 }: let
   cfg = config.myPlatform.ageServe;
 
-  # The training venv (/home/mst/.layatrain) holds the pinned stack:
+  # The training venv (under $HOME/.layatrain) holds the pinned stack:
   # torch+rocm10.1.0 (gfx1200 wheel), transformers>=5, laya==0.4.2.
   # It is a plain venv, not a nix python env, because the ROCm torch
   # wheel bundles its own SDK. The unit execs its python directly and
@@ -26,11 +27,11 @@
   #
   # Private checkout only: this references the proprietary serve_age.py.
   privateScript = pkgs.writeShellScript "age-serve" ''
-    export LD_LIBRARY_PATH="/nix/store/r48746qznwqxxl9qzd8f08ny8mg1dg2y-gcc-15.3.0-lib/lib''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    export LD_LIBRARY_PATH="${pkgs.gcc.cc.lib}/lib''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
     export AGE_CKPT="${cfg.checkpoint}"
     export AGE_HOST="127.0.0.1"
     export AGE_PORT="${toString cfg.port}"
-    exec /home/mst/.layatrain/bin/python ${../scripts/age/serve_age.py}
+    exec "${cfg.venvPython}" ${../scripts/age/serve_age.py}
   '';
 
   sidecarPkg =
@@ -60,10 +61,19 @@ in {
 
     checkpoint = lib.mkOption {
       type = lib.types.str;
-      default = "/home/mst/.layatrain/laya-age-v10/laya-age";
+      default = "${config.ryoku.host.homeDirectory}/.layatrain/laya-age-v10/laya-age";
       description = ''
         Fine-tuned checkpoint directory (safetensors + tokenizer, the
         layout laya.load reads). Outside the store by design.
+      '';
+    };
+
+    venvPython = lib.mkOption {
+      type = lib.types.str;
+      default = "${config.ryoku.host.homeDirectory}/.layatrain/bin/python";
+      description = ''
+        Python interpreter of the training venv (pinned ROCm torch stack).
+        Outside the store by design.
       '';
     };
 
