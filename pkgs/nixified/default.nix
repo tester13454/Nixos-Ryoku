@@ -1,11 +1,14 @@
 { lib
+, pkgs
 , writeShellApplication
 , nix
 , git
 , openssh
 , nixos-rebuild
-, pins
-, check-updates
+  # Toolkit deps. In hosts these resolve to the overlay's builds; in the
+  # standalone packages output (no overlay) they build from source.
+, pins ? pkgs.callPackage ../pins { }
+, check-updates ? pkgs.callPackage ../check-updates { }
 }:
 
 writeShellApplication {
@@ -200,6 +203,17 @@ writeShellApplication {
         rm -f "$SWITCH_LOG"
         echo "==> switch FAILED (exit $rc) — log captured: $FAIL_LOG" >&2
         maybe_repair "$FAIL_LOG"
+        if [ "''${NIXIFIED_REPAIR_SUCCEEDED:-0}" = "1" ]; then
+          # The repaired system is live and doctor-checked; commit the fix
+          # (tracked files only, per commit_and_push) and finish the flow.
+          if [ -z "''${NIXIFIED_MSG:-}" ]; then
+            export NIXIFIED_MSG="repair: AI-fixed update failure (harness + doctor green)"
+          fi
+          commit_and_push
+          command -v nix-repair >/dev/null 2>&1 && nix-repair context "$DIR" >/dev/null 2>&1 || true
+          echo "==> done (repaired)" >&2
+          exit 0
+        fi
         exit 1
       fi
       # Pin registry guard: removes pins whose conditions expired, and
@@ -329,6 +343,7 @@ writeShellApplication {
         rm -f "$SWITCH_LOG"
         echo "==> switch FAILED (exit $rc) — log captured: $FAIL_LOG" >&2
         maybe_repair "$FAIL_LOG"
+        [ "''${NIXIFIED_REPAIR_SUCCEEDED:-0}" = "1" ] && return 0
         return 1
       fi
     }

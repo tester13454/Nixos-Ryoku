@@ -259,7 +259,7 @@ writeShellApplication {
       # shellcheck disable=SC2154
       cat > "$WT/opencode.json" <<JSON
     {
-      "$schema": "https://opencode.ai/config.json",
+      "\$schema": "https://opencode.ai/config.json",
       "instructions": ["AGENTS.md", "agent/verification.md", "agent/pipeline.md", "agent/generated/*.md"],
       "permission": {
         "bash": {
@@ -271,6 +271,10 @@ writeShellApplication {
           "nixos-rebuild build*": "allow",
           "nixos-rebuild dry-build*": "allow",
           "pins *": "allow",
+          "NIXIFIED_DIR=* pins": "allow",
+          "NIXIFIED_DIR=* pins *": "allow",
+          "NIXIFIED_FLAKE=* pins": "allow",
+          "NIXIFIED_FLAKE=* pins *": "allow",
           "git add *": "allow",
           "git commit *": "allow",
           "git status*": "allow",
@@ -293,8 +297,8 @@ writeShellApplication {
           "git push*": "deny"
         },
         "edit": { "*": "allow" },
-        "webfetch": { "*": "deny" },
-        "external_directory": { "*": "deny" },
+        "webfetch": "deny",
+        "external_directory": "deny",
         "doom_loop": "deny"
       }
     }
@@ -309,6 +313,15 @@ writeShellApplication {
 
     seed_shadow() {
       local WT="$1"
+      # Per-worktree git exclude: the session's opencode.json is an agent
+      # artifact, not repo content — without this, `git add -A` (required
+      # for flake visibility) stages it and the merge would sweep it into
+      # the real tree.
+      local gdir
+      gdir="$(git -C "$WT" rev-parse --git-dir)"
+      mkdir -p "$gdir/info"
+      grep -qx "opencode.json" "$gdir/info/exclude" 2>/dev/null \
+        || echo "opencode.json" >> "$gdir/info/exclude"
       # Copy the failed update's dirty tracked state (staged + unstaged) so
       # the agent repairs exactly what broke. Committed as the base so the
       # agent's delta is diffable (and so an empty dirty state still works).

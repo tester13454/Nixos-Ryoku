@@ -28,6 +28,9 @@
     environment.variables = {
       # Failure capture + repair offer are on for this host.
       NIXIFIED_REPAIR = lib.mkDefault "1";
+      # The repair agent's model: flash-class (fast, cheap) but a proven
+      # agentic coder on this repository. Override per host or at runtime.
+      NIXIFIED_REPAIR_MODEL = lib.mkDefault "opencode/glm-5.3-flash-free";
     } // lib.optionalAttrs config.my.features.aiRepairOmniroute {
       # Provider layer: point the repair agent at the local gateway.
       OMNIROUTE_URL = lib.mkDefault "http://127.0.0.1:20128/v1";
