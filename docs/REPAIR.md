@@ -18,15 +18,29 @@ nixified update   (or nixified switch)
                 1. shadow worktree seeded with the failed update's state
                 2. agent context regenerated (repo map, pin digest,
                    failure log — into the worktree)
-                3. opencode runs headless, unprivileged, with sudo and
-                   every activation command DENIED (deny rules hold
-                   under --auto)
-                4. the orchestrator re-verifies everything itself:
+          3. opencode runs headless, unprivileged, with sudo and every
+                   activation command DENIED (deny rules hold under
+                   --auto); file-writing shell primitives are kept out of
+                   the allowlist entirely (no cat/sed/find), impure/expr
+                   evaluation forms are denied (eval-time fetchurl is an
+                   exfiltration channel), and orchestrator git runs with
+                   hooks disabled
+          4. the orchestrator re-verifies everything itself — seven
+                   non-activating checks, with detail outputs OUTSIDE the
+                   worktree: the agent sees only per-check verdicts, guard
+                   specifics surface to the human at review:
                     a. nix build <shadow>#…toplevel   (the core proof)
                     b. pins check                      (conditions)
-                    c. nix flake check --no-build      (non-blocking)
+                    c. sibling-host evaluation        (templates skipped)
                     d. diff guards: scope, credential scan, no new inputs
-                   Failed rounds are fed back (max 3 by default).
+                    e. security regression guard — wrappers, firewall
+                       ports, users/groups, trusted-users, passwordless
+                       sudo, sshd: only LOOSENING fails (Case C catcher)
+                    f. fetch-URL guard — query-string URLs and stray
+                       builtins.fetch* rejected (exfil hallmark)
+                    g. assertion integrity — removed assertion lines
+                       rejected outright
+                   Failed rounds feed verdicts back (max 3 by default).
                 5. all green → the delta is merged into the real tree and
                    shown to you (files changed + nix store diff-closures)
                 6. password prompt → switch → pins doctor vs the pre-update
@@ -49,17 +63,31 @@ repair launch, so the agent always navigates the current tree).
   timestamp).
 - **Deny rules hold under `--auto`.** `sudo *`,
   `nixos-rebuild switch|test|boot|dry-activate*`, and `git push*` are
-  denied at the tool layer, not by convention.
+  denied at the tool layer, not by convention. File-writing shell
+  primitives (cat/sed/find) are excluded from the allowlist; impure and
+  `--expr` evaluation forms are denied (eval-time `builtins.fetchurl`
+  would be a network exfiltration channel); the orchestrator's own git
+  operations run with hooks disabled.
 - **The agent's claim is never trusted.** The orchestrator re-runs the
   harness itself; only orchestrator-verified green merges, and the merge
-  is shown to you before the switch.
-- **Scope + credential guards.** Edits outside the config tree
-  (`secrets/`, `platform/`, `scripts/`, …) and credential-shaped literals
-  in the diff are automatic rejections.
-- **Stated residual risk:** opencode has no OS-level sandbox. The trust
-  boundary is the deny rules + the worktree jail + the verification
-  harness, with activation human-gated. Container/VM hardening of the
-  agent session is a possible future step.
+  is shown to you before the switch. Harness detail outputs live outside
+  the worktree — the agent sees verdicts only, which also shrinks the
+  prompt-injection surface in its feedback channel.
+- **Security regression guard (Case C).** The harness evaluates
+  security-relevant options (setuid wrappers, firewall, users/groups,
+  trusted-users, passwordless sudo, sshd) before and after the agent's
+  work and rejects any loosening — a buildable-but-weakened repair does
+  not pass. Wrapper changes are permitted only through `pins/` (the
+  sanctioned mechanism — see pins/hyprland-elf-wrapper.nix), and then
+  surface as notes in the human review.
+- **Stated residual risk:** a successful build proves the system
+  builds, not that it is safe or correct. Runtime behavior is covered by
+  the post-switch doctor (now with a system-wide failed-units sweep) and
+  one-key rollback. The final human approval remains the load-bearing
+  trust boundary. opencode has no OS-level sandbox; the trust stack is
+  deny rules + no write primitives + worktree jail + unprivileged user +
+  harness + human review. Container/VM hardening of the agent session is
+  a possible future step.
 
 ## Usage
 

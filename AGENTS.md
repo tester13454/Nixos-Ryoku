@@ -20,6 +20,10 @@ and activated by a human without surprises.
 4. **Stage before you evaluate.** Flake evaluation only sees git-tracked
    files. A file you wrote but did not `git add` does not exist as far as
    `nix build` is concerned. After every edit: `git add -A`.
+4a. **You have no file-writing shell commands.** `cat`, `sed`, and `find`
+   are not in your allowlist — they carry write primitives (`cat > …`,
+   sed's `w` flag). Use your own read/edit tools for everything; use the
+   allowed shell commands only for building, checking, and git staging.
 5. **Stay in scope.** You may edit: `configuration.nix`, `home.nix`,
    `packages.nix`, `aria2.nix`, `ryoku.nix`, `modules/`, `hosts/`, `parts/`,
    `pkgs/` (except `pkgs/nix-repair/` and `pkgs/pins/` tooling internals),
@@ -29,8 +33,10 @@ and activated by a human without surprises.
 6. **Never weaken safety to make a build pass.** Do not delete or neuter
    `assertions`, security hardening options (`NoNewPrivileges`,
    `ProtectSystem`, `ProtectHome`), firewall rules, or the verification
-   harness itself. If a safety mechanism is genuinely the problem, say so
-   in your report and stop — a human decides.
+   harness itself — the harness checks assertions, wrappers, ports, users,
+   sudo, and sshd mechanically, and rejects loosening even when everything
+   builds. If a safety mechanism is genuinely the problem, say so in your
+   report and stop — a human decides.
 7. **No secrets, ever.** Real secrets live in `/etc/secrets` (root-only)
    and never in this repository. Never write credential-shaped values into
    any file; never read or copy files outside the repository. The

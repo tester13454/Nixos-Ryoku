@@ -1,9 +1,14 @@
 # agent/verification.md — the harness the repair agent must satisfy
 
 The orchestrator re-runs every check below itself after you finish — your
-own claim of success is never sufficient. Run them yourself first so you
-iterate before the orchestrator judges you. All commands run from the
-worktree root, unprivileged, with zero activation.
+own claim of success is never sufficient. Its **detail outputs live outside
+the worktree**: you see only per-check verdicts (pass/fail + reason) in
+`agent/generated/round-N-verdict.md`, plus the full errors you can reproduce
+yourself with the allowed commands. Guard specifics (security-regression
+details, credential hits) are withheld from you and shown to the human at
+review. Run the checks yourself first so you iterate before the orchestrator
+judges you. All commands run from the worktree root, unprivileged, with
+zero activation.
 
 Environment: `NIXIFIED_DIR` must point at the worktree and
 `NIXIFIED_FLAKE` at the host being repaired (the orchestrator exports both;
@@ -40,19 +45,14 @@ NIXIFIED_DIR="$PWD" NIXIFIED_FLAKE="$NIXIFIED_FLAKE" pins resolve
 (gate-checked; a rejected candidate leaves the previous lock entry — read
 docs/pins.md before inventing specs).
 
-### 3. Flake evaluation
+### 3. Sibling-host evaluation
 
-```
-nix flake check --no-build
-```
+Every other real host must still evaluate — a shared-module regression that
+breaks a sibling is not a fix. (Templates with CHANGE_ME placeholders are
+skipped by design.) If you touched modules/, parts/ or pkgs/, assume this
+check is watching.
 
-KNOWN FOOTGUN: the `packages` output fails on unfree licenses (e.g.
-charplatform-server-dev) because flake check does not use the NixOS
-config's `allowUnfree`. That specific failure is **non-blocking** — report
-it and move on if (and only if) the failing attr is an unfree package and
-the `nixosConfigurations` evaluation itself is clean.
-
-### 4. Diff guards (run these yourself before reporting)
+### 4. Diff guards (scope, credentials, inputs)
 
 ```
 git diff --name-only HEAD        # files changed vs the failed-update state
@@ -61,14 +61,32 @@ git diff --name-only HEAD        # files changed vs the failed-update state
 - Scope: only files listed in AGENTS.md §5 (Stay in scope). Touching
   `secrets/`, `platform/`, `memory-worker/`, `clients/`, `scripts/`,
   `pkgs/nix-repair/`, or this agent directory = automatic rejection.
-- Credential scan: your diff must contain no credential-shaped literals
-  (`sk-…`, `ghp_…`, `AKIA…`, `BEGIN … PRIVATE KEY`, `xox[baprs]-…`,
-  `password =`, API-key-looking strings). The orchestrator scans and
-  rejects.
+- Credential scan: your diff must contain no credential-shaped literals.
 - New flake inputs: adding an input to flake.nix is not a repair — propose
   it in your report instead.
 
-### 5. What your fix changes (for the human)
+### 5. Security regression guard
+
+The orchestrator evaluates a curated list of security-relevant options
+(setuid wrappers, firewall ports, users/groups, nix trusted-users,
+passwordless sudo, sshd settings) before and after your work. **Only
+loosening fails** — tightening is yours to make. If it fails you see only
+the verdict; the human sees the specifics. Never: add a wrapper, redirect
+a wrapper's source, open a port, disable the firewall, add a user or group
+member, enable sshd or its password auth, or make sudo passwordless.
+
+### 6. Fetch-URL guard
+
+No URL with a query string may appear in your delta (the exfiltration
+hallmark), and `builtins.fetch*` belongs only in `pins/` and `pkgs/` —
+modules, hosts, and the root configs never legitimately fetch.
+
+### 7. Assertion integrity guard
+
+Removing `assertion =` lines without adding replacements is rejected
+outright — safety checks are not obstacles to repair, they are the rules.
+
+### What your fix changes (for the human)
 
 ```
 nix store diff-closures /run/current-system \

@@ -26,6 +26,7 @@
 #                       the first/only auth module (later fallbacks are
 #                       standard hardening and pass)
 #   service-sweep       NetworkManager/polkit/logind active
+#   unit-health        no failed units system-wide
 """Smoke-test the running system for graphics/audio/login regressions."""
 import glob as globmod
 import json
@@ -258,6 +259,20 @@ def t_service_sweep():
     return (PASS, "NetworkManager/polkit/logind active")
 
 
+def t_unit_health():
+    # Wide net for anything the focused probes miss: a repair that leaves a
+    # unit crash-looping (Case B) surfaces here on the post-switch compare.
+    r = sh(["systemctl", "--failed", "--no-legend"])
+    units = [
+        line.split()[0]
+        for line in (r.stdout or "").splitlines()
+        if line.strip() and not line.startswith("  ")
+    ]
+    if units:
+        return (FAIL, f"failed units: {', '.join(units[:5])}")
+    return (PASS, "no failed units")
+
+
 TESTS = [
     ("display-manager", lambda ctx: t_display_manager()),
     ("session-loader", lambda ctx: t_session_loader(ctx["root"])),
@@ -267,6 +282,7 @@ TESTS = [
     ("audio-pipewire", lambda ctx: t_audio_pipewire()),
     ("pam-sanity", lambda ctx: t_pam_sanity()),
     ("service-sweep", lambda ctx: t_service_sweep()),
+    ("unit-health", lambda ctx: t_unit_health()),
 ]
 
 
