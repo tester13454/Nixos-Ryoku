@@ -232,6 +232,10 @@ with `nixified diff`, then commit yourself.
 
 ## Safety model, honestly stated
 
+(When a failure does slip through, `nixified` captures the log and can
+hand it to an AI repair agent that works on a shadow copy — see
+[docs/REPAIR.md](REPAIR.md).)
+
 - `update` never activates a system that didn't build.
 - The doctor only protects what's in the pin registry; unprotected breakage
   is caught by *you*, and the fix is to add a pin so it's caught next time.

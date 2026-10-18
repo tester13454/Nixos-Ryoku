@@ -9,3 +9,6 @@ __pycache__/
 
 # pins migrate's safety backup of the pre-migration registry
 pins.nix.pre-migrate
+
+# AI repair agent: auto-generated context (regenerated per run/after updates)
+agent/generated/

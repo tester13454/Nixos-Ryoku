@@ -27,6 +27,8 @@ in {
     nixified = lib.mkEnableOption "the nixified update/rebuild helper";
     fightplanner = lib.mkEnableOption "the FightPlanner desktop entry (requires the AppImage in ~/Downloads/aria2 — see home.nix)";
     ttOffline = lib.mkEnableOption "the TT-Offline downloader CLI (tt): TikTok FYP scraping + yt-dlp/Cobalt video + Spotify/YouTube music, with its dev python env and CLI media toolchain (source ships in pkgs/tt-offline/app)";
+    aiRepair = lib.mkEnableOption "the AI-assisted update repair stack: failure-log capture on nixified update/switch, the nix-repair orchestrator (shadow worktree + verification harness), and the opencode agent. Root exists only at the final human-approved switch";
+    aiRepairOmniroute = lib.mkEnableOption "the OmniRoute model-router gateway (loopback podman container) as the repair agent's provider layer; upstream provider keys come from /etc/secrets/omniroute.env";
   };
 
   config = {

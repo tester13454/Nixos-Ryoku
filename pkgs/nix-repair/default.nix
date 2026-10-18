@@ -1,0 +1,489 @@
+# nix-repair — the update-repair orchestrator.
+#
+# Invoked by `nixified` when an update/switch fails (and manually as
+# `nixified repair [logfile]`). Flow:
+#
+#   1. shadow: git worktree on a branch (never detached — nix#5267) seeded
+#      with the failed update's dirty state, committed as the base so the
+#      agent's delta is diffable against it
+#   2. context: agent/generated/ regenerated into the worktree (repo map,
+#      pin-registry digest = the known-fixes corpus, failure log)
+#   3. agent: opencode run --auto inside the worktree under a strict
+#      permission profile — sudo and every activation command are DENIED,
+#      and deny rules hold under --auto (opencode docs)
+#   4. harness: orchestrator-verified, non-activating checks (build
+#      toplevel, pins check, flake eval, scope/credential/new-input diff
+#      guards against the shadow's BASE commit). The agent's own claim of
+#      success is never sufficient; failed rounds are fed back (max
+#      NIXIFIED_REPAIR_MAX_ROUNDS)
+#   5. merge: copy the verified delta (base..tip) into the real tree, show
+#      diff-closures + changed files, ONE fresh sudo prompt (the agent
+#      session outlives the sudo timestamp by design), switch, doctor
+#      compare, rollback offer
+#
+# THREAT-MODEL posture: the agent runs as the unprivileged user inside the
+# worktree; real secrets live in /etc/secrets (root-only 0400/0600) and are
+# never in the repository, so an unprivileged agent process cannot read or
+# leak them; root exists only at the human-approved switch.
+{
+  lib,
+  pkgs,
+  writeShellApplication,
+  opencode,
+  git,
+  nix,
+  nixos-rebuild,
+  coreutils,
+  gnugrep,
+  gnused,
+  jq,
+  findutils,
+  diffutils,
+  # The pins toolkit. In hosts this resolves to the overlay's build; in
+  # the standalone packages output (no overlay) it builds from source.
+  pins ? pkgs.callPackage ../pins { },
+}:
+
+writeShellApplication {
+  name = "nix-repair";
+
+  runtimeInputs = [
+    opencode
+    git
+    nix
+    nixos-rebuild
+    pins
+    coreutils
+    gnugrep
+    gnused
+    jq
+    findutils
+    diffutils
+  ];
+
+  # shellcheck disable=SC2016
+  text = ''
+    set -euo pipefail
+
+    DIR="''${NIXIFIED_DIR:-$HOME/nixos}"
+    FLAKE="''${NIXIFIED_FLAKE:-nixos}"
+    STATE_DIR="''${XDG_STATE_HOME:-$HOME/.local/state}/nixified"
+    FAILED_DIR="$STATE_DIR/failed-updates"
+    MAX_ROUNDS="''${NIXIFIED_REPAIR_MAX_ROUNDS:-3}"
+    OMNIROUTE_URL="''${OMNIROUTE_URL:-}"
+    OMNIROUTE_API_KEY="''${OMNIROUTE_API_KEY:-local}"
+    REPAIR_MODEL="''${NIXIFIED_REPAIR_MODEL:-}"
+
+    say() { echo "nix-repair: $*" >&2; }
+    die() { say "ERROR: $*"; exit 1; }
+
+    usage() {
+      cat >&2 <<USAGE
+    Usage: nix-repair <command>
+
+      nix-repair repair [logfile]   full repair flow (default: newest failed log)
+      nix-repair harness [dir]      run the verification harness against a
+                                    worktree (the same checks the agent loop uses)
+      nix-repair context [dir]      regenerate agent/generated/ (also runs after
+                                    successful updates)
+      nix-repair list               list captured failure logs
+
+    Env: NIXIFIED_DIR (default $HOME/nixos), NIXIFIED_FLAKE (default nixos),
+         NIXIFIED_REPAIR_MODEL (opencode --model), NIXIFIED_REPAIR_MAX_ROUNDS (3),
+         OMNIROUTE_URL / OMNIROUTE_API_KEY (provider layer when configured),
+         REPAIR_DOCTOR_BASE (doctor baseline to compare after the switch)
+    USAGE
+    }
+
+    require_dir() {
+      [ -d "$DIR" ] || die "flake directory not found: $DIR (set NIXIFIED_DIR)"
+      [ -d "$DIR/.git" ] || die "not a git repo: $DIR (the shadow is a worktree of it)"
+    }
+
+    # shellcheck disable=SC2012
+    newest_log() {
+      local latest
+      latest="$(ls -1t "$FAILED_DIR"/*.log 2>/dev/null | head -1 || true)"
+      [ -n "$latest" ] || die "no failure logs in $FAILED_DIR"
+      echo "$latest"
+    }
+
+    # ---------------------------------------------------------------- context
+
+    cmd_context() {
+      local root="''${1:-$DIR}"
+      local ctx_dir="$root/agent/generated"
+      mkdir -p "$ctx_dir"
+
+      # Tree map: every .nix file, so the agent navigates without guessing.
+      {
+        echo "# Repository map (auto-generated $(date -u '+%Y-%m-%d %H:%M UTC') — do not edit)"
+        echo
+        echo "Dendritic layout; flake evaluation sees only git-tracked files."
+        echo '```'
+        (cd "$root" && find . -name '*.nix' -not -path './.git/*' -not -path './result/*' \
+          | sed 's|^\./||' | sort | sed 's/^/  /')
+        echo '```'
+        echo
+        echo "Drop-file rules: modules/<feature>.nix = NixOS module (gate via my.features.*);" \
+             "hosts/<name>.nix = machine (flake attr = filename); pkgs/<dir>/default.nix = package;" \
+             "pins/<name>.nix = pin (exists iff tracked). See docs/ONBOARDING.md."
+      } > "$ctx_dir/tree-map.md"
+
+      # Pin registry digest: the known-fixes corpus. Each pin's description
+      # is a post-mortem of a past breakage.
+      {
+        echo "# Pin registry digest (auto-generated $(date -u '+%Y-%m-%d %H:%M UTC') — do not edit)"
+        echo
+        echo "Active pins are compatibility overrides with retirement conditions."
+        echo "Read these before inventing a fix — your failure class may already have one."
+        echo
+        nix eval --json "$root#nixosConfigurations.$FLAKE.config.myPins" \
+          --apply 'builtins.mapAttrs (n: p: { inherit (p) enable description source; condition = p.condition; })' 2>/dev/null \
+          | jq -r 'to_entries[] | "## pin: \(.key) [\(if .value.enable then "on" else "OFF" end)]\nsource: \(.value.source // "none (config-only)")\ncondition: \(.value.condition | tostring)\n\(.value.description)\n"' \
+          || echo "(registry evaluation failed — pins.nix may be mid-edit)"
+      } > "$ctx_dir/pins-digest.md"
+
+      {
+        echo "# Last known-good state (auto-generated $(date -u '+%Y-%m-%d %H:%M UTC') — do not edit)"
+        echo
+        echo "- running system: $(readlink -f /run/current-system 2>/dev/null || echo unknown)"
+        echo "- flake HEAD: $(git -C "$root" rev-parse HEAD 2>/dev/null || echo unknown)"
+      } > "$ctx_dir/last-update.md"
+
+      say "context regenerated in $ctx_dir"
+    }
+
+    # ---------------------------------------------------------------- harness
+
+    # Runs every non-activating check against a worktree (arg 1), diffing
+    # against the shadow's BASE commit (arg 2). Exits 1 on any blocking
+    # failure. Outputs land in the worktree's agent/generated/ so the agent
+    # can read them, where .gitignore keeps them out of git add -A.
+    run_harness() {
+      local WT="$1" BASE="$2"
+      local gen="$WT/agent/generated"
+      mkdir -p "$gen"
+      local ok=1
+
+      say "harness: [1/4] build toplevel (the core proof)"
+      if nix build --no-link --print-out-paths \
+           "$WT#nixosConfigurations.$FLAKE.config.system.build.toplevel" \
+           > "$gen/harness-build.out" 2>&1; then
+        say "harness:   PASS ($(tail -1 "$gen/harness-build.out"))"
+      else
+        say "harness:   FAIL — tail of build output:"
+        tail -25 "$gen/harness-build.out" >&2 || true
+        ok=0
+      fi
+
+      say "harness: [2/4] pin registry conditions"
+      local rc=0
+      NIXIFIED_DIR="$WT" NIXIFIED_FLAKE="$FLAKE" pins check > "$gen/harness-pins.out" 2>&1 || rc=$?
+      # 0 = no active pins, 1 = pins ACTIVE (healthy), 2 = evaluation error
+      if [ "$rc" -le 1 ]; then
+        say "harness:   PASS (exit $rc — $(grep -c ACTIVE "$gen/harness-pins.out" || true) active pin(s))"
+      else
+        say "harness:   FAIL (exit 2 — evaluation error):"
+        tail -15 "$gen/harness-pins.out" >&2 || true
+        ok=0
+      fi
+
+      say "harness: [3/4] sibling-host evaluation"
+      # A repair that touches shared modules (features, pkgs, parts) can
+      # break a host other than the one being repaired. Evaluate every
+      # real host's toplevel; template hosts (placeholders) are skipped —
+      # their assertions fire by design. (Plain `nix flake check` cannot
+      # do this: it evaluates templates and trips on unfree packages.)
+      : > "$gen/harness-hosts.out"
+      for hf in "$WT"/hosts/*.nix; do
+        [ -f "$hf" ] || continue
+        case "$(basename "$hf")" in *-hardware.nix) continue ;; esac
+        grep -q "CHANGE_ME\|CHANGE-ME" "$hf" && continue
+        h="$(basename "$hf" .nix)"
+        if nix eval --raw "$WT#nixosConfigurations.$h.config.system.build.toplevel.drvPath" \
+            >> "$gen/harness-hosts.out" 2>&1; then
+          say "harness:   PASS ($h evaluates)"
+        else
+          say "harness:   FAIL ($h evaluation):"
+          tail -10 "$gen/harness-hosts.out" >&2 || true
+          ok=0
+        fi
+      done
+
+      say "harness: [4/4] diff guards (vs the shadow base)"
+      local changed bad=0
+      changed="$(git -C "$WT" diff --name-only "$BASE" || true)"
+      for f in $changed; do
+        case "$f" in
+          secrets/*|platform/*|memory-worker/*|clients/*|scripts/*|\
+          pkgs/nix-repair/*|agent/AGENTS.md|agent/verification.md|agent/pipeline.md|\
+          AGENTS.md|.github/*|THREAT-MODEL.md)
+            say "harness:   FAIL — out-of-scope edit: $f"
+            bad=1 ;;
+        esac
+      done
+      # Credential scan over the delta (THREAT-MODEL: no credential-shaped literals).
+      if git -C "$WT" diff "$BASE" | grep -InE \
+          'sk-[A-Za-z0-9]{20}|ghp_[A-Za-z0-9]{30}|AKIA[A-Z0-9]{16}|BEGIN [A-Z ]*PRIVATE KEY|xox[baprs]-|api[_-]?key ?= ?["'"'"'][A-Za-z0-9]{16}' \
+          > "$gen/harness-credscan.out" 2>/dev/null; then
+        say "harness:   FAIL — credential-shaped literal(s) in the delta:"
+        cut -c1-120 "$gen/harness-credscan.out" | head -5 >&2
+        bad=1
+      fi
+      # New flake inputs: the lock may move revs (that is the update being
+      # repaired), but ADDING an input is not a repair.
+      local old_in new_in
+      old_in="$(git -C "$WT" show "$BASE:flake.lock" 2>/dev/null | jq -r '.nodes.root.inputs | keys | length' || echo 0)"
+      new_in="$(jq -r '.nodes.root.inputs | keys | length' "$WT/flake.lock" 2>/dev/null || echo 0)"
+      if [ "$new_in" -gt "$old_in" ]; then
+        say "harness:   FAIL — flake.lock gained $((new_in - old_in)) new input(s); adding inputs is not a repair"
+        bad=1
+      fi
+      [ "$bad" -eq 0 ] && say "harness:   PASS (scope, credentials, inputs)" || ok=0
+
+      if [ "$ok" -eq 1 ]; then
+        say "harness: ALL GREEN"
+        return 0
+      fi
+      say "harness: FAILURES PRESENT"
+      return 1
+    }
+
+    # ---------------------------------------------------------------- repair
+
+    write_opencode_config() {
+      local WT="$1"
+      # Worktree-local opencode config: permission profile (deny rules hold
+      # under --auto), instruction globs, optional OmniRoute provider layer.
+      # shellcheck disable=SC2154
+      cat > "$WT/opencode.json" <<JSON
+    {
+      "$schema": "https://opencode.ai/config.json",
+      "instructions": ["AGENTS.md", "agent/verification.md", "agent/pipeline.md", "agent/generated/*.md"],
+      "permission": {
+        "bash": {
+          "*": "deny",
+          "nix build *": "allow",
+          "nix eval *": "allow",
+          "nix flake check *": "allow",
+          "nix store diff-closures *": "allow",
+          "nixos-rebuild build*": "allow",
+          "nixos-rebuild dry-build*": "allow",
+          "pins *": "allow",
+          "git add *": "allow",
+          "git commit *": "allow",
+          "git status*": "allow",
+          "git diff*": "allow",
+          "git log*": "allow",
+          "git show*": "allow",
+          "ls*": "allow",
+          "cat *": "allow",
+          "head *": "allow",
+          "tail *": "allow",
+          "grep *": "allow",
+          "rg*": "allow",
+          "sed -n*": "allow",
+          "readlink*": "allow",
+          "sudo *": "deny",
+          "nixos-rebuild switch*": "deny",
+          "nixos-rebuild test*": "deny",
+          "nixos-rebuild boot*": "deny",
+          "nixos-rebuild dry-activate*": "deny",
+          "git push*": "deny"
+        },
+        "edit": { "*": "allow" },
+        "webfetch": { "*": "deny" },
+        "external_directory": { "*": "deny" },
+        "doom_loop": "deny"
+      }
+    }
+    JSON
+      # Provider layer: the OmniRoute gateway on loopback when configured.
+      if [ -n "$OMNIROUTE_URL" ]; then
+        jq --arg url "$OMNIROUTE_URL" --arg key "$OMNIROUTE_API_KEY" \
+          '.provider = { omniroute: { npm: "@ai-sdk/openai-compatible", options: { baseURL: $url, apiKey: $key } } }' \
+          "$WT/opencode.json" > "$WT/opencode.json.tmp" && mv "$WT/opencode.json.tmp" "$WT/opencode.json"
+      fi
+    }
+
+    seed_shadow() {
+      local WT="$1"
+      # Copy the failed update's dirty tracked state (staged + unstaged) so
+      # the agent repairs exactly what broke. Committed as the base so the
+      # agent's delta is diffable (and so an empty dirty state still works).
+      local files copied=0
+      files="$( { git -C "$DIR" diff --name-only HEAD; git -C "$DIR" diff --cached --name-only; } | sort -u )"
+      while IFS= read -r f; do
+        [ -n "$f" ] || continue
+        [ -f "$DIR/$f" ] || continue
+        mkdir -p "$WT/$(dirname "$f")"
+        cp "$DIR/$f" "$WT/$f"
+        copied=$((copied + 1))
+      done <<< "$files"
+      git -C "$WT" add -A
+      if git -C "$WT" diff --cached --quiet; then
+        say "shadow seeded: no dirty state (base = HEAD)"
+      else
+        git -C "$WT" -c user.name="nix-repair" -c user.email="nix-repair@localhost" \
+          commit -q -m "base: failed update state ($copied dirty file(s))"
+        say "shadow seeded: $copied dirty file(s) from the failed update"
+      fi
+    }
+
+    agent_round() {
+      local WT="$1" ROUND="$2"
+      local prompt="You are repairing a failed NixOS update (round $ROUND). Read AGENTS.md first — its rules are law. Then agent/verification.md (the harness you must satisfy), agent/pipeline.md (how updates work), agent/generated/ (repo map, pin digest, and the failure log copy). Diagnose the failure, implement the minimal correct fix in this worktree, git add -A after every edit (unstaged files are invisible to evaluation), run the harness checks from agent/verification.md yourself, and iterate until they pass. Finish with a report: root cause, the fix, harness results, behavioral-risk notes. Do NOT push. Do NOT activate. Do NOT add flake inputs."
+
+      local args=(--auto)
+      [ -n "$REPAIR_MODEL" ] && args+=(--model "$REPAIR_MODEL")
+
+      say "agent round $ROUND: launching opencode in $WT"
+      (cd "$WT" && opencode run "''${args[@]}" "$prompt" > "$WT/agent/generated/agent-round-$ROUND.out" 2>&1) \
+        || say "agent exited non-zero (continuing — the harness judges, not the agent)"
+      tail -20 "$WT/agent/generated/agent-round-$ROUND.out" >&2 || true
+    }
+
+    merge_and_switch() {
+      local WT="$1" BASE="$2" BUILT="$3"
+
+      # The verified delta: base..tip. File-copy (both trees share the base
+      # content for every changed file, so copy is exact — no patch fuzz).
+      local files applied=0
+      files="$(git -C "$WT" diff --name-only "$BASE" || true)"
+      [ -n "$files" ] || die "agent made no changes"
+      while IFS= read -r f; do
+        [ -n "$f" ] || continue
+        mkdir -p "$DIR/$(dirname "$f")"
+        cp "$WT/$f" "$DIR/$f"
+        applied=$((applied + 1))
+      done <<< "$files"
+      say "merged $applied file(s) into $DIR"
+
+      # Review point: what changed, at file and package level.
+      echo
+      echo "================= REPAIR SUMMARY ================="
+      git -C "$WT" diff --stat "$BASE" HEAD | tail -5
+      echo "--- closure delta vs the running system:"
+      nix store diff-closures /run/current-system "$BUILT" 2>/dev/null | head -30 || true
+      echo "=================================================="
+
+      local ans=""
+      if [ -t 0 ]; then
+        read -r -p "nix-repair: apply repair and SWITCH now? [y/N] " ans
+        case "''${ans:-}" in
+          y|Y|yes|YES) ;;
+          *) say "declined — the fix stays merged in $DIR (uncommitted); switch manually when ready."; return 0 ;;
+        esac
+      else
+        say "non-interactive: merged but NOT switched (run 'nixified switch' to activate)"
+        return 0
+      fi
+
+      # ONE fresh sudo prompt here: the agent session outlived the
+      # timestamp cache by design; this is the human-gated root step.
+      sudo -v
+      say "switching the repaired system"
+      if ! sudo nixos-rebuild switch --flake "$DIR#$FLAKE"; then
+        die "post-repair switch failed — the fix is merged in $DIR; inspect and retry"
+      fi
+
+      # Post-switch tripwire: the same doctor the update flow uses.
+      local base="''${REPAIR_DOCTOR_BASE:-$STATE_DIR/doctor-baseline.json}"
+      if [ -f "$base" ]; then
+        say "doctor: comparing live health vs the pre-update baseline"
+        if ! pins doctor --compare "$base"; then
+          if [ -t 0 ]; then
+            local rb=""
+            read -r -p "nix-repair: doctor found regressions — roll back? [y/N] " rb
+            case "''${rb:-}" in y|Y|yes|YES)
+              sudo nixos-rebuild switch --rollback >/dev/null 2>&1 || true
+              say "rolled back. The fix stays merged in $DIR for further work." ;;
+            esac
+          fi
+        fi
+      fi
+    }
+
+    cmd_repair() {
+      local LOG="''${1:-}"
+      [ -n "$LOG" ] || LOG="$(newest_log)"
+      [ -f "$LOG" ] || die "failure log not found: $LOG"
+      require_dir
+      command -v opencode >/dev/null 2>&1 \
+        || die "opencode not installed (enable my.features.aiRepair)"
+
+      local ts base_branch WT BASE
+      ts="$(date -u +%Y%m%d-%H%M%S)"
+      base_branch="agent/fix-$ts"
+      WT="$(mktemp -d /tmp/opencode/nix-repair-XXXXXX)/wt"
+      mkdir -p "$(dirname "$WT")"
+
+      say "failure log: $LOG"
+      say "creating shadow worktree (branch $base_branch)"
+      git -C "$DIR" worktree add -b "$base_branch" "$WT" HEAD \
+        || die "could not create worktree (is another repair running?)"
+      say "worktree: $WT (kept for forensics after the run)"
+
+      seed_shadow "$WT"
+      BASE="$(git -C "$WT" rev-parse HEAD)"
+
+      # Static agent context first, then generated (which overwrites the
+      # generated/ subtree with fresh data), then the failure log copy —
+      # inside the worktree so the agent can read it despite
+      # external_directory: deny.
+      cp "$DIR/AGENTS.md" "$WT/AGENTS.md"
+      cp -r "$DIR/agent/." "$WT/agent/"
+      cmd_context "$WT"
+      cp "$LOG" "$WT/agent/generated/failure.log"
+      write_opencode_config "$WT"
+
+      local round built
+      for round in $(seq 1 "$MAX_ROUNDS"); do
+        agent_round "$WT" "$round"
+
+        # The agent may leave work unstaged or uncommitted — normalize, then
+        # judge against the base.
+        git -C "$WT" add -A
+
+        if run_harness "$WT" "$BASE"; then
+          built="$(tail -1 "$WT/agent/generated/harness-build.out")"
+          say "harness green after round $round"
+          git -C "$WT" -c user.name="nix-repair" -c user.email="nix-repair@localhost" \
+            commit -q -m "repair: fix for $(basename "$LOG")" 2>/dev/null || true
+          merge_and_switch "$WT" "$BASE" "$built"
+          cmd_context "$DIR"
+          say "repair complete. Shadow worktree kept at $WT (branch $base_branch);"
+          say "  remove with: git -C $DIR worktree remove --force $WT && git -C $DIR branch -D $base_branch"
+          return 0
+        fi
+
+        [ "$round" -lt "$MAX_ROUNDS" ] \
+          && say "harness still failing — feeding results back for round $((round + 1))"
+      done
+
+      die "agent did not reach a green harness in $MAX_ROUNDS rounds. Worktree preserved at $WT for manual inspection."
+    }
+
+    cmd_list() {
+      ls -1t "$FAILED_DIR"/*.log 2>/dev/null || say "no failure logs captured yet"
+    }
+
+    case "''${1:-}" in
+      repair)  shift; cmd_repair "$@" ;;
+      harness) shift; require_dir; run_harness "''${1:-$DIR}" "$(git -C "''${1:-$DIR}" rev-parse HEAD)" ;;
+      context) shift; cmd_context "''${1:-$DIR}" ;;
+      list)    cmd_list ;;
+      -h|--help|help|"") usage; [ -z "''${1:-}" ] && exit 1 || exit 0 ;;
+      *) die "unknown command '$1' (see --help)" ;;
+    esac
+  '';
+
+  meta = with lib; {
+    description = "AI-assisted NixOS update repair: shadow worktree, verified harness, human-gated switch";
+    license = licenses.mit;
+    platforms = platforms.linux;
+    maintainers = [ ];
+    mainProgram = "nix-repair";
+  };
+}

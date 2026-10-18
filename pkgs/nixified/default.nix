@@ -40,10 +40,19 @@ writeShellApplication {
              NIXIFIED_PINS_AUTO=0    skip the pins guard after update
              NIXIFIED_PINS_RESOLVE=1  re-resolve floating pins after update (network)
              NIXIFIED_DOCTOR=0       skip pins doctor pre/post-update smoke tests
-              NIXIFIED_AUTO_ROLLBACK=1  roll back without prompting when doctor fails
+             NIXIFIED_AUTO_ROLLBACK=1  roll back without prompting when doctor fails
               NIXIFIED_COMMIT_AFTER_ROLLBACK=1  commit even after a rollback
               NIXIFIED_COMMIT_DESPITE_FAILURES=1  commit even when the doctor found regressions and no rollback was done
-             NIXIFIED_UPDATES_AUTO=1  also auto-apply upstream version bumps (default: report only)
+              NIXIFIED_UPDATES_AUTO=1  also auto-apply upstream version bumps (default: report only)
+              NIXIFIED_REPAIR=0  never offer the AI repair agent on failure
+              NIXIFIED_REPAIR_AUTO=1  launch the repair agent without prompting
+              NIXIFIED_REPAIR_MODEL=p/m  model for the repair agent
+              NIXIFIED_REPAIR_MAX_ROUNDS=N  agent iterations before giving up (default 3)
+
+      nixified repair [logfile]
+        run the AI repair orchestrator (nix-repair) against a captured
+        failure log (default: the newest in
+        ~/.local/state/nixified/failed-updates/)
 
       nixified clean
         delete all generations except the last N (system + user profiles),
@@ -94,6 +103,35 @@ writeShellApplication {
       cd "$DIR"
     }
 
+    # Offer the AI repair agent after a captured failure. Conventions:
+    # [ -t 0 ] guard (non-interactive never blocks), default N, and a
+    # hard off-switch (NIXIFIED_REPAIR=0). The orchestrator (nix-repair)
+    # owns everything from the shadow worktree to the verified merge; on
+    # its success the update flow resumes with the commit step so the fix
+    # is pushed like any other update.
+    maybe_repair() {
+      local log="$1"
+      [ "''${NIXIFIED_REPAIR:-1}" = "0" ] && return 0
+      command -v nix-repair >/dev/null 2>&1 || return 0
+      local go=0
+      if [ "''${NIXIFIED_REPAIR_AUTO:-0}" = "1" ]; then
+        go=1
+      elif [ -t 0 ]; then
+        local ans=""
+        read -r -p "nixified: automatically repair with the AI agent? [y/N] " ans
+        case "''${ans:-}" in y|Y|yes|YES) go=1 ;; esac
+      fi
+      [ "$go" -eq 1 ] || return 0
+      echo "==> launching repair agent (shadow worktree; nothing is activated without your approval)" >&2
+      if nix-repair repair "$log"; then
+        export NIXIFIED_REPAIR_SUCCEEDED=1
+        return 0
+      fi
+      echo "nixified: repair did not succeed — the failure log and any agent" >&2
+      echo "nixified: worktree are kept for manual inspection." >&2
+      return 1
+    }
+
     commit_and_push() {
       if [ "''${NIXIFIED_NO_COMMIT:-0}" = "1" ]; then
         echo "nixified: NIXIFIED_NO_COMMIT=1, skipping commit" >&2
@@ -141,7 +179,29 @@ writeShellApplication {
       echo "==> nix flake update (''${FLAKE_ARGS[*]:-defaults})" >&2
       nix flake update "''${FLAKE_ARGS[@]}"
       echo "==> sudo nixos-rebuild switch --flake $TARGET ''${REBUILD_ARGS[*]}" >&2
-      sudo nixos-rebuild switch --flake "$TARGET" "''${REBUILD_ARGS[@]}"
+      # The switch is the update's primary failure surface. Its output is
+      # captured so a failure can be handed to the repair agent verbatim.
+      FAIL_DIR="''${XDG_STATE_HOME:-$HOME/.local/state}/nixified/failed-updates"
+      SWITCH_LOG="$(mktemp)"
+      if sudo nixos-rebuild switch --flake "$TARGET" "''${REBUILD_ARGS[@]}" 2>&1 | tee "$SWITCH_LOG"; then
+        rm -f "$SWITCH_LOG"
+      else
+        rc=$?
+        mkdir -p "$FAIL_DIR"
+        FAIL_LOG="$FAIL_DIR/$(date -u +%Y%m%d-%H%M%S).log"
+        {
+          echo "command: nixos-rebuild switch --flake $TARGET ''${REBUILD_ARGS[*]}"
+          echo "exit: $rc"
+          echo "date: $(date -u '+%Y-%m-%d %H:%M UTC')"
+          echo "flake HEAD: $(git -C "$DIR" rev-parse HEAD 2>/dev/null || echo unknown)"
+          echo
+          cat "$SWITCH_LOG"
+        } > "$FAIL_LOG"
+        rm -f "$SWITCH_LOG"
+        echo "==> switch FAILED (exit $rc) — log captured: $FAIL_LOG" >&2
+        maybe_repair "$FAIL_LOG"
+        exit 1
+      fi
       # Pin registry guard: removes pins whose conditions expired, and
       # (opt-in, needs network) re-floats floating pins gate-checked.
       if [ "''${NIXIFIED_PINS_RESOLVE:-0}" = "1" ]; then
@@ -224,8 +284,16 @@ writeShellApplication {
         echo "nixified: fix forward (see the pin suggestion above) or set" >&2
         echo "nixified: NIXIFIED_COMMIT_DESPITE_FAILURES=1 to push anyway." >&2
       else
+        # A repair-agent success counts as verified: the fix passed the
+        # orchestrator harness and the post-switch doctor before we got here.
+        if [ "''${NIXIFIED_REPAIR_SUCCEEDED:-0}" = "1" ] && [ -z "''${NIXIFIED_MSG:-}" ]; then
+          export NIXIFIED_MSG="repair: AI-fixed update failure (harness + doctor green)"
+        fi
         commit_and_push
       fi
+      # Refresh the repair agent's context after every green update so its
+      # repo map / pin digest / last-good state never go stale.
+      command -v nix-repair >/dev/null 2>&1 && nix-repair context "$DIR" >/dev/null 2>&1 || true
       if [ "''${NIXIFIED_NO_CLEAN:-0}" = "1" ]; then
         echo "nixified: NIXIFIED_NO_CLEAN=1, skipping clean" >&2
       else
@@ -240,7 +308,29 @@ writeShellApplication {
       # Accept both 'nixified switch --show-trace' and 'nixified switch -- --show-trace'
       if [ "''${1:-}" = "--" ]; then shift; fi
       echo "==> sudo nixos-rebuild switch --flake $TARGET $*" >&2
-      sudo nixos-rebuild switch --flake "$TARGET" "$@"
+      # Same failure capture as the update flow: a failed switch is the
+      # other activation point worth offering the repair agent for.
+      FAIL_DIR="''${XDG_STATE_HOME:-$HOME/.local/state}/nixified/failed-updates"
+      SWITCH_LOG="$(mktemp)"
+      if sudo nixos-rebuild switch --flake "$TARGET" "$@" 2>&1 | tee "$SWITCH_LOG"; then
+        rm -f "$SWITCH_LOG"
+      else
+        rc=$?
+        mkdir -p "$FAIL_DIR"
+        FAIL_LOG="$FAIL_DIR/$(date -u +%Y%m%d-%H%M%S).log"
+        {
+          echo "command: nixos-rebuild switch --flake $TARGET $*"
+          echo "exit: $rc"
+          echo "date: $(date -u '+%Y-%m-%d %H:%M UTC')"
+          echo "flake HEAD: $(git -C "$DIR" rev-parse HEAD 2>/dev/null || echo unknown)"
+          echo
+          cat "$SWITCH_LOG"
+        } > "$FAIL_LOG"
+        rm -f "$SWITCH_LOG"
+        echo "==> switch FAILED (exit $rc) — log captured: $FAIL_LOG" >&2
+        maybe_repair "$FAIL_LOG"
+        return 1
+      fi
     }
 
     cmd_boot() {
@@ -288,6 +378,7 @@ writeShellApplication {
       diff|status) shift; cmd_diff "$@" ;;
       pin|pins) shift; exec pins "$@" ;;
       clean|gc) shift; cmd_clean "$@" ;;
+      repair) shift; exec nix-repair "$@" ;;
       -h|--help|help|"") usage; [ -z "''${1:-}" ] && exit 1 || exit 0 ;;
       *) echo "nixified: unknown command '$1'" >&2; usage; exit 1 ;;
     esac

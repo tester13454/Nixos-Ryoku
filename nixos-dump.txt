@@ -1,6 +1,6 @@
 ================================================================================
  NixOS config dump
- generated: 2026-10-17 21:59 UTC
+ generated: 2026-10-17 22:07 UTC
  files: 62 (.nix only)
  scrubbed: <user> = username, <uuid>/<id> = disk ids, <device> = block devs, <mac> = hardware addresses
 ================================================================================

@@ -48,6 +48,10 @@
     fightplanner = false;
     # TT-Offline downloader CLI (`tt`) — source ships in pkgs/tt-offline/app.
     ttOffline = true;
+    # AI-assisted update repair: failure-log capture, shadow-worktree agent,
+    # verified harness, human-gated switch. OmniRoute = provider layer.
+    aiRepair = true;
+    aiRepairOmniroute = true;
   };
 
   # English ngram data is already on disk (15G, /var/lib/languagetool/ngrams/en)

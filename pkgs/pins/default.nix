@@ -129,8 +129,14 @@ writeShellApplication {
     }
 
     pin_names() {
-      nix eval --json "$ROOT.config.myPins" --apply 'builtins.attrNames' 2>/dev/null \
-        | python3 -c 'import json,sys; print("\n".join(json.load(sys.stdin)))'
+      # A failed eval must be loud: "cannot evaluate" is an ERROR (exit 2),
+      # not an empty registry. Previously a broken config crashed the JSON
+      # parse, fell through to "no pins registered", and check exited 0 —
+      # silently green on a broken evaluation.
+      local out rc=0
+      out="$(nix eval --json "$ROOT.config.myPins" --apply 'builtins.attrNames' 2>/dev/null)" || rc=$?
+      [ "$rc" -eq 0 ] || die "cannot evaluate config.myPins — is the flake broken? (exit $rc)"
+      echo "$out" | python3 -c 'import json,sys; print("\n".join(json.load(sys.stdin)))'
     }
 
     pin_enabled() {
@@ -273,7 +279,10 @@ PYEOF
           esac
         done
 
-        NAMES="$(pin_names)" || NAMES=""
+        # A pin_names failure (broken flake eval) must be loud: swallowing
+        # it here turned "cannot evaluate" into a green "no pins
+        # registered". die exits 2 = evaluation error.
+        NAMES="$(pin_names)" || die "cannot evaluate config.myPins — is the flake broken?"
         if [ -z "$NAMES" ]; then
           echo "pins: no pins registered" >&2
           exit 0
