@@ -39,6 +39,9 @@
     # The gateway itself: loopback-only podman container (same pattern as
     # the cobalt module), version-pinned — a mutable :latest would make
     # repairs non-reproducible. Upstream keys via the root-only env file.
+    # Until that file is provisioned, the container is SKIPPED (clean
+    # condition, not a failed unit — the repair agent falls back to
+    # opencode's own auth meanwhile).
     virtualisation.oci-containers = lib.mkIf config.my.features.aiRepairOmniroute {
       backend = "podman";
       containers.omniroute = {
@@ -51,6 +54,9 @@
           "--pull=missing"
         ];
       };
+    };
+    systemd.services.podman-omniroute = lib.mkIf config.my.features.aiRepairOmniroute {
+      unitConfig.ConditionPathExists = "/etc/secrets/omniroute.env";
     };
   };
 }
