@@ -1,13 +1,14 @@
-# Template for a new machine. Copy to hosts/<name>.nix, edit the three
-# values below, regenerate the hardware file, and add the host to
-# nixosConfigurations in flake.nix:
-#   <name> = mkHost ./hosts/<name>.nix;
+# Template for a new machine — the leading underscore keeps it OUT of
+# host discovery (import-tree skips /_ paths), so the placeholder
+# assertions can never be evaluated by flake check or built by accident.
+# Copy to hosts/<name>.nix (dropping the underscore), edit the values,
+# git add — the host is then auto-discovered; no flake edit needed.
 #
 # Setup helper: ./scripts/setup.sh <name> walks through the rest
 # (hardware file, provision-secrets.sh, tailscale up).
 { config, lib, ... }:
 {
-  imports = [ ./generic-hardware.nix ];
+  imports = [ ./_generic-hardware.nix ];
 
   # Fail-fast: the template cannot be built unchanged. setup.sh also checks,
   # but an assertion here means even a direct `nixos-rebuild --flake .#generic`

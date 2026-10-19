@@ -1,7 +1,7 @@
 # parts/hosts.nix — every NixOS machine this flake can build.
 #
 # Hosts are discovered from hosts/*.nix (the *-hardware.nix convention
-# files are excluded): adding a machine is copying hosts/generic.nix to
+# files are excluded): adding a machine is copying hosts/_generic.nix to
 # hosts/<name>.nix, editing it, and `git add` — no other file changes.
 #
 # Aliases: two flake attrs may point at the same host file. The operator

@@ -3,7 +3,7 @@
 #
 #   sudo ./scripts/setup.sh <host>
 #
-# <host> is the nixosConfigurations attribute — copy hosts/generic.nix to
+# <host> is the nixosConfigurations attribute — copy hosts/_generic.nix (drop the underscore) to
 # hosts/<host>.nix, edit it, `git add` it (hosts are auto-discovered from
 # hosts/*.nix; no flake.nix edit is needed), then run this script. Every
 # step is idempotent and prints what it does; nothing is deleted or
@@ -23,12 +23,12 @@
 set -euo pipefail
 
 HOST="${1:-}"
-[ -n "$HOST" ] || { echo "usage: sudo ./scripts/setup.sh <host>  (e.g. generic)"; exit 1; }
+[ -n "$HOST" ] || { echo "usage: sudo ./scripts/setup.sh <host>  (e.g. myhost, copied from hosts/_generic.nix)"; exit 1; }
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 HOST_FILE="$REPO/hosts/$HOST.nix"
 
-[ -f "$HOST_FILE" ] || { echo "setup: hosts/$HOST.nix not found — copy hosts/generic.nix to hosts/$HOST.nix first."; exit 1; }
+[ -f "$HOST_FILE" ] || { echo "setup: hosts/$HOST.nix not found — copy hosts/_generic.nix (drop the underscore) to hosts/$HOST.nix first."; exit 1; }
 grep -q "CHANGE_ME" "$HOST_FILE" && { echo "setup: hosts/$HOST.nix still has CHANGE_ME placeholders — edit it first."; exit 1; }
 
 echo "==> 1/5 host file ok: $HOST_FILE"
@@ -53,7 +53,7 @@ else
   echo "==> 3/5 generating $HW_FILE from this machine's disks"
   nixos-generate-config --show-hardware-config > "$HW_FILE"
   # The template import must now point at the real hardware file.
-  sed -i "s|./generic-hardware.nix|./$HOST-hardware.nix|" "$HOST_FILE"
+  sed -i "s|./_generic-hardware.nix|./$HOST-hardware.nix|" "$HOST_FILE"
   echo "    review $HW_FILE (UUIDs, kvm-amd/kvm-intel, /swap layout) before switching"
 fi
 

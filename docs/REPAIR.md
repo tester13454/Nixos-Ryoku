@@ -114,7 +114,8 @@ Env knobs (all optional):
 
 `my.features.aiRepairOmniroute` runs the OmniRoute gateway as a
 loopback-only podman container (`127.0.0.1:20128`, version-pinned) and
-points the repair agent at it. Its upstream provider keys come from
-`/etc/secrets/omniroute.env` (root-only; see
-`secrets/omniroute.env.example`). Without the gateway, the repair agent
-uses opencode's own configured auth — the repair flow works either way.
+points the repair agent at it. Provision its upstream provider keys with
+**`sudo ./scripts/omniroute-setup.sh`** — interactive, reads keys with
+`read -s`, writes `/etc/secrets/omniroute.env` (root-only), restarts and
+health-checks the gateway. Without the gateway, the repair agent uses
+opencode's own configured auth — the repair flow works either way.

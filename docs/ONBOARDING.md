@@ -22,7 +22,7 @@ once the subvolume exists. zram swap covers you either way.
 
 ```
 git clone <this-repo> ~/nixos && cd ~/nixos
-cp hosts/generic.nix hosts/<name>.nix
+cp hosts/_generic.nix hosts/<name>.nix
 git add hosts/<name>.nix
 ```
 
