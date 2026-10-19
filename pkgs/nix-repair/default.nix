@@ -430,15 +430,12 @@ writeShellApplication {
 
     seed_shadow() {
       local WT="$1"
-      # Per-worktree git exclude: the session's opencode.json is an agent
-      # artifact, not repo content — without this, `git add -A` (required
-      # for flake visibility) stages it and the merge would sweep it into
-      # the real tree.
-      local gdir
-      gdir="$(git -C "$WT" rev-parse --git-dir)"
-      mkdir -p "$gdir/info"
-      grep -qx "opencode.json" "$gdir/info/exclude" 2>/dev/null \
-        || echo "opencode.json" >> "$gdir/info/exclude"
+      # NOTE on the session's opencode.json: it is an agent artifact, never
+      # repo content. A per-worktree info/exclude does NOT work (git reads
+      # excludes from the COMMON git dir only), so instead the orchestrator
+      # unstages it after every round — an unstaged (untracked) file is
+      # invisible to `git diff <base>` and therefore to the harness diff
+      # guards AND the merge file list, while opencode keeps reading it.
       # Copy the failed update's dirty tracked state (staged + unstaged) so
       # the agent repairs exactly what broke. Committed as the base so the
       # agent's delta is diffable (and so an empty dirty state still works).
@@ -484,8 +481,9 @@ writeShellApplication {
 
       # The verified delta: base..tip. File-copy (both trees share the base
       # content for every changed file, so copy is exact — no patch fuzz).
+      # opencode.json is filtered regardless of state: session artifact.
       local files applied=0
-      files="$(git -C "$WT" diff --name-only "$BASE" || true)"
+      files="$(git -C "$WT" diff --name-only "$BASE" || true | grep -v '^opencode\.json$' || true)"
       [ -n "$files" ] || die "agent made no changes"
       while IFS= read -r f; do
         [ -n "$f" ] || continue
@@ -596,8 +594,10 @@ writeShellApplication {
         agent_round "$WT" "$round"
 
         # The agent may leave work unstaged or uncommitted — normalize, then
-        # judge against the base.
+        # judge against the base. opencode.json stays unstaged: the session
+        # artifact must not leak into the harness diff or the merge.
         git -C "$WT" add -A
+        git -C "$WT" reset -q -- opencode.json 2>/dev/null || true
 
         if run_harness "$WT" "$BASE" "$META"; then
           built="$(tail -1 "$META/harness-build.out")"
