@@ -41,24 +41,34 @@ in
   };
 
   config = {
-    users.users.${cfg.username} = {
-      isNormalUser = true;
-      name = cfg.username;
-      home = cfg.homeDirectory;
-      extraGroups = [
-        "wheel"
-        "networkmanager"
-        "hermes"
-        "vboxusers"
-        "kvm"
-        "gamemode"
-        "input"
-        "lp"
-      ];
-    };
+    # mkMerge so other modules (e.g. modules/guardian.nix, which declares
+    # child accounts) can add users and homes without a definition clash.
+    users.users = lib.mkMerge [
+      {
+        ${cfg.username} = {
+          isNormalUser = true;
+          name = cfg.username;
+          home = cfg.homeDirectory;
+          extraGroups = [
+            "wheel"
+            "networkmanager"
+            "hermes"
+            "vboxusers"
+            "kvm"
+            "gamemode"
+            "input"
+            "lp"
+          ];
+        };
+      }
+    ];
 
     users.extraGroups.vboxusers.members = [ cfg.username ];
-    home-manager.users.${cfg.username} = import ../home.nix;
+    home-manager.users = lib.mkMerge [
+      {
+        ${cfg.username} = import ../home.nix;
+      }
+    ];
     programs.nixified.directory = cfg.flakeDirectory;
 
     # Microcode for the configured vendor. mkForce wins over the mkDefault

@@ -26,6 +26,7 @@ in {
     studyos = lib.mkEnableOption "the StudyOS user service";
     nixified = lib.mkEnableOption "the nixified update/rebuild helper";
     fightplanner = lib.mkEnableOption "the FightPlanner desktop entry (requires the AppImage in ~/Downloads/aria2 — see home.nix)";
+    guardian = lib.mkEnableOption "the guardian: child accounts with their own homes, screen-time limits, a curfew, usage accounting and the owner dashboard (loopback web + CLI). Off = nothing is created; the per-child policy is declared per host";
     ttOffline = lib.mkEnableOption "the TT-Offline downloader CLI (tt): TikTok FYP scraping + yt-dlp/Cobalt video + Spotify/YouTube music, with its dev python env and CLI media toolchain (source ships in pkgs/tt-offline/app)";
     aiRepair = lib.mkEnableOption "the AI-assisted update repair stack: failure-log capture on nixified update/switch, the nix-repair orchestrator (shadow worktree + verification harness), and the opencode agent. Root exists only at the final human-approved switch";
     aiRepairOmniroute = lib.mkEnableOption "the OmniRoute model-router gateway (loopback podman container) as the repair agent's provider layer; upstream provider keys come from /etc/secrets/omniroute.env";
@@ -52,5 +53,6 @@ in {
     programs.wallpaper-engine.enable = lib.mkDefault cfg.wallpaperEngine;
     programs.bedrock-on-linux.enable = lib.mkDefault cfg.bedrock;
     hardware.vader3-pro.enable = lib.mkDefault cfg.vader3Pro;
+    my.guardian.enable = lib.mkDefault cfg.guardian;
   };
 }

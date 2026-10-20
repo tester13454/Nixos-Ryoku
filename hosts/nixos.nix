@@ -52,6 +52,17 @@
     # verified harness, human-gated switch. OmniRoute = provider layer.
     aiRepair = true;
     aiRepairOmniroute = true;
+    # Guardian: child accounts with their own homes, screen-time limits, a
+    # curfew, usage accounting and the owner dashboard. Off = nothing is
+    # created. Add children like this:
+    #   my.guardian.children.kid = {
+    #     uid = 1500;
+    #     initialHashedPassword = "…";   # scripts/guardian-setup.sh prints one
+    #     dailyLimit = "2h";
+    #     # curfew = { from = "21:30"; to = "07:00"; };
+    #     # appBudgets = { steam = "1h"; };
+    #   };
+    guardian = true;
   };
 
   # English ngram data is already on disk (15G, /var/lib/languagetool/ngrams/en)

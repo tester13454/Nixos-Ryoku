@@ -18,3 +18,14 @@
 -- hl.bind("SUPER + SHIFT + T", hl.dsp.exec_cmd("kitty"))
 -- hl.window_rule({ name = "float-mpv", match = { class = "mpv" }, float = true })
 -- hl.config({ general = { border_size = 3 } })
+
+-- --- guardian: account switching ------------------------------------------
+-- Move the seat to the other account's LIVE session — no password, no
+-- greeter (logind's chvt action is allow_active=yes, so the switch is
+-- instant and the other user's apps keep running). The owner's session is
+-- locked while the child is active, so the child cannot get back in.
+--
+-- Needs my.features.guardian = true (see docs/GUARDIAN.md). The guard
+-- keeps the keybind harmless when the feature is off.
+hl.bind("SUPER + SHIFT + S", hl.dsp.exec_cmd("sh -c 'command -v guardian >/dev/null 2>&1 && guardian switch'"))
+
