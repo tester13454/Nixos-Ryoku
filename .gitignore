@@ -1,5 +1,11 @@
 result
 
+# Audit bundles concatenate proprietary source; never commit them.
+# The generator refuses to write inside a repository unless the target
+# is ignored.
+/audit-*.md
+/audit-*.md.sha256
+
 # Python bytecode from running the worker and its tests directly
 __pycache__/
 *.pyc
