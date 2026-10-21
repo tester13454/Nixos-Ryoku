@@ -70,6 +70,25 @@
   # ever wiped. See modules/preflight.nix.
   my.preflight.languagetoolNgrams = true;
 
+  # Distributed llama.cpp. llama-server runs here and offloads layers to the
+  # second machine's GPU over the LAN (RPC, port 47613) whenever that
+  # machine answers on that port; otherwise it runs local-only. See
+  # modules/llama-rpc.nix for why the launcher has to decide this at startup.
+  myLlamaRpc = {
+    enable = true;
+    rpcHost = "192.168.1.108";
+    rpcPort = 47613;
+    port = 38417;
+    # The API and web UI are served on the LAN, not to the whole world.
+    openFirewall = true;
+    firewallInterface = "wlp8s0";
+  };
+
+  # The RPC peer, so the address is readable in logs and the config.
+  networking.hosts = {
+    "192.168.1.108" = [ "win-pc" ];
+  };
+
   # programs.nixified.flakeAttr is derived from the flake attr name by
   # parts/hosts.nix — no longer set here.
 }
