@@ -70,7 +70,8 @@ need_root_file /etc/secrets/platform-lv-callback-secret "Linkvertise callback se
 echo "==> user secrets ($TARGET_HOME)"
 if [ "$(id -u)" -eq 0 ]; then
   # Run as the target user (not root) so ownership is correct from the
-  # start; the lt-proxy.env template is copied from secrets/ when present,
+  # start; the lt-proxy.env template is copied from secrets/ when present
+  # (the lt-proxy behind my.features.spellChecker),
   # else a bare placeholder line is written. Files are never overwritten.
   SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
   CREATED=0

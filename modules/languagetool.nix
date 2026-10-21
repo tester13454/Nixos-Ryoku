@@ -1,6 +1,6 @@
 { config, lib, pkgs, ... }:
 {
-  config = lib.mkIf config.my.features.languagetool {
+  config = lib.mkIf config.my.features.spellChecker {
     services.languagetool = {
       enable = true;
       port = 8081;

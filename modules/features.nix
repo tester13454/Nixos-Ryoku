@@ -12,7 +12,7 @@ in {
     steam = lib.mkEnableOption "Steam";
     obs = lib.mkEnableOption "OBS Studio";
     moonlightSunshine = lib.mkEnableOption "Sunshine streaming host and Moonlight client";
-    languagetool = lib.mkEnableOption "LanguageTool and its proxy";
+    spellChecker = lib.mkEnableOption "the spell checker stack: the LanguageTool grammar engine (with n-gram data) and the Lexicon desktop assistant that fronts it";
     wallpaperEngine = lib.mkEnableOption "Wallpaper Engine scene support";
     vader3Pro = lib.mkEnableOption "the Flydigi Vader 3 Pro controller fix";
     bedrock = lib.mkEnableOption "the Minecraft Bedrock launcher";

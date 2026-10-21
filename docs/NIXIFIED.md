@@ -227,7 +227,7 @@ with `nixified diff`, then commit yourself.
 - **`scripts/setup.sh <host>`** — onboarding a fresh machine (hardware
   generation, secrets, first switch). Guide: [docs/ONBOARDING.md](ONBOARDING.md).
 - **`modules/preflight.nix`** — opt-in downloaders for multi-GB assets
-  (LanguageTool ngrams, agevision models, waydroid images).
+  (LanguageTool n-grams, agevision models, waydroid images).
 - **`nix flake check`** — full evaluation check (`nixified check`).
 
 ## Safety model, honestly stated

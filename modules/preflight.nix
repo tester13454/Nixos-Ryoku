@@ -217,7 +217,7 @@ ${fetchLines}
   '';
 in {
   options.my.preflight = {
-    languagetoolNgrams = lib.mkEnableOption "downloading LanguageTool ngram data into ${ngramDir} (multi-GB per language, only runs when my.features.languagetool is on)";
+    languagetoolNgrams = lib.mkEnableOption "downloading LanguageTool ngram data into ${ngramDir} (multi-GB per language, only runs when my.features.spellChecker is on)";
 
     ngramLanguages = lib.mkOption {
       type = lib.types.listOf (lib.types.enum (lib.attrNames ngramUrls));
@@ -256,7 +256,7 @@ in {
   };
 
   config = lib.mkMerge [
-    (lib.mkIf (cfg.languagetoolNgrams && config.my.features.languagetool) {
+    (lib.mkIf (cfg.languagetoolNgrams && config.my.features.spellChecker) {
       systemd.services.preflight-lt-ngrams = {
         description = "Preflight: fetch LanguageTool ngram data (skip-if-complete)";
         wantedBy = [ "multi-user.target" ];

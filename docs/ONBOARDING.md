@@ -62,7 +62,7 @@ fill the placeholders it reports:
 | `/etc/secrets/platform-lv-api-key` | Linkvertise (dramatis) | — |
 | `/etc/secrets/platform-lv-callback-secret` | Linkvertise (dramatis) | — |
 | `~/.config/aria2/rpc-secret` | aria2 RPC | generated automatically |
-| `~/.config/lt-proxy.env` | lt-proxy (languagetool) | `secrets/lt-proxy.env.example` |
+| `~/.config/lt-proxy.env` | lt-proxy (LanguageTool Groq proxy) | `secrets/lt-proxy.env.example` |
 
 Verify: `./scripts/provision-secrets.sh --check`
 
@@ -90,12 +90,46 @@ nothing downloads:
 
 | Flag | Downloads | Notes |
 |---|---|---|
-| `my.preflight.languagetoolNgrams` | LanguageTool ngram archives (en ~8.9G compressed) into `/var/lib/languagetool/ngrams/<lang>/` | Skip-if-present. Pick languages via `my.preflight.ngramLanguages` (en/de/es/fr/nl). Without ngrams LanguageTool silently degrades |
+| `my.preflight.languagetoolNgrams` | LanguageTool n-gram archives (en ~8.9G compressed) into `/var/lib/languagetool/ngrams/<lang>/` | Skip-if-present. Pick languages via `my.preflight.ngramLanguages` (en/de/es/fr/nl). Without ngrams LanguageTool silently degrades |
 | `my.preflight.agevisionModels` | Public ONNX models into `~/.agevision/models` (YuNet by default; add more via `my.preflight.agevisionSources`) | The FaceAge model is gated on Hugging Face — accept the license, download, place manually; the preflight unit fails fast with instructions until present |
 | `my.preflight.waydroidImages` | Android system/vendor images via headless `waydroid init` | Only when `/var/lib/waydroid/images` is empty |
 
 Each preflight unit is a oneshot that skips whatever is already present, so
 enabling a flag never re-downloads existing data.
+
+## 7. The spell checker stack (`my.features.spellChecker`)
+
+One flag turns on both halves of the stack:
+
+- **LanguageTool** on `127.0.0.1:8081` — the grammar/spelling engine,
+  with n-gram data (see the preflight table above). The VS Code, Obsidian
+  and browser clients all talk to this one server.
+- **Lexicon** (`pkgs/lexicon`) — the local-first grammar and AI writing
+  assistant (upstream `github.com/AashishH15/Lexicon`,
+  <https://lexicon-writer.pages.dev>). It is a Tauri desktop app whose
+  Python sidecar drives a LanguageTool HTTP v2 server for the
+  deterministic findings, and an LLM for rewrites, tone shifts and
+  summaries. The browser extension (Chrome and Firefox builds ship in the
+  same upstream release) drives the same loopback API, so text typed in
+  the browser is checked too.
+
+How they fit together:
+
+| Piece | Where | Notes |
+|---|---|---|
+| `pkgs/lexicon` | the upstream `.deb`, unpacked into the store | `$out/bin/lexicon` + `$out/lib/Lexicon/…`; the tray-icon library is `dlopen`ed, so it rides in `LD_LIBRARY_PATH` rather than the RPATH |
+| `modules/lexicon.nix` | the Ollama daemon + the `lexicon` gemma4 alias | `myInference.ollama.enable` runs Ollama *without* the platform's inference fleet |
+| `home-lexicon.nix` | the launcher, `ai_prefs.json`, the extension README | the wrapper carries `LANGUAGETOOL_SERVER`/`OLLAMA_SERVER`/`LEXICON_INFERENCE` |
+| `lexicon-llm.service` | pulls `gemma4:e4b` and creates the `lexicon` alias | one-time, ~6.6 GB; skips if the alias exists |
+
+The sidecar listens on `127.0.0.1:18000` (8000 is the dev server). The
+alias is a gemma4 with `temperature 0.7`, `num_ctx 8192` and a writing
+SYSTEM prompt — deliberately not the platform's flat `0.1` extraction
+alias.
+
+The browser extension is not installed by Nix (Chrome/Firefox side-load
+it themselves); `~/.local/share/lexicon/extension/README.md` has the
+steps.
 
 ## What is intentionally NOT portable
 

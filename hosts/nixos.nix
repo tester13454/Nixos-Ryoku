@@ -28,7 +28,7 @@
     steam = true;
     obs = true;
     moonlightSunshine = true;
-    languagetool = true;
+    spellChecker = true;
     wallpaperEngine = true;
     # This machine owns the Vader 3 Pro (MAC default in modules/vader3-pro.nix
     # — override `hardware.vader3-pro.mac` if the controller changes).

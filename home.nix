@@ -29,7 +29,7 @@ in
 {
   home.stateVersion = "26.05";
 
-  imports = [ ./packages.nix ./aria2.nix ];
+  imports = [ ./packages.nix ./aria2.nix ./home-lexicon.nix ];
 
   xdg.enable = true;
 
