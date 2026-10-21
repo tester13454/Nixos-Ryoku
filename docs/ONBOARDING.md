@@ -131,6 +131,29 @@ The browser extension is not installed by Nix (Chrome/Firefox side-load
 it themselves); `~/.local/share/lexicon/extension/README.md` has the
 steps.
 
+### The GPU is shared: the 30B is evicted when idle
+
+The distributed llama.cpp server (`myLlamaRpc`, `modules/llama-rpc.nix`)
+serves Qwen3-30B-A3B on `:38417`, splitting layers with the peer machine.
+Its share of the weights stays in this card's VRAM for as long as it
+runs — measured here, 14.6GB of the card's 15.9GB — which starves every
+other model on the box.
+
+So the model server is stopped after `myLlamaRpc.idleTimeoutMinutes`
+without a request (30 by default), and the next request starts it again:
+
+| Unit | Role |
+|---|---|
+| `llama-rpc.socket` | owns the public port `:38417`; it stays open across evictions |
+| `llama-rpc-front` | started on the first connection; waits for the model, then proxies |
+| `llama-server` | the model itself, on `127.0.0.1:38418` |
+| `llama-rpc-idle.timer` | checks every 60s and stops the server when it is idle |
+
+A LAN client that arrives after an idle period waits for the model to
+load (~74s measured) rather than getting a refused connection. Check
+what is resident with `cat /sys/class/drm/card1/device/mem_info_vram_used`
+and what the models are doing with `ollama ps`.
+
 ## What is intentionally NOT portable
 
 - `~/Study`, `~/Projects/character-platform-ui`, `~/PyProtect`, model

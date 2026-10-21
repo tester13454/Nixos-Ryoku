@@ -43,6 +43,28 @@
 # already requested until the server has reached the requested mode (or the
 # grace period expires).
 #
+# IDLE EVICTION
+# The model server holds its share of the layers in the local card's VRAM
+# for as long as it runs -- measured on this box, 14.6GB of the card's
+# 15.9GB. That VRAM is then unavailable to every other model on the
+# machine: with the 30B resident, the spell assistant's gemma4 runs at
+# 7.8 tok/s; with it gone, 85-94 tok/s.
+#
+# So the server is stopped once it has been idle for `idleTimeoutMinutes`,
+# and started again by the next request. The public port never closes:
+# systemd's socket unit owns it, and it starts the front door, which waits
+# for the model to load and then proxies to it. A client that arrives
+# after an idle period waits for the model instead of being refused --
+# measured at ~74s from request to answer.
+#
+# The pieces:
+#   llama-rpc.socket      owns the public port; starts the front door on
+#                         the first connection.
+#   llama-rpc-front       waits for /health to report the model loaded,
+#                         then proxies to the model server.
+#   llama-server          the model itself, on the loopback only.
+#   llama-rpc-idle        the timer that stops the server when it is idle.
+#
 # GRACEFUL DEGRADATION
 # A TCP port that is open does not prove the RPC handshake will succeed: the
 # two ends speak RPC protocol 7.0.0, and a version mismatch aborts the
@@ -77,6 +99,14 @@ let
   stateDir = cfg.stateDir;
   modeFile = "${stateDir}/mode";
   watchStateFile = "${stateDir}/watch-state";
+  # Written by the idle timer right before it stops the server on purpose.
+  # The watcher reads it to know that an inactive server is intentional and
+  # must not be restarted.
+  idleMarkerFile = "${stateDir}/idle-stopped";
+  # Epoch seconds of the last request the server handled. The idle timer
+  # compares it against now to decide whether the server has been idle
+  # long enough to stop.
+  lastActivityFile = "${stateDir}/last-activity";
 
   # --- the launcher --------------------------------------------------------
   #
@@ -90,7 +120,7 @@ let
     LLAMA_SERVER="${cfg.package}/bin/llama-server"
     MODEL="${cfg.model}"
     HOST="${cfg.host}"
-    PORT="${toString cfg.port}"
+    PORT="${toString cfg.modelPort}"
     RPC_HOST="${cfg.rpcHost}"
     RPC_PORT="${toString cfg.rpcPort}"
     NGL="${cfg.gpuLayers}"
@@ -100,7 +130,15 @@ let
     PROBE_TIMEOUT="${toString cfg.probeTimeoutSeconds}"
     MODE_FILE="${modeFile}"
     WATCH_STATE="${watchStateFile}"
+    IDLE_MARKER="${idleMarkerFile}"
+    LAST_ACTIVITY="${lastActivityFile}"
     EXTRA_FLAGS=( ${lib.concatMapStringsSep " " (f: lib.escapeShellArg f) cfg.extraFlags} )
+
+    # Starting on purpose (a request arrived, or an operator asked for it)
+    # clears the idle marker: the watcher must be free to reconcile the
+    # mode again, and the idle timer must start counting from now.
+    rm -f "$IDLE_MARKER" 2>/dev/null || true
+    date +%s > "$LAST_ACTIVITY.tmp" 2>/dev/null && mv -f "$LAST_ACTIVITY.tmp" "$LAST_ACTIVITY" 2>/dev/null || true
 
     # `blocked` is the watcher's verdict that the peer is reachable but
     # unusable (a protocol/version mismatch, most likely). Absent or
@@ -216,6 +254,7 @@ let
 
     MODE_FILE="${modeFile}"
     WATCH_STATE="${watchStateFile}"
+    IDLE_MARKER="${idleMarkerFile}"
 
     observed=unknown
     candidate=unknown
@@ -368,6 +407,18 @@ let
     fi
 
     if [ "$desired" != "$applied" ]; then
+      # An inactive server that the idle timer stopped on purpose is not
+      # a mode mismatch to repair: it is the intended state. The launcher
+      # probes the peer again when the model comes back, so the mode is
+      # decided then.
+      if [ -r "$IDLE_MARKER" ]; then
+        active_state="$(systemctl show -p ActiveState --value "$UNIT" 2>/dev/null || echo unknown)"
+        if [ "$active_state" != "active" ]; then
+          echo "llama-rpc-watch: server is idle-stopped (desired=$desired); leaving it stopped"
+          save_state
+          exit 0
+        fi
+      fi
       echo "llama-rpc-watch: mode mismatch: running=$applied desired=$desired; restarting $UNIT"
       pending="$desired"
       pending_until=$((now + GRACE))
@@ -402,6 +453,109 @@ let
     }
     mv "$DEST.part" "$DEST"
     chmod 0644 "$DEST"
+  '';
+
+  # --- the idle timer ------------------------------------------------------
+  #
+  # The model server keeps its share of the layers in the local card's VRAM
+  # for as long as it runs. This stops it once it has been idle long enough
+  # that nobody is waiting on it, and lets the next request start it again.
+  #
+  # Activity is read from the journal rather than from an endpoint: this
+  # build of llama-server has no /metrics (it answers 501 unless started
+  # with --metrics) and /slots carries no timestamp, so the request line
+  # the server logs per task is the only reliable signal.
+  idleScript = pkgs.writeShellScript "llama-rpc-idle" ''
+    set -uo pipefail
+    export PATH=${lib.makeBinPath [ pkgs.coreutils pkgs.gnugrep ]}:$PATH
+
+    UNIT="llama-server.service"
+    FRONT="llama-rpc-front.service"
+    TIMEOUT_MIN="${toString cfg.idleTimeoutMinutes}"
+    WINDOW_MIN="2"
+    STATE_DIR="${stateDir}"
+    LAST_ACTIVITY="${lastActivityFile}"
+    IDLE_MARKER="${idleMarkerFile}"
+
+    if [ "$TIMEOUT_MIN" -le 0 ]; then
+      echo "llama-rpc-idle: eviction disabled"
+      exit 0
+    fi
+
+    now=$(date +%s)
+
+    # Nothing to evict when the server is not running: it is started on
+    # demand by the socket, and the socket is what keeps the port open.
+    active_state="$(systemctl show -p ActiveState --value "$UNIT" 2>/dev/null || echo unknown)"
+    if [ "$active_state" != "active" ]; then
+      echo "llama-rpc-idle: server is $active_state; nothing to evict"
+      exit 0
+    fi
+
+    # Did the server handle a request in the last window? A here-string,
+    # not a pipe: `grep -q` exits on the first match and would SIGPIPE the
+    # writer, turning a real match into a false negative under pipefail.
+    recent="$(journalctl -u "$UNIT" --since "-''${WINDOW_MIN} min" --no-pager -o cat 2>/dev/null || true)"
+    if grep -q "processing task" <<< "$recent"; then
+      printf '%s\n' "$now" > "$LAST_ACTIVITY.tmp" 2>/dev/null && mv -f "$LAST_ACTIVITY.tmp" "$LAST_ACTIVITY" 2>/dev/null || true
+      echo "llama-rpc-idle: active"
+      exit 0
+    fi
+
+    last="$(cat "$LAST_ACTIVITY" 2>/dev/null || true)"
+    if ! grep -qE '^[0-9]+$' <<< "$last"; then
+      last="$now"
+    fi
+
+    idle_for=$((now - last))
+    if [ "$idle_for" -lt $((''${TIMEOUT_MIN} * 60)) ]; then
+      echo "llama-rpc-idle: idle $((idle_for / 60))m, under the ''${TIMEOUT_MIN}m threshold"
+      exit 0
+    fi
+
+    # The marker goes down first: the watcher must see "this stop was
+    # intentional" and leave the server alone until the next request.
+    printf '%s\n' "$now" > "$IDLE_MARKER.tmp" 2>/dev/null && mv -f "$IDLE_MARKER.tmp" "$IDLE_MARKER" 2>/dev/null || true
+    echo "llama-rpc-idle: idle for $((idle_for / 60))m; stopping the model server to release the GPU"
+    systemctl stop "$FRONT" "$UNIT" || true
+    exit 0
+  '';
+
+  # --- the front door ------------------------------------------------------
+  #
+  # systemd's socket unit owns the public port and starts this service when
+  # a client connects. systemd-socket-proxyd then forwards to the model
+  # server on the loopback.
+  #
+  # The wait loop is the point: the socket accepts the client's connection
+  # immediately, but the model server needs about a minute to load the model
+  # before it can answer. Without the wait, the proxy would try to connect
+  # to a port nobody is listening on yet and drop the client.
+  #
+  # Waiting for the port to open is not enough either: llama-server starts
+  # listening while the model is still loading, and answers a request that
+  # arrives in that window with 503 "Loading model". So the loop polls
+  # /health, which is 503 until the model is loaded and 200 after.
+  frontScript = pkgs.writeShellScript "llama-rpc-front" ''
+    set -uo pipefail
+    export PATH=${lib.makeBinPath [ pkgs.coreutils pkgs.curl ]}:$PATH
+
+    TARGET_HOST="${cfg.host}"
+    TARGET_PORT="${toString cfg.modelPort}"
+    WAIT_SECONDS="${toString cfg.frontWaitSeconds}"
+
+    waited=0
+    while [ "$waited" -lt "$WAIT_SECONDS" ]; do
+      status="$(curl -s -o /dev/null -w '%{http_code}' -m 5 "http://$TARGET_HOST:$TARGET_PORT/health" 2>/dev/null || echo 000)"
+      if [ "$status" = "200" ]; then
+        break
+      fi
+      sleep 2
+      waited=$((waited + 2))
+    done
+
+    echo "llama-rpc: front door up, proxying to $TARGET_HOST:$TARGET_PORT"
+    exec ${config.systemd.package}/lib/systemd/systemd-socket-proxyd "$TARGET_HOST:$TARGET_PORT"
   '';
 in
 {
@@ -448,18 +602,63 @@ in
 
     host = lib.mkOption {
       type = lib.types.str;
-      default = "0.0.0.0";
+      default = "127.0.0.1";
       description = ''
-        Address llama-server binds to. 0.0.0.0 serves the LAN; use the LAN
-        address of this machine to bind to it exclusively, or 127.0.0.1 to
-        keep the API private.
+        Address the *model server* binds to. The public port is cfg.port and
+        it belongs to systemd's socket unit, not to llama-server: the socket
+        is what stays open when the model is unloaded. llama-server itself
+        listens on the loopback only, on cfg.modelPort.
       '';
     };
 
     port = lib.mkOption {
       type = lib.types.port;
       default = 38417;
-      description = "Port for the llama-server API and web UI.";
+      description = ''
+        Public port for the llama-server API and web UI. Owned by
+        llama-rpc.socket, so it stays open across idle evictions and the
+        next request starts the model server on demand.
+      '';
+    };
+
+    modelPort = lib.mkOption {
+      type = lib.types.port;
+      default = cfg.port + 1;
+      description = ''
+        Port the model server binds on the loopback. The public port is
+        proxied to it by systemd-socket-proxyd.
+      '';
+    };
+
+    frontWaitSeconds = lib.mkOption {
+      type = lib.types.int;
+      default = 300;
+      description = ''
+        How long the front door waits for the model server to start
+        listening before it gives up. The model takes about a minute to
+        load; the client that triggered the start waits in the socket's
+        accept queue meanwhile.
+      '';
+    };
+
+    idleTimeoutMinutes = lib.mkOption {
+      type = lib.types.int;
+      default = 30;
+      description = ''        Minutes without a request after which the model server is stopped,
+        releasing the GPU memory it holds. 0 disables the eviction.
+
+        Why this exists: the model server keeps its share of the layers in
+        the local card's VRAM for as long as it runs, and that VRAM is
+        then unavailable to every other model on the machine (Ollama's
+        aliases, the spell assistant's gemma4). Measured on this box, the
+        30B holds 14.6GB of the card's 15.9GB, and with it resident the
+        spell assistant's gemma4 runs at 7.8 tok/s instead of 57.
+
+        The public port keeps listening while the model is gone, so a LAN
+        client is not left with a refused connection: the first request
+        after an idle period starts the server, and the request waits for
+        the model to load.
+      '';
     };
 
     rpcHost = lib.mkOption {
@@ -657,9 +856,12 @@ in
     };
 
     # --- the server --------------------------------------------------------
+    #
+    # NOT started at boot: the model is 18.6GB and its share of the local
+    # card's VRAM is what every other model on this machine competes for.
+    # The socket unit below starts it on the first request instead.
     systemd.services.llama-server = {
       description = "llama.cpp llama-server (local + remote RPC offload)";
-      wantedBy = [ "multi-user.target" ];
       after = [ "llama-rpc-fetch.service" ];
       wants = [ "llama-rpc-fetch.service" ];
       # A crash loop must not trip systemd's start-rate limiter before the
@@ -688,14 +890,89 @@ in
       };
     };
 
+    # --- the public socket -------------------------------------------------
+    #
+    # systemd owns the public port, so it stays open whether or not the
+    # model is loaded. That is what makes the idle eviction invisible to a
+    # LAN client: the connection is accepted here and the model server is
+    # started underneath it.
+    systemd.sockets.llama-rpc = {
+      description = "Public port for the distributed llama.cpp server";
+      wantedBy = [ "sockets.target" ];
+      socketConfig = {
+        ListenStream = cfg.port;
+        Service = "llama-rpc-front.service";
+        # A client that connects while the model loads must wait, not be
+        # dropped: the accept queue holds it until the front door is up.
+        Backlog = 128;
+      };
+    };
+
+    # --- the front door ----------------------------------------------------
+    #
+    # Started by the socket on the first connection. It waits for the model
+    # server and then proxies the public port to it.
+    systemd.services.llama-rpc-front = {
+      description = "Front door for the distributed llama.cpp server";
+      # The model server comes with it: this is the on-demand path.
+      requires = [ "llama-server.service" ];
+      after = [ "llama-server.service" ];
+      serviceConfig = {
+        Type = "simple";
+        ExecStart = frontScript;
+        Restart = "on-failure";
+        RestartSec = 2;
+        NoNewPrivileges = true;
+        PrivateTmp = true;
+        ProtectSystem = "strict";
+        ProtectHome = true;
+        # The proxy talks to the model server on the loopback.
+        RestrictAddressFamilies = [ "AF_INET" "AF_INET6" "AF_UNIX" ];
+      };
+    };
+
+    # --- the idle timer ----------------------------------------------------
+    #
+    # Stops the model server once it has been idle long enough, releasing
+    # the GPU memory. The socket stays up, so the next request brings the
+    # model back.
+    systemd.services.llama-rpc-idle = {
+      description = "Stop the model server when it has been idle, to release the GPU";
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = idleScript;
+        ReadWritePaths = [ cfg.stateDir ];
+        NoNewPrivileges = true;
+        PrivateTmp = true;
+        ProtectSystem = "strict";
+        ProtectHome = true;
+        # The journal and systemctl need the local socket; the probe needs
+        # INET for the loopback check.
+        RestrictAddressFamilies = [ "AF_INET" "AF_INET6" "AF_UNIX" ];
+      };
+    };
+
+    systemd.timers.llama-rpc-idle = {
+      description = "Check the model server for idleness every 60s";
+      wantedBy = [ "timers.target" ];
+      timerConfig = {
+        OnBootSec = "2min";
+        OnUnitActiveSec = "60s";
+        AccuracySec = "5s";
+        RandomizedDelaySec = "10s";
+      };
+    };
+
     # --- the watcher -------------------------------------------------------
     systemd.services.llama-rpc-watch = {
       description = "Watch the RPC peer and restart llama-server when its mode must change";
       wantedBy = [ "multi-user.target" ];
       # After the server, so the state directory and the mode file exist by
-      # the time the first probe runs.
+      # the time the first probe runs. It does NOT want the server: the
+      # server is started on demand by the socket, and the watcher must not
+      # bring it back after the idle timer released the GPU.
       after = [ "llama-server.service" "llama-rpc-fetch.service" ];
-      wants = [ "llama-server.service" ];
+      wants = [ "llama-rpc-fetch.service" ];
       serviceConfig = {
         Type = "oneshot";
         ExecStart = watcher;
