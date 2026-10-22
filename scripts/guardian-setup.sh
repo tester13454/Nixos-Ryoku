@@ -31,25 +31,47 @@ esac
 
 if [ ! -f "$REPO/home/$CHILD.nix" ]; then
   cp "$REPO/home/child.nix" "$REPO/home/$CHILD.nix"
+  # The script is meant to run under sudo, but the file it creates belongs
+  # to the operator: they have to edit it and commit it.
+  if [ -n "${SUDO_USER:-}" ]; then
+    chown "$SUDO_USER:$(id -gn "$SUDO_USER")" "$REPO/home/$CHILD.nix" 2>/dev/null || true
+  fi
   echo "created home/$CHILD.nix (from the template — edit it: apps, look, feel)"
 fi
 
-if command -v mkpasswd >/dev/null 2>&1; then
-  PASSWORD="$(mkpasswd --random=18)"
-  HASH="$(mkpasswd -m yes-encrypt "$PASSWORD" | sed 's/^\$y\$j9T\$.*$/$6$PLACEHOLDER/')" # placeholder, replaced below
-  HASH="$(python3 - "$PASSWORD" <<'PY'
-import crypt, sys
-print(crypt.crypt(sys.argv[1], crypt.mksalt(crypt.METHOD_SHA512)))
-PY
-)"
-else
-  PASSWORD="$(head -c 18 /dev/urandom | base64 | tr -d '/+=' | head -c 18)"
-  HASH="$(python3 - "$PASSWORD" <<'PY'
-import crypt, sys
-print(crypt.crypt(sys.argv[1], crypt.mksalt(crypt.METHOD_SHA512)))
-PY
-)"
-fi
+# The password is 18 random characters from the system CSPRNG.
+#
+# `tr` filters /dev/urandom and `head` closes the pipe after 18 bytes,
+# which SIGPIPEs tr; under `set -o pipefail` that turns a successful run
+# into a failure, so the pipeline runs in a subshell with pipefail off.
+random_password() {
+  ( set +o pipefail
+    LC_ALL=C tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 18
+  )
+}
+
+# The hash is SHA-512 crypt ($6$), which is what NixOS's
+# initialHashedPassword expects.
+#
+# Two things this must not assume, because this machine has neither:
+# shadow's mkpasswd (the one that has --random) -- the mkpasswd here is
+# whois's, which has no such flag -- and Python's crypt module, which was
+# removed in 3.13. whois's mkpasswd reads the password from a file
+# descriptor (-P 0 = stdin), so nothing has to be typed at a prompt.
+hash_password() {
+  local password="$1"
+  if command -v mkpasswd >/dev/null 2>&1; then
+    printf '%s' "$password" | mkpasswd -m sha-512 -P 0
+  elif command -v openssl >/dev/null 2>&1; then
+    printf '%s' "$password" | openssl passwd -6 -stdin
+  else
+    echo "guardian-setup: need mkpasswd or openssl to hash the password" >&2
+    exit 1
+  fi
+}
+
+PASSWORD="$(random_password)"
+HASH="$(hash_password "$PASSWORD")"
 
 cat <<EOF
 
