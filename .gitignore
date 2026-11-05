@@ -1,4 +1,5 @@
 result
+result-*
 
 # Audit bundles concatenate proprietary source; never commit them.
 # The generator refuses to write inside a repository unless the target

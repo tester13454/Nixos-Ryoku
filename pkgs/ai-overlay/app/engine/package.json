@@ -1,0 +1,13 @@
+{
+  "name": "ai-overlay-engine",
+  "version": "0.3.0",
+  "private": true,
+  "description": "Voz transcription + Who diarization sidecar for ai-overlay",
+  "license": "MIT",
+  "main": "worker.js",
+  "dependencies": {
+    "@desert-ant-labs/voz": "4.2.1",
+    "@desert-ant-labs/who": "4.2.1",
+    "onnxruntime-node": "1.23.0"
+  }
+}

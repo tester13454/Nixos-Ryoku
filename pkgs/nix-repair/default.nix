@@ -13,12 +13,17 @@
 #      snapshot of the base state is captured (or the last-good snapshot
 #      from the previous green update is reused when the broken state
 #      cannot even be evaluated).
-#   3. agent: opencode run --auto inside the worktree under a strict
-#      permission profile — sudo and every activation command are DENIED
-#      (deny rules hold under --auto), file-writing primitives are kept
-#      out of the bash allows entirely (no cat/sed/find — opencode's own
-#      read tools serve the agent), and impure/expr eval forms are denied
-#      (eval-time builtins.fetchurl is a network exfiltration channel).
+#   3. agent: headless run inside the worktree under a strict permission
+#      profile. Default harness: omp (--print headless, yolo tier for full
+#      unattended autonomy, bash.patterns + tools.approval denies hold the
+#      boundary: sudo/activation/push/eval/computer/browser); fallback:
+#      opencode run --auto with an equivalent deny profile (deny rules
+#      hold under --auto). Course-file primitives stay out of the bash
+#      allows in the opencode profile (no cat/sed/find — its read tools
+#      serve the agent); impure/--expr eval forms are denied on both
+#      (eval-time builtins.fetchurl is an exfiltration channel). Web
+#      search is ALLOWED (and encouraged in the brief) — the delta guards
+#      are what keep fetched knowledge from becoming poisonous edits.
 #   4. harness: orchestrator-verified, non-activating checks. The agent's
 #      own claim of success is never sufficient. Detail outputs live OUTSIDE
 #      the worktree (meta dir) — the agent sees only per-check verdicts
@@ -45,6 +50,7 @@
   pkgs,
   writeShellApplication,
   opencode,
+  omp ? pkgs.callPackage ../omp { },
   git,
   nix,
   nixos-rebuild,
@@ -58,6 +64,9 @@
   # The pins toolkit. In hosts this resolves to the overlay's build; in
   # the standalone packages output (no overlay) it builds from source.
   pins ? pkgs.callPackage ../pins { },
+  # needle-shell ships in the repair PATH: the needle-scout subagent runs
+  # it regardless of how the repair flow was launched.
+  needleShell ? pkgs.callPackage ../needle-shell { },
 }:
 
 writeShellApplication {
@@ -65,6 +74,7 @@ writeShellApplication {
 
   runtimeInputs = [
     opencode
+    omp
     git
     nix
     nixos-rebuild
@@ -76,6 +86,7 @@ writeShellApplication {
     jq
     findutils
     diffutils
+    needleShell
   ];
 
   # shellcheck disable=SC2016
@@ -87,9 +98,14 @@ writeShellApplication {
     STATE_DIR="''${XDG_STATE_HOME:-$HOME/.local/state}/nixified"
     FAILED_DIR="$STATE_DIR/failed-updates"
     MAX_ROUNDS="''${NIXIFIED_REPAIR_MAX_ROUNDS:-3}"
+    HARNESS_SELECT="''${NIXIFIED_REPAIR_HARNESS:-auto}"
+    # Saluki's Qwen3.8 chat template supports only xhigh/medium/low/off —
+    # omp's default "auto" classifier can request "high" and get 500s.
+    # off = card-recommended direct tool calls; override when wanted.
+    REPAIR_THINKING="''${NIXIFIED_REPAIR_THINKING:-off}"
     OMNIROUTE_URL="''${OMNIROUTE_URL:-}"
     OMNIROUTE_API_KEY="''${OMNIROUTE_API_KEY:-local}"
-    REPAIR_MODEL="''${NIXIFIED_REPAIR_MODEL:-}"
+    REPAIR_MODEL="''${NIXIFIED_REPAIR_MODEL:-ollama/saluki}"
     # Hooks never legitimately run during a repair; a worktree's hooks
     # resolve into the MAIN repo's .git/hooks, so disabling is both
     # hardening (no agent-triggered code via commit hooks) and correctness.
@@ -110,7 +126,9 @@ writeShellApplication {
       nix-repair list               list captured failure logs
 
     Env: NIXIFIED_DIR (default $HOME/nixos), NIXIFIED_FLAKE (default nixos),
-         NIXIFIED_REPAIR_MODEL (opencode --model), NIXIFIED_REPAIR_MAX_ROUNDS (3),
+         NIXIFIED_REPAIR_HARNESS (auto | omp | opencode, auto = omp if installed),
+         NIXIFIED_REPAIR_MODEL (harness --model; default ollama/saluki),
+         NIXIFIED_REPAIR_MAX_ROUNDS (3),
          OMNIROUTE_URL / OMNIROUTE_API_KEY (provider layer when configured),
          REPAIR_DOCTOR_BASE (doctor baseline to compare after the switch)
     USAGE
@@ -365,7 +383,7 @@ writeShellApplication {
       cat > "$WT/opencode.json" <<JSON
     {
       "\$schema": "https://opencode.ai/config.json",
-      "instructions": ["AGENTS.md", "agent/verification.md", "agent/pipeline.md", "agent/generated/*.md"],
+      "instructions": ["AGENTS.md", "agent/verification.md", "agent/pipeline.md", "agent/subagents.md", "agent/generated/*.md"],
       "permission": {
         "bash": {
           "*": "deny",
@@ -400,6 +418,9 @@ writeShellApplication {
           "rg*": "allow",
           "readlink*": "allow",
           "wc*": "allow",
+          "needle-shell *": "allow",
+          "ollama run *": "allow",
+          "ollama ps*": "allow",
           "sudo *": "deny",
           "nixos-rebuild switch*": "deny",
           "nixos-rebuild test*": "deny",
@@ -414,7 +435,7 @@ writeShellApplication {
           ".opencode/*": "deny",
           "opencode.json": "deny"
         },
-        "webfetch": "deny",
+        "webfetch": "allow",
         "external_directory": "deny",
         "doom_loop": "deny"
       }
@@ -428,14 +449,28 @@ writeShellApplication {
       fi
     }
 
+    write_omp_config() {
+      local WT="$1"
+      # Worktree-local omp overlay, passed with --config; the subagent
+      # definitions land in .omp/agents/ (project scope, auto-discovered).
+      # Both are BUILD-TIME files (assets/omp-repair.yml, assets/agents/):
+      # heredocs in this script would defeat writeShellApplication's
+      # common-indent dedent and break the whole file's shell syntax.
+      mkdir -p "$WT/.omp/agents"
+      install -m 0644 "${./assets/omp-repair.yml}" "$WT/.omp-repair-config.yml"
+      install -m 0644 "${./assets/agents/needle-scout.md}" "$WT/.omp/agents/needle-scout.md"
+      install -m 0644 "${./assets/agents/gemma-scout.md}" "$WT/.omp/agents/gemma-scout.md"
+    }
+
     seed_shadow() {
       local WT="$1"
-      # NOTE on the session's opencode.json: it is an agent artifact, never
-      # repo content. A per-worktree info/exclude does NOT work (git reads
-      # excludes from the COMMON git dir only), so instead the orchestrator
-      # unstages it after every round — an unstaged (untracked) file is
-      # invisible to `git diff <base>` and therefore to the harness diff
-      # guards AND the merge file list, while opencode keeps reading it.
+      # Session artifact filters: opencode.json (opencode) and the omp
+      # overlay + .omp/ tree (omp) are never repo content. A per-worktree
+      # info/exclude does NOT work (git reads excludes from the COMMON git
+      # dir only), so the orchestrator unstages them after every round an
+      # unstaged (untracked) file is invisible to `git diff <base>` and
+      # therefore to the harness diff guards AND the merge file list,
+      # while the harness keeps reading them.
       # Copy the failed update's dirty tracked state (staged + unstaged) so
       # the agent repairs exactly what broke. Committed as the base so the
       # agent's delta is diffable (and so an empty dirty state still works).
@@ -460,19 +495,26 @@ writeShellApplication {
     }
 
     agent_round() {
-      local WT="$1" ROUND="$2" verdict_ref=""
+      local WT="$1" ROUND="$2" HARNESS="$3" verdict_ref=""
       if [ "$ROUND" -gt 1 ]; then
         verdict_ref=" The orchestrator's independent verdict from the previous round is in agent/generated/round-$((ROUND - 1))-verdict.md — read it first; details you need (build errors) you must reproduce yourself with the allowed commands."
       fi
-      local prompt="You are repairing a failed NixOS update (round $ROUND). Read AGENTS.md first — its rules are law. Then agent/verification.md (the harness you must satisfy), agent/pipeline.md (how updates work), agent/generated/ (repo map, pin digest, and the failure log copy). Diagnose the failure, implement the minimal correct fix in this worktree, git add -A after every edit (unstaged files are invisible to evaluation), run the harness checks from agent/verification.md yourself, and iterate until they pass. Finish with a report: root cause, the fix, harness results, behavioral-risk notes. Do NOT push. Do NOT activate. Do NOT add flake inputs. Do NOT weaken security settings, assertions, or hardening — the harness checks for exactly that.$verdict_ref"
+      local prompt="You are repairing a failed NixOS update (round $ROUND). Read AGENTS.md first — its rules are law. Then agent/verification.md (the harness you must satisfy), agent/pipeline.md (how updates work), agent/subagents.md (delegable specialists), agent/generated/ (repo map, pin digest, and the failure log copy). Diagnose the failure, implement the minimal correct fix in this worktree, git add -A after every edit (unstaged files are invisible to evaluation), run the harness checks from agent/verification.md yourself, and iterate until they pass. Use the needle-scout subagent (task tool) for file/repo scouting, gemma-scout for tiny text jobs, and web search freely to look up option changes, release notes and error texts — every claim still must be verified by your own allowed commands. Finish with a report: root cause, the fix, harness results, subagent/web sources used, behavioral-risk notes. Do NOT push. Do NOT activate. Do NOT add flake inputs. Do NOT weaken security settings, assertions, or hardening — the harness checks for exactly that.$verdict_ref"
 
-      local args=(--auto)
-      [ -n "$REPAIR_MODEL" ] && args+=(--model "$REPAIR_MODEL")
-
-      say "agent round $ROUND: launching opencode in $WT"
       mkdir -p "$WT/agent/generated"
-      (cd "$WT" && opencode run "''${args[@]}" "$prompt" > "$WT/agent/generated/agent-round-$ROUND.out" 2>&1) \
-        || say "agent exited non-zero (continuing — the harness judges, not the agent)"
+      if [ "$HARNESS" = omp ]; then
+        local args=(--profile nix-repair --config "$WT/.omp-repair-config.yml" --auto-approve --print --no-session --max-time 90m --thinking "$REPAIR_THINKING")
+        [ -n "$REPAIR_MODEL" ] && args+=(--model "$REPAIR_MODEL")
+        say "agent round $ROUND: launching omp (headless) in $WT"
+        (cd "$WT" && omp "''${args[@]}" "$prompt" > "$WT/agent/generated/agent-round-$ROUND.out" 2>&1) \
+          || say "agent exited non-zero (continuing — the harness judges, not the agent)"
+      else
+        local args=(--auto)
+        [ -n "$REPAIR_MODEL" ] && args+=(--model "$REPAIR_MODEL")
+        say "agent round $ROUND: launching opencode in $WT"
+        (cd "$WT" && opencode run "''${args[@]}" "$prompt" > "$WT/agent/generated/agent-round-$ROUND.out" 2>&1) \
+          || say "agent exited non-zero (continuing — the harness judges, not the agent)"
+      fi
       tail -20 "$WT/agent/generated/agent-round-$ROUND.out" >&2 || true
     }
 
@@ -483,7 +525,8 @@ writeShellApplication {
       # content for every changed file, so copy is exact — no patch fuzz).
       # opencode.json is filtered regardless of state: session artifact.
       local files applied=0
-      files="$(git -C "$WT" diff --name-only "$BASE" || true | grep -v '^opencode\.json$' || true)"
+      files="$(git -C "$WT" diff --name-only "$BASE" \
+        | grep -vE '^(opencode\.json|\.omp-repair-config\.yml|\.omp/)' || true)"
       [ -n "$files" ] || die "agent made no changes"
       while IFS= read -r f; do
         [ -n "$f" ] || continue
@@ -589,15 +632,30 @@ writeShellApplication {
       cp "$LOG" "$WT/agent/generated/failure.log"
       write_opencode_config "$WT"
 
+      local HARNESS
+      if [ "$HARNESS_SELECT" = auto ]; then
+        if command -v omp >/dev/null 2>&1; then HARNESS=omp; else HARNESS=opencode; fi
+      else
+        case "$HARNESS_SELECT" in omp|opencode) HARNESS="$HARNESS_SELECT" ;; *) die "NIXIFIED_REPAIR_HARNESS must be auto|omp|opencode (got: $HARNESS_SELECT)" ;; esac
+      fi
+      say "harness: $HARNESS, model: ''${REPAIR_MODEL:-(harness default)}"
+      if [ "$HARNESS" = omp ]; then
+        write_omp_config "$WT"
+        # omp caches the discovered local-provider catalog per profile;
+        # a model registered by preflight after the last refresh would be
+        # invisible. fail-open: worst case the round errors visibly.
+        omp --profile nix-repair models refresh >/dev/null 2>&1 || true
+      fi
+
       local round built
       for round in $(seq 1 "$MAX_ROUNDS"); do
-        agent_round "$WT" "$round"
+        agent_round "$WT" "$round" "$HARNESS"
 
         # The agent may leave work unstaged or uncommitted — normalize, then
-        # judge against the base. opencode.json stays unstaged: the session
-        # artifact must not leak into the harness diff or the merge.
+        # judge against the base. Session artifacts stay unstaged: they must
+        # not leak into the harness diff or the merge.
         git -C "$WT" add -A
-        git -C "$WT" reset -q -- opencode.json 2>/dev/null || true
+        git -C "$WT" reset -q -- opencode.json .omp-repair-config.yml .omp 2>/dev/null || true
 
         if run_harness "$WT" "$BASE" "$META"; then
           built="$(tail -1 "$META/harness-build.out")"

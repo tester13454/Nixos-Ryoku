@@ -26,7 +26,9 @@ in
         # Passthrough package, same as the overlay's. Key is absent (not
         # mkIf-valueless) on non-linux systems: a defined-but-valueless
         # option breaks `nix flake show`'s enumeration.
-        // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+        // lib.optionalAttrs (pkgs.stdenv.hostPlatform.isLinux
+            && (inputs.llm-agents.packages or { }) ? ${system}
+            && (inputs.llm-agents.packages.${system} or { }) ? freebuff) {
           freebuff = inputs.llm-agents.packages.${system}.freebuff;
         };
       free = lib.filterAttrs (_: p: !(p.meta.unfree or false)) built-pkgs;

@@ -8,6 +8,7 @@ in {
   options.my.features = {
     dramatis = lib.mkEnableOption "the Dramatis web stack: platform, web client, Anubis, Linkvertise, model stack, age sidecars, and remote access";
     inference = lib.mkEnableOption "local inference without Dramatis";
+    breezeTts = lib.mkEnableOption "the Breeze TTS 2 text-to-speech stack (BreezeBlue open-weight TTS: voice design / voice clone / voice direction) served locally from the operator's weights and the official inference runtime";
     gaming = lib.mkEnableOption "GameMode/GameScope and gaming tooling";
     steam = lib.mkEnableOption "Steam";
     obs = lib.mkEnableOption "OBS Studio";
@@ -16,12 +17,15 @@ in {
     wallpaperEngine = lib.mkEnableOption "Wallpaper Engine scene support";
     vader3Pro = lib.mkEnableOption "the Flydigi Vader 3 Pro controller fix";
     bedrock = lib.mkEnableOption "the Minecraft Bedrock launcher";
+    epicGamesLauncher = lib.mkEnableOption "the Epic Games Store launcher (Epic's native Linux Preview build)";
+    fortniteReady = lib.mkEnableOption "Easy Anti-Cheat Linux v2 readiness: a separate protected-game boot entry (lockdown, IOMMU, kexec off) plus the fortnite-readiness checker";
     waydroid = lib.mkEnableOption "Waydroid and its extras";
     genymotion = lib.mkEnableOption "Genymotion on the VirtualBox host backend";
-    cobalt = lib.mkEnableOption "the Cobalt media backend container";
+    blissos = lib.mkEnableOption "BlissOS (Android-x86) VM on KVM with USB webcam passthrough";    cobalt = lib.mkEnableOption "the Cobalt media backend container";
     flatpak = lib.mkEnableOption "Flatpak and the declarative app installer";
     appImage = lib.mkEnableOption "AppImage support";
     cloudflareWarp = lib.mkEnableOption "Cloudflare WARP";
+    spectrumBypass = lib.mkEnableOption "the Spectrum pause-schedule evader: Wi-Fi MAC rotation watchdog, pinned/spoofed MAC fallback and Cloudflare WARP keep-alive";
     tiktok = lib.mkEnableOption "the TikTok desktop app";
     studyos = lib.mkEnableOption "the StudyOS user service";
     nixified = lib.mkEnableOption "the nixified update/rebuild helper";
@@ -30,6 +34,14 @@ in {
     ttOffline = lib.mkEnableOption "the TT-Offline downloader CLI (tt): TikTok FYP scraping + yt-dlp/Cobalt video + Spotify/YouTube music, with its dev python env and CLI media toolchain (source ships in pkgs/tt-offline/app)";
     aiRepair = lib.mkEnableOption "the AI-assisted update repair stack: failure-log capture on nixified update/switch, the nix-repair orchestrator (shadow worktree + verification harness), and the opencode agent. Root exists only at the final human-approved switch";
     aiRepairOmniroute = lib.mkEnableOption "the OmniRoute model-router gateway (loopback podman container) as the repair agent's provider layer; upstream provider keys come from /etc/secrets/omniroute.env";
+    rea = lib.mkEnableOption "the REA reverse-engineering stack: rea-agents MCP, Ghidra + JDK 21, and the Rea Studio local web UI (uses the existing OmniRoute gateway and opencode)";
+    aegis = lib.mkEnableOption "the Aegis security watcher: a signing sensor, an append-only watcher with rule + anomaly detection, and signed checkpoints for the Dramatis host";
+    deltaLocal = lib.mkEnableOption "the delta-local browser extension: a local truth-first study assistant whose correct answers are read from the platform's own payload and whose local model only labels complexity, writes wrong answers and teaches (brain defaults to the local Ollama daemon)";
+    deltaLocalSolver = lib.mkEnableOption "the delta-local solver: a loopback-only SymPy user service that computes exact answers (fractions, complex numbers, equations, systems, radicals — no model, no network) for problems the platform has not released yet, with a per-skill trust flywheel that verifies every answer against the platform once it releases its own";
+    aiVram = lib.mkEnableOption "VRAM-aware model management: the ai-vram CLI plus automatic LRU eviction when the card is full";
+    needleShell = lib.mkEnableOption "needle_shell: offline natural-language to CLI command layer (lighter than the opencode repair agent)";
+    omphoria = lib.mkEnableOption "omphoria: the desktop chat client over the omp agent harness (live token/tool streaming, local ollama models)";
+    strata = lib.mkEnableOption "Strata: the Strata inference engine (HIP backend for AMD Radeon) built from source per docs/AMD_HIP.md";
   };
 
   config = {
@@ -48,11 +60,31 @@ in {
     myInference.sidecar.classify.enable = lib.mkDefault (cfg.inference || cfg.dramatis);
     myInference.loadDetect.enable = lib.mkDefault (cfg.inference || cfg.dramatis);
 
+    my.breezeTts.enable = lib.mkDefault cfg.breezeTts;
+
     programs.steam.enable = lib.mkDefault (cfg.steam || cfg.gaming);
     programs.nixified.enable = lib.mkDefault cfg.nixified;
     programs.wallpaper-engine.enable = lib.mkDefault cfg.wallpaperEngine;
     programs.bedrock-on-linux.enable = lib.mkDefault cfg.bedrock;
+    programs.epic-games-launcher.enable = lib.mkDefault cfg.epicGamesLauncher;
     hardware.vader3-pro.enable = lib.mkDefault cfg.vader3Pro;
     my.guardian.enable = lib.mkDefault cfg.guardian;
+    my.deltaLocal.enable = lib.mkDefault cfg.deltaLocal;
+    my.deltaLocal.solver.enable = lib.mkDefault cfg.deltaLocalSolver;
+
+    my.aiVram.enable = lib.mkDefault cfg.aiVram;
+
+    my.needleShell.enable = lib.mkDefault cfg.needleShell;
+
+    my.spectrumBypass.enable = lib.mkDefault cfg.spectrumBypass;
+
+    myAegis.enable = lib.mkDefault (cfg.aegis || cfg.dramatis);
+    myAegis.sensor.enable = lib.mkDefault (cfg.aegis || cfg.dramatis);
+    myAegis.watcher.enable = lib.mkDefault (cfg.aegis || cfg.dramatis);
+    # The platform's security_audit table is the actor-aware source; the
+    # read-only role is created by aegis-db-init.
+    myAegis.postgres.enable = lib.mkDefault (cfg.aegis || cfg.dramatis);
+    # Discord is the off-host witness. With no webhook installed it is a no-op.
+    myAegis.alerts.discord.enable = lib.mkDefault (cfg.aegis || cfg.dramatis);
   };
 }

@@ -18,13 +18,23 @@ nixified update   (or nixified switch)
                 1. shadow worktree seeded with the failed update's state
                 2. agent context regenerated (repo map, pin digest,
                    failure log — into the worktree)
-          3. opencode runs headless, unprivileged, with sudo and every
-                   activation command DENIED (deny rules hold under
-                   --auto); file-writing shell primitives are kept out of
-                   the allowlist entirely (no cat/sed/find), impure/expr
-                   evaluation forms are denied (eval-time fetchurl is an
-                   exfiltration channel), and orchestrator git runs with
-                   hooks disabled
+          3. the agent (omp by default, opencode fallback) runs headless,
+                   unprivileged, fully autonomous — and fenced:
+                   sudo/activation/push are pattern-denied at the tool
+                   layer (omp holds this in unattended mode via
+                   bash.patterns + tools.approval; eval/computer/browser
+                   are capability-denied — eval can bypass bash-pattern
+                   approval in headless sessions, oh-my-pi #10124),
+                   file-writing shell primitives stay out of the
+                   opencode allowlist, impure/--expr eval forms are
+                   denied (eval-time fetchurl is an exfiltration
+                   channel), and orchestrator git runs with hooks
+                   disabled. Web search is ENCOURAGED — the delta guards,
+                   not the sandbox, stop fetched knowledge from landing
+                   unpruned. Subagents: needle-scout (deterministic
+                   needle_shell CLI router) and gemma-scout (local
+                   gemma4:e2b for tiny prose jobs) — both registered in
+                   .omp/agents for omp, documented in agent/subagents.md
           4. the orchestrator re-verifies everything itself — seven
                    non-activating checks, with detail outputs OUTSIDE the
                    worktree: the agent sees only per-check verdicts, guard
@@ -61,13 +71,22 @@ repair launch, so the agent always navigates the current tree).
   root exists only at the final human-approved switch (the one fresh
   password prompt — the agent session deliberately outlives the sudo
   timestamp).
-- **Deny rules hold under `--auto`.** `sudo *`,
-  `nixos-rebuild switch|test|boot|dry-activate*`, and `git push*` are
-  denied at the tool layer, not by convention. File-writing shell
-  primitives (cat/sed/find) are excluded from the allowlist; impure and
-  `--expr` evaluation forms are denied (eval-time `builtins.fetchurl`
-  would be a network exfiltration channel); the orchestrator's own git
+- **Deny rules hold unattended.** omp runs `--print` headless (a headless
+  session cannot answer a prompt — it fails closed) at `approvalMode: yolo`
+  with explicit denies; opencode runs `--auto` where deny rules hold too.
+  `sudo *`, `nixos-rebuild switch|test|boot|dry-activate*`, and `git push*`
+  are pattern-denied; omp additionally gets `doas`, `curl|sh` remote-exec
+  and compound-sudo variants; `eval`, `computer`, `browser` are
+  tool-denied (eval bypasses bash-pattern approval in headless sessions —
+  oh-my-pi #10124). File-writing shell primitives (cat/sed/find) are
+  excluded from the opencode allowlist; impure and `--expr` evaluation
+  forms are denied on both harnesses (eval-time `builtins.fetchurl` would
+  be a network exfiltration channel); the orchestrator's own git
   operations run with hooks disabled.
+- **Web search is allowed on purpose.** The agent is encouraged to look
+  up option renames, release notes and error texts instead of guessing;
+  the scope/credential/fetch guards mechanically bound what searched
+  knowledge can do to the tree.
 - **The agent's claim is never trusted.** The orchestrator re-runs the
   harness itself; only orchestrator-verified green merges, and the merge
   is shown to you before the switch. Harness detail outputs live outside
@@ -105,10 +124,25 @@ Env knobs (all optional):
 |---|---|---|
 | `NIXIFIED_REPAIR` | `1` | `0` = never offer the repair agent |
 | `NIXIFIED_REPAIR_AUTO` | `0` | `1` = launch without the [y/N] prompt |
-| `NIXIFIED_REPAIR_MODEL` | opencode default | `--model` for the agent (e.g. `omniroute/glm-5.2` when the gateway is on) |
+| `NIXIFIED_REPAIR_HARNESS` | `auto` | `omp` (default when installed), `opencode` fallback, or force either |
+| `NIXIFIED_REPAIR_MODEL` | `ollama/saluki` | harness `--model` (e.g. `omniroute/glm-5.2` via the gateway) |
+| `NIXIFIED_REPAIR_THINKING` | `off` | omp `--thinking` for the main model (Saluki's template rejects omp's default `high`) |
 | `NIXIFIED_REPAIR_MAX_ROUNDS` | `3` | agent iterations before giving up |
 | `OMNIROUTE_URL` | unset (feature-wired) | the gateway endpoint; set → provider layer active |
 | `REPAIR_DOCTOR_BASE` | update-flow baseline | doctor baseline to compare post-switch |
+
+## Models: local Saluki, local subagents
+
+- **Main agent**: Underdog Saluki 27B (Qwen3.8-27B tool-calling tune in a
+  7.9 GB IQ2 GGUF) served by Ollama as `saluki`. `my.preflight.salukiModel`
+  downloads the pinned GGUF and runs `ollama create saluki`; both the
+  download and the registration are skip-if-complete. Runs fully offline.
+- **Subagents** (local, registered in the worktree's `.omp/agents/`):
+  `needle-scout` — deterministic `needle-shell` NL→CLI router (no model),
+  and `gemma-scout` — `ollama/gemma4:e2b` for tiny prose classification.
+  Both are read-only by tool grant; see agent/subagents.md.
+- **OmniRoute (optional)** remains the provider layer for cloud reroutes
+  when you want them; the repair flow works fully without it.
 
 ## OmniRoute provider layer (optional)
 

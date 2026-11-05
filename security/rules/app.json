@@ -1,0 +1,90 @@
+[
+  {
+    "id": "aegis.app.mass-export",
+    "title": "Bulk data export by an operator",
+    "severity": "high",
+    "weight": 60,
+    "attack": ["T1530"],
+    "entity": "actor",
+    "match": {
+      "all": [
+        { "kind": "app" },
+        { "data.action": { "in": ["export_data", "export_users", "dump", "download_all"] } },
+        { "data.count": { "gte": 1000 } }
+      ]
+    }
+  },
+  {
+    "id": "aegis.app.api-key-created",
+    "title": "API key created",
+    "severity": "medium",
+    "weight": 40,
+    "attack": ["T1098.001"],
+    "entity": "actor",
+    "match": {
+      "all": [
+        { "kind": "app" },
+        { "data.action": { "in": ["api_key_create", "create_token", "issue_token"] } }
+      ]
+    }
+  },
+  {
+    "id": "aegis.app.enforcement-tamper",
+    "title": "Enforcement or risk setting changed",
+    "severity": "high",
+    "weight": 65,
+    "attack": ["T1562.001"],
+    "entity": "actor",
+    "match": {
+      "all": [
+        { "kind": "app" },
+        { "data.action": { "in": ["feature_toggle", "enforcement_update", "risk_config", "kill_switch"] } }
+      ]
+    }
+  },
+  {
+    "id": "aegis.app.review-mutation",
+    "title": "Review queue mutated outside normal flow",
+    "severity": "medium",
+    "weight": 45,
+    "attack": ["T1565"],
+    "entity": "actor",
+    "match": {
+      "all": [
+        { "kind": "app" },
+        { "data.action": { "regex": "review|moderation|strike|abuse_flag" } },
+        { "data.outcome": { "in": ["failure", "denied"] } }
+      ]
+    }
+  },
+  {
+    "id": "aegis.app.off-hours-admin",
+    "title": "Administrative action outside working hours",
+    "severity": "medium",
+    "weight": 35,
+    "attack": ["T1078"],
+    "entity": "actor",
+    "match": {
+      "all": [
+        { "kind": "app" },
+        { "actor.role": { "in": ["admin", "operator", "moderator", "reviewer"] } },
+        { "data.off_hours": true }
+      ]
+    }
+  },
+  {
+    "id": "aegis.app.payment-anomaly",
+    "title": "Coin ledger anomaly",
+    "severity": "high",
+    "weight": 60,
+    "attack": ["T1496"],
+    "entity": "actor",
+    "match": {
+      "all": [
+        { "kind": "app" },
+        { "data.action": { "in": ["coin_grant", "coin_adjust", "ledger_adjust"] } },
+        { "data.amount": { "gte": 100000 } }
+      ]
+    }
+  }
+]

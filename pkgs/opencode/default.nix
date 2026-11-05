@@ -9,11 +9,11 @@
 
 stdenv.mkDerivation rec {
   pname = "opencode";
-  version = "1.18.31";
+  version = "2.2.5";
 
   src = fetchurl {
     url = "https://github.com/anomalyco/opencode/releases/download/v${version}/opencode-linux-x64.tar.gz";
-    hash = "sha256-6TEr517YA7dBX8Kuq9ofT+k4kSo5Zzdi3Aw4wOEeveQ=";
+    hash = "sha256-CfRDAsEP0DaRL1nIH9Gu9d9F3Qb2SRl/nfybvip5YU4=";
   };
 
   sourceRoot = ".";
@@ -44,8 +44,8 @@ stdenv.mkDerivation rec {
 
     export HOME=$(mktemp -d)
     installShellCompletion --cmd opencode \
-      --bash <($out/bin/opencode completion) \
-      --zsh <(SHELL=/bin/zsh $out/bin/opencode completion)
+      --bash <($out/bin/opencode --completions bash) \
+      --zsh <(SHELL=/bin/zsh $out/bin/opencode --completions zsh)
 
     runHook postInstall
   '';

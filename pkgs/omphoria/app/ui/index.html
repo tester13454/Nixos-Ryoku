@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>omphoria</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="bar">
+  <div class="logo">omphoria</div>
+  <div class="controls">
+    <label class="ctl">
+      <span>workspace</span>
+      <input id="workspace" type="text" spellcheck="false">
+    </label>
+    <label class="ctl">
+      <span>model</span>
+      <select id="model"></select>
+    </label>
+    <label class="ctl">
+      <span>thinking</span>
+      <select id="thinking"></select>
+    </label>
+    <button id="restart" title="stop this omp and start a fresh session">restart</button>
+    <div class="status"><span id="dot" class="dot idle"></span><span id="status">connecting…</span></div>
+  </div>
+</header>
+<main id="transcript" aria-live="polite"></main>
+<footer class="composer">
+  <textarea id="input" rows="2" placeholder="ask the agent…  (Enter = send, Shift+Enter = newline)"></textarea>
+  <div class="composer-actions">
+    <button id="stop" title="abort the current turn" disabled>stop</button>
+    <button id="send">send</button>
+  </div>
+</footer>
+</body>
+<script src="/app.js"></script>
+</html>

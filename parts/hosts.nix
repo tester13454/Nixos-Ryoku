@@ -44,7 +44,15 @@ let
   };
 
   mkHost = name: file: inputs.nixpkgs.lib.nixosSystem {
-    system = "x86_64-linux";
+    # Architecture is driven by the host's hardware file, which sets
+    # nixpkgs.hostPlatform (nixos-generate-config writes the right value).
+    # Passing null lets a fresh aarch64/other-arch machine evaluate without
+    # editing this file — see docs/ONBOARDING.md.
+    # Architecture is driven by the host's hardware file, which sets
+    # nixpkgs.hostPlatform (nixos-generate-config writes the right value).
+    # Passing null lets a fresh aarch64/other-arch machine evaluate without
+    # editing this file — see docs/ONBOARDING.md.
+    system = null;
 
     # Pass inputs down to other modules — unchanged from the pre-parts
     # flake; 27 modules read `inputs` from here.

@@ -578,25 +578,41 @@ in
 
     model = lib.mkOption {
       type = lib.types.str;
-      default = "${cfg.stateDir}/Qwen3-30B-A3B-Instruct-2507-Q4_K_M.gguf";
-      defaultText = lib.literalExpression ''"${cfg.stateDir}/Qwen3-30B-A3B-Instruct-2507-Q4_K_M.gguf"'';
+      default = "${cfg.stateDir}/Ornith-1.5-35B-A3B-Q4_K_M.gguf";
+      defaultText = lib.literalExpression ''"${cfg.stateDir}/Ornith-1.5-35B-A3B-Q4_K_M.gguf"'';
       description = ''
         Path to the GGUF to serve.
 
-        The default is a 30B MoE with 3B active parameters, Q4_K_M (~18.6GB).
-        That size is the point: it does not fit in the local card's 16GB on
-        its own, so it needs both machines -- while staying fast, because only
-        the active experts are computed.
+        The default is Ornith 1.5 35B-A3B at Q4_K_M: a Mixture-of-Experts
+        model with 35B total parameters but only 3B active, in the
+        `qwen35moe` hybrid architecture (gated delta net plus full attention
+        every fourth layer). 20.4GB of weights.
+
+        That size is the point: it fits on neither card alone -- the local
+        card has 16GB, the peer 10GB -- so it only runs split across the two
+        machines. It stays fast because only the active experts are
+        computed, and the KV cache is cheap: only every fourth layer keeps
+        a KV cache at all, and it has just two KV heads.
+
+        Never go below a 4-bit quantisation here. The weights are what
+        dominates the split, and a 3-bit quantisation saves about 5GB, which
+        would fit on one card -- and would leave the whole point of the
+        distributed setup unused.
       '';
     };
 
     modelUrl = lib.mkOption {
       type = lib.types.str;
-      default = "https://huggingface.co/unsloth/Qwen3-30B-A3B-Instruct-2507-GGUF/resolve/main/Qwen3-30B-A3B-Instruct-2507-Q4_K_M.gguf";
+      default = "https://huggingface.co/bartowski/Ornith-1.5-35B-A3B-GGUF/resolve/main/Ornith-1.5-35B-A3B-Q4_K_M.gguf";
       description = ''
         Where the GGUF is fetched from. A plain https URL with no query
         string; it is fetched with curl by the llama-rpc-fetch unit, not by
         the Nix builder, so the file is not in the store.
+
+        bartowski's mirror rather than unsloth's: unsloth publishes no
+        GGUF for the 1.5 35B-A3B at all (only the 122B), and bartowski's
+        is imatrix-calibrated, which measures better than a plain quant at
+        the same bit width.
       '';
     };
 
@@ -706,8 +722,23 @@ in
       default = "99";
       description = ''
         Layers to offload (-ngl). 99 means "all of them, wherever they fit".
-        llama.cpp splits layers between the local and remote devices
-        automatically.
+
+        "auto" is the better setting for the distributed case, and is what
+        this host uses. llama.cpp's fit logic measures the memory each
+        device actually has free and fills the devices in turn, filling the
+        REMOTE device first -- the remote devices are enumerated before the
+        local one -- so the peer gets the larger share, as far as its VRAM
+        allows, and nothing is offloaded that does not fit.
+
+        A fixed number is a guess: if it is too high the load fails on the
+        peer, and if it is too low the model is silently half on the CPU.
+        The fit logic also cannot run at all when -ngl is set explicitly
+        ("n_gpu_layers already set by user"), which is why the fixed value
+        is not the default here.
+
+        Pair this with extraFlags = [ "--fit-target" "..." ] to leave
+        memory free on each device. The order is the order llama.cpp
+        enumerates the devices in: remote GPU, remote CPU, local GPU.
       '';
     };
 

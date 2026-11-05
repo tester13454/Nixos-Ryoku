@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b0f14">
+  <meta name="rea-token" content="__REA_TOKEN__">
+  <meta name="rea-default-model" content="__DEFAULT_MODEL__">
+  <meta name="rea-provider" content="__DEFAULT_PROVIDER__">
+  <title>REA Studio</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <img src="/icon.svg" alt="" width="30" height="30">
+        <div>
+          <div class="brand-name">REA Studio</div>
+          <div class="brand-sub">Ghidra &middot; OmniRoute &middot; opencode</div>
+        </div>
+      </div>
+
+      <div id="statusPills" class="pills" aria-live="polite"></div>
+      <div id="healthError" class="health-error" hidden></div>
+
+      <button id="newBtn" class="btn primary wide">New analysis</button>
+
+      <div class="section-label">
+        <span>Runs</span>
+        <button id="refreshRuns" class="link" type="button">Refresh</button>
+      </div>
+      <div id="runs" class="runs"></div>
+
+      <div class="sidebar-foot">
+        <span class="dot"></span> Loopback only &middot; 127.0.0.1
+      </div>
+    </aside>
+
+    <main>
+      <header class="topbar">
+        <div class="topbar-title">
+          <h1 id="viewTitle">New analysis</h1>
+          <p id="viewSub">Point REA at a binary or application directory. The agent uses Ghidra through the local OmniRoute gateway.</p>
+        </div>
+        <div class="topbar-actions">
+          <span id="activeBadge" class="badge" hidden></span>
+          <button id="cancelBtn" class="btn danger" type="button" hidden>Cancel</button>
+        </div>
+      </header>
+
+      <nav class="tabs" role="tablist">
+        <button type="button" data-tab="setup" class="tab-btn active" role="tab">Setup</button>
+        <button type="button" data-tab="live" class="tab-btn" role="tab">Live log</button>
+        <button type="button" data-tab="report" class="tab-btn" role="tab">Report</button>
+        <button type="button" data-tab="prompt" class="tab-btn" role="tab">Prompt</button>
+        <button type="button" data-tab="raw" class="tab-btn" role="tab">Raw events</button>
+      </nav>
+
+      <section id="tab-setup" class="tab" role="tabpanel">
+        <form id="jobForm" class="card form" autocomplete="off">
+          <div class="field">
+            <label for="target">Target</label>
+            <div class="row">
+              <input id="target" name="target" type="text" spellcheck="false" placeholder="/path/to/binary or /path/to/app" required>
+              <button id="browse" class="btn" type="button">Browse</button>
+              <button id="browseDir" class="btn" type="button">Folder</button>
+            </div>
+            <p class="hint">File or directory. Hashed before launch; the target is treated as read-only.</p>
+          </div>
+
+          <div class="grid">
+            <div class="field">
+              <label for="mode">Mode</label>
+              <select id="mode" name="mode">
+                <option value="auto">Auto-detect</option>
+                <option value="native">Native binary</option>
+                <option value="javascript">JavaScript / Electron</option>
+                <option value="dotnet">.NET</option>
+                <option value="android">Android</option>
+                <option value="firmware">Firmware / embedded</option>
+                <option value="mixed">Mixed bundle</option>
+              </select>
+            </div>
+
+            <div class="field">
+              <label for="model">Model</label>
+              <div class="row">
+                <input id="model" name="model" type="text" spellcheck="false" list="modelList" placeholder="auto">
+                <button id="refreshModels" class="btn icon-btn" type="button" title="Refresh model list">&#8635;</button>
+              </div>
+              <datalist id="modelList"></datalist>
+              <p class="hint">Model id exposed by OmniRoute. <code>auto</code> lets the gateway route.</p>
+            </div>
+          </div>
+
+          <details class="key-box">
+            <summary>OmniRoute API key</summary>
+            <div class="field key-field">
+              <label for="apiKey">Client key</label>
+              <div class="row">
+                <input id="apiKey" type="password" spellcheck="false" autocomplete="off" placeholder="Paste the client API key from the OmniRoute dashboard">
+                <button id="saveKey" class="btn" type="button">Save</button>
+                <button id="clearKey" class="btn" type="button">Remove</button>
+              </div>
+              <p id="keyStatus" class="hint">Checking...</p>
+              <p class="hint">Stored locally at <code id="keyPath">~/.config/rea-studio/omniroute.key</code> with mode 600. Create a client key in the <a href="http://127.0.0.1:20128" target="_blank" rel="noopener noreferrer">OmniRoute dashboard</a>; upstream provider keys stay in OmniRoute.</p>
+            </div>
+          </details>
+
+          <div class="field">
+            <label for="focus">Focus</label>
+            <textarea id="focus" name="focus" rows="4" maxlength="8000" placeholder="What should REA prioritize? e.g. recover the licensing check and the network protocol, or reconstruct the Electron IPC surface."></textarea>
+          </div>
+
+          <label class="check">
+            <input id="runtime" name="runtime" type="checkbox">
+            <span>
+              <strong>Allow runtime capture</strong>
+              <small>Off by default. Only enable for targets you trust to execute. The agent may then attach, trace, or capture the target through REA's bounded tools.</small>
+            </span>
+          </label>
+
+          <div id="setupError" class="error" hidden></div>
+
+          <div class="form-actions">
+            <button id="startBtn" class="btn primary" type="submit">Start analysis</button>
+            <span class="hint">Runs serially. Live output streams to the log; the report is saved with the run.</span>
+          </div>
+        </form>
+
+        <div class="card note">
+          <strong>What happens on start</strong>
+          <p>REA Studio hashes the target, renders a detailed brief, writes an isolated opencode config, and starts <code>opencode run --agent rea</code> in a dedicated run directory. The agent's only shell is the REA MCP server; shell, web, and subagent tools are denied.</p>
+        </div>
+      </section>
+
+      <section id="tab-live" class="tab" role="tabpanel" hidden>
+        <div class="card progress-card">
+          <div class="progress-head">
+            <div>
+              <div id="jobStage" class="stage">No job selected</div>
+              <div id="jobMeta" class="job-meta"></div>
+            </div>
+            <div class="progress-right">
+              <span id="jobStatus" class="badge muted">idle</span>
+              <span id="jobElapsed" class="mono"></span>
+            </div>
+          </div>
+          <div class="progress-track"><div id="progressBar" class="progress-bar"></div></div>
+        </div>
+        <div class="log-wrap">
+          <div class="log-head">
+            <span>Live output</span>
+            <label class="small-check"><input id="autoscroll" type="checkbox" checked> Auto-scroll</label>
+          </div>
+          <pre id="log" class="log"></pre>
+        </div>
+      </section>
+
+      <section id="tab-report" class="tab" role="tabpanel" hidden>
+        <div class="report-toolbar">
+          <button id="refreshReport" class="btn" type="button">Refresh</button>
+          <button id="downloadReport" class="btn" type="button">Download .md</button>
+        </div>
+        <article id="report" class="card markdown">
+          <p class="muted">No report selected.</p>
+        </article>
+      </section>
+
+      <section id="tab-prompt" class="tab" role="tabpanel" hidden>
+        <div class="card">
+          <pre id="prompt" class="prompt-view">No prompt selected.</pre>
+        </div>
+      </section>
+
+      <section id="tab-raw" class="tab" role="tabpanel" hidden>
+        <div class="card">
+          <pre id="raw" class="raw-view">No events selected.</pre>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

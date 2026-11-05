@@ -9,6 +9,63 @@ Two machines on the LAN, one model, one API. The NixOS workstation runs
 | API client  | NixOS (Dramatis)  | 192.168.1.112 | 38417  |
 | RPC server  | Windows           | 192.168.1.108 | 47613  |
 
+## The model
+
+**Ornith 1.5 35B-A3B, Q4_K_M** (`qwen35moe` architecture: a hybrid of gated
+delta net and full attention, every fourth layer).
+
+| | |
+|---|---|
+| Repo | `bartowski/Ornith-1.5-35B-A3B-GGUF` |
+| File | `Ornith-1.5-35B-A3B-Q4_K_M.gguf`, 20.4 GiB |
+| Parameters | 35B total, 3B active per token |
+| Layers | 41 |
+| KV cache | 640 MiB at 32K context -- only every fourth layer keeps one, and it has two KV heads |
+
+Unsloth publishes no GGUF for the 1.5 35B-A3B (only the 122B), so
+bartowski's imatrix-calibrated build is used: an imatrix quant measures
+better than a plain quant at the same bit width.
+
+**Never go below a 4-bit quant.** The weights are what dominates the split.
+A 3-bit quantisation would save about 5GB, which would fit on a single card
+-- and would leave the entire point of the distributed setup unused.
+
+### How the split is decided
+
+`-ngl auto` and `--fit-target`, not a hand-written tensor split:
+
+* `-ngl auto` hands the decision to llama.cpp's fit logic, which measures
+  the memory each device actually has free and fills the devices in turn.
+  It fills the **remote device first** (the remote devices are enumerated
+  before the local one), so the peer gets the larger share -- as far as its
+  VRAM allows.
+* `--fit-target` is the free memory to leave on each device, in the same
+  order: remote GPU, remote CPU, local GPU. The local card gets the largest
+  margin because it is shared with the other models on this machine.
+
+Measured on this machine (RX 9060 XT, 16GB) against a peer with a 10GB
+card:
+
+| | free VRAM | weights |
+|---|---|---|
+| peer GPU (`RPC0`) | 10074 MiB | 8133 MiB (17 layers) |
+| local GPU (`Vulkan0`) | 16304 MiB | 11449 MiB (24 layers) |
+| host | | 802 MiB (the token embedding, host-mapped by design) |
+
+The peer cannot hold more: its whole card is smaller than the local one.
+**Most of the model on the peer is only possible if the peer also exposes
+its RAM over RPC** -- see Plan B below. With the peer's RAM in the pool the
+same model splits as:
+
+| | weights |
+|---|---|
+| peer GPU | 6969 MiB |
+| peer RAM (`RPC1`) | 7222 MiB |
+| local GPU | 5922 MiB |
+
+That is 70% of the model on the peer, `42/42 layers offloaded to GPU`, and
+**no CPU spill on this machine at all**.
+
 ## Layout
 
 | Where | What |
@@ -119,33 +176,68 @@ The two ends must speak the same RPC protocol. This build speaks
 ### The exact build to use
 
     https://github.com/ggml-org/llama.cpp/releases/download/b11429/llama-b11429-bin-win-vulkan-x64.zip
+    https://github.com/ggml-org/llama.cpp/releases/download/b11429/llama-b11429-bin-win-sycl-x64.zip
 
 `b11429` is the build number of the `v0.6.0` tag
 (commit `d81235049384534c167caea52b85a694f6103d14`), i.e. exactly the
 version built on the Nix side.
 
-The zip contains (verified, not assumed):
+The vulkan zip contains (verified, not assumed):
 
     ggml-rpc-server.exe   <- the RPC server
     ggml-rpc.dll          <- the RPC backend
     ggml-vulkan.dll       <- the Vulkan backend, so the GPU is exposed
+
+and so does the **sycl** zip, plus the SYCL backend:
+
+    ggml-rpc-server.exe   <- the RPC server
+    ggml-rpc.dll          <- the RPC backend
+    ggml-sycl.dll         <- the Intel SYCL (oneAPI Level-Zero) backend
+    sycl9.dll, mkl_sycl_blas.6.dll, sycl-ls.exe
+
+Same build number ⇒ same RPC protocol (7.0.0) both ways, so the SYCL
+server is drop-in compatible with this client.
+
+**Use the SYCL build on the Intel Arc if it can be made to run.** Intel's
+own prefill/decode kernels through Level-Zero use the card's XMX units and
+other dedicated instructions; the generic Vulkan path is considerably
+slower for the small, sequential per-token workloads (each delta-net layer
+is a run of tiny matrix ops, of which the peer holds ~17 per token). The
+Q4_K_M Ornith measures ~7-8 tok/s distributed over Vulkan on the peer; the
+same split on SYCL should be several times faster. Try SYCL first, fall
+back to Vulkan only if the SYCL runtime cannot find the card (run
+`sycl-ls.exe` from the same zip: it must list the Arc under a level-zero
+backend; if the Intel "compute runtime" driver is missing, `sycl-ls.exe`
+prints nothing and you go back to the vulkan zip).
 
 The official release workflow builds with `-DGGML_RPC=ON`, so the RPC server
 is in the release artifacts; only the *version* has to match.
 
 ### Running it
 
-    ggml-rpc-server.exe -H 192.168.1.108 -p 47613
+    ggml-rpc-server.exe -H 192.168.1.108 -p 47613 -d SYCL0,CPU
 
 * `-H` binds the listener. Use the machine's **LAN address**, not
   `0.0.0.0` and not `127.0.0.1` -- the client is on another machine.
 * `-p 47613` matches the Nix side.
-* `-d` optionally restricts which devices are exposed; the default exposes
-  every accelerator.
-* The server prints the devices it exposes. It must list the Intel GPU.
+* **`-d <card>,CPU` exposes the card *and* the machine's RAM.** This is
+  what puts most of the model on the peer: `ggml-rpc-server` exposes one
+  device per name, and without the CPU entry the peer's RAM cannot take
+  any of the model. With it, the client sees two remote devices
+  (`RPC0` = the card, `RPC1` = the RAM), the remote devices are enumerated
+  *before* the local card, and the fit puts the overflow there instead of
+  on this machine's CPU.
+  The device names are whatever `ggml-rpc-server` prints at startup --
+  `SYCL0` for a SYCL card, `Vulkan0` for Vulkan, `CPU` for the processor.
+  If the card shows up under a different name, use that.
+* The server prints the devices it exposes. It must list the Intel GPU
+  **and** the CPU.
 
 Run it headless (a scheduled task at startup, or `nssm`/`sc.exe`), not
 interactively: the client is the only thing that should ever connect.
+
+> **One client at a time.** `ggml-rpc-server` serves a single client at a
+> time and listens with a backlog of one. Nothing else may connect to it.
 
 ### Windows firewall
 

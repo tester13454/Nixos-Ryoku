@@ -164,6 +164,16 @@ writeShellApplication {
         echo "nixified: NIXIFIED_NO_PUSH=1, skipping push" >&2
         return 0
       fi
+      # Plug-and-play: skip push on machines with no configured remote/upstream
+      # instead of failing the whole update. Commit still lands locally.
+      if ! git remote >/dev/null 2>&1 || [ -z "$(git remote)" ]; then
+        echo "nixified: no git remote configured, skipping push (commit kept locally)" >&2
+        return 0
+      fi
+      if ! git rev-parse --abbrev-ref --symbolic-full-name '@{u}' >/dev/null 2>&1; then
+        echo "nixified: current branch has no upstream, skipping push (commit kept locally)" >&2
+        return 0
+      fi
       # shellcheck disable=SC2086
       git push ''${NIXIFIED_PUSH_ARGS:-}
     }

@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="REA Studio">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#12212b"/>
+      <stop offset="1" stop-color="#071015"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#7af7e5"/>
+      <stop offset="1" stop-color="#2dd4bf"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <rect x="18" y="18" width="476" height="476" rx="98" fill="none" stroke="#2f4258" stroke-width="4"/>
+  <path d="M142 162h228v188H142z" fill="none" stroke="#5eead4" stroke-width="18" stroke-linejoin="round"/>
+  <path d="M142 162l114 94-114 94" fill="none" stroke="url(#accent)" stroke-width="18" stroke-linejoin="round"/>
+  <path d="M370 162l-114 94 114 94" fill="none" stroke="#60a5fa" stroke-width="18" stroke-linejoin="round" opacity=".9"/>
+  <circle cx="256" cy="256" r="27" fill="#071015" stroke="#7af7e5" stroke-width="12"/>
+  <path d="M256 229v54M229 256h54" stroke="#7af7e5" stroke-width="8" stroke-linecap="round"/>
+</svg>

@@ -57,13 +57,49 @@
       term_foreground: EAE2D5
       term_foreground_bright: EAE2D5
       term_background_bright: 141210
+      # Measured boot (Limine >= 12.1.0): the bootloader extends PCR 8/9 with
+      # the kernel, initrd and command line. Required by Epic's Easy
+      # Anti-Cheat Linux v2 and harmless otherwise — Limine silently falls
+      # back to "no" when the firmware does not expose EFI_TCG2_PROTOCOL.
+      # See docs/FORTNITE-LINUX.md.
+      measured_boot: yes
     '';
   };
 
   networking.networkmanager.enable = true;
 
+  # Explicitly select the iwd Wi-Fi backend so NixOS enables iwd as a real
+  # service (wireless.iwd.enable) rather than only D-Bus-activating it on
+  # demand. Without this, a rebuild that restarts NM tears iwd down mid-query
+  # and leaves wlan0 wedged (GetOrderedNetworks: NotFound).
+  networking.networkmanager.wifi.backend = "iwd";
+
+  # Order iwd before NM so the iwd D-Bus name is registered when NM's iwd
+  # plugin probes Station1 (fixes GetOrderedNetworks: NotFound on rebuild).
+  systemd.services.iwd.serviceConfig.Before = [ "NetworkManager.service" ];
+
+  # Resolve the etc-file conflict between the NixOS iwd module (generated
+  # main.conf derivation) and Ryoku's module (symlink to the custom iwd.conf).
+  # Keep Ryoku's custom config at /var/lib/ryoku/network/iwd.conf.
+  environment.etc."iwd/main.conf".source = lib.mkForce "/var/lib/ryoku/network/iwd.conf";
+  systemd.services.NetworkManager.serviceConfig.After = [ "iwd.service" ];
+  systemd.services.NetworkManager.serviceConfig.Wants = [ "iwd.service" ];
+
   services.xserver.enable = true;
   services.displayManager.sddm.enable = true;
+
+  # Keep coredumps long enough to actually diagnose a compositor crash.
+  # systemd-coredump's default retention auto-removed the Hyprland cores from
+  # the 2026-11-04 crash loop ("Removed old coredump") before anyone read the
+  # stack trace, leaving only the journal fragments. External storage with a
+  # hard cap so a crash loop can't fill the root filesystem.
+  environment.etc."systemd/coredump.conf".text = ''
+    [Coredump]
+    Storage=external
+    Compress=yes
+    MaxUse=8G
+    KeepFree=2G
+  '';
 
   # Needs /etc/secrets/hermes.env (root-only, KEY=value). Fresh machines:
   # run scripts/provision-secrets.sh first; scripts/setup.sh checks for it
@@ -131,6 +167,41 @@
       device = "/swap/swapfile";
       size = 16 * 1024;
       priority = 10;
+    }
+  ];
+
+  # iwd needs AF_PACKET packet sockets. It is normally auto-loaded on
+  # demand, but after a rebuild+reboot iwd can lose the race and come up
+  # broken (no wifi until it is restarted by hand). Force the module into
+  # the boot-time module list so iwd never starts without it.
+  boot.kernelModules = [ "af_packet" ];
+
+  # Rebuilds restart NetworkManager, and iwd (this machine's wifi backend,
+  # pinned by Ryoku's /etc/NetworkManager/conf.d/wifi-backend.conf) comes
+  # back wedged if it restarts in the same instant as NM — restarting it
+  # only helps once NM has settled. That is the proven manual fix
+  # (`systemctl restart iwd` after a rebuild), so automate precisely that:
+  # iwd is now a proper systemd service (started before NM) so NM restarts no
+  # longer tear it down; the dispatcher only fires once on NM `startup` to
+  # settle any initial iwd/NM race. Guard file prevents re-entry and the
+  # restart loop that `start`/`up` events caused (iwd restart bounces the
+  # interface, which re-triggered the dispatcher forever).
+  networking.networkmanager.dispatcherScripts = [
+    {
+      type = "basic";
+      source = pkgs.writeShellScript "iwd-rekick" ''
+        case "$2" in
+          startup) ;;
+          *) exit 0 ;;
+        esac
+        STATE=/run/iwd-rekick.done
+        [ -f "$STATE" ] && exit 0
+        touch "$STATE"
+        exec ${pkgs.systemd}/bin/systemd-run \
+          --collect --on-active=15s \
+          --unit=iwd-rekick \
+          ${pkgs.systemd}/bin/systemctl try-restart iwd.service
+      '';
     }
   ];
 
@@ -204,6 +275,9 @@
   };
 
   nixpkgs.config.allowUnfree = true;
+  nixpkgs.config.problems.handlers = {
+    "gtk+".broken = "warn";
+  };
   nix.settings.experimental-features = [ "nix-command" "flakes" ];
   nix.settings.auto-optimise-store = true;
 
@@ -224,36 +298,13 @@
     interval = "weekly";
   };
 
-  services.btrbk.instances.btrbk = lib.mkIf (config.fileSystems ? "/mnt/data") {
-    onCalendar = "daily";
-    settings = {
-      snapshot_preserve_min = "2d";
-      snapshot_preserve = "14d";
-      target_preserve_min = "2d";
-      target_preserve = "14d";
-      stream_buffer = "256m";
-      volume = {
-        "/" = {
-          snapshot_dir = "/.snapshots";
-          subvolume = "/";
-          target = "/mnt/data/btrbk/root";
-        };
-        "/home" = {
-          snapshot_dir = "/home-snapshots";
-          subvolume = "/home";
-          target = "/mnt/data/btrbk/home";
-        };
-      };
-    };
-  };
+  # btrbk daily snapshots disabled: all snapshots/backups were deleted
+  # (2026-11-03) and are no longer wanted. Re-enable the instance above to
+  # resume.
 
   # Runtime mount guards: a mount declared in fileSystems is not proof it
   # actually mounted (unplugged data disk, nofail). nixpkgs' scrub template
   # already RequiresMountsFor=%f (hard failure); this turns that into a clean
-  # skip, and skips the whole btrbk run when its backup target is gone rather
-  # than erroring daily into the journal.
+  # skip.
   systemd.services."btrfs-scrub@".unitConfig.ConditionPathIsMountPoint = "%f";
-  systemd.services.btrbk-btrbk = lib.mkIf (config.fileSystems ? "/mnt/data") {
-    unitConfig.ConditionPathIsMountPoint = "/mnt/data";
-  };
 }

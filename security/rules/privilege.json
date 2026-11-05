@@ -1,0 +1,96 @@
+[
+  {
+    "id": "aegis.priv.sudoers-change",
+    "title": "sudoers changed",
+    "severity": "critical",
+    "weight": 90,
+    "attack": ["T1548.003"],
+    "match": {
+      "all": [
+        { "kind": "integrity" },
+        { "data.path": "~^/etc/sudoers" },
+        { "data.change": { "in": ["new", "changed"] } }
+      ]
+    }
+  },
+  {
+    "id": "aegis.priv.new-user",
+    "title": "New local account created",
+    "severity": "high",
+    "weight": 70,
+    "attack": ["T1136.001"],
+    "match": {
+      "all": [
+        { "kind": "app" },
+        { "data.action": { "in": ["create_user", "user_create", "register_user"] } }
+      ]
+    }
+  },
+  {
+    "id": "aegis.priv.role-change",
+    "title": "Role or privilege grant",
+    "severity": "high",
+    "weight": 65,
+    "attack": ["T1098"],
+    "match": {
+      "all": [
+        { "kind": "app" },
+        { "data.action": { "in": ["role_change", "grant", "set_role", "make_admin"] } }
+      ]
+    }
+  },
+  {
+    "id": "aegis.priv.impersonate",
+    "title": "Admin impersonated a user",
+    "severity": "high",
+    "weight": 75,
+    "attack": ["T1078"],
+    "match": {
+      "all": [
+        { "kind": "app" },
+        { "data.action": "impersonate" }
+      ]
+    }
+  },
+  {
+    "id": "aegis.priv.root-shell",
+    "title": "Root shell spawned",
+    "severity": "high",
+    "weight": 60,
+    "attack": ["T1548"],
+    "match": {
+      "all": [
+        { "kind": "process_exec" },
+        { "data.binary": { "in": ["/bin/su", "/usr/bin/sudo", "/run/wrappers/bin/sudo"] } },
+        { "data.uid": 0 }
+      ]
+    }
+  },
+  {
+    "id": "aegis.priv.passwd-change",
+    "title": "Account database changed directly",
+    "severity": "high",
+    "weight": 65,
+    "attack": ["T1136"],
+    "match": {
+      "all": [
+        { "kind": "integrity" },
+        { "data.path": { "in": ["/etc/passwd", "/etc/shadow", "/etc/group"] } },
+        { "data.change": { "in": ["new", "changed"] } }
+      ]
+    }
+  },
+  {
+    "id": "aegis.priv.quarantine-release",
+    "title": "Containment action was lifted",
+    "severity": "high",
+    "weight": 55,
+    "attack": ["T1562"],
+    "match": {
+      "all": [
+        { "kind": "app" },
+        { "data.action": { "in": ["release_hold", "unban_user", "unban_ip", "quarantine_release"] } }
+      ]
+    }
+  }
+]

@@ -733,6 +733,13 @@ in
       environmentVariables = {
         OLLAMA_VULKAN = "1";
         OLLAMA_KEEP_ALIVE = "${toString cfg.keepAlive}s";
+        # The delta-local extension's brain talks to Ollama from the browser:
+        # a content-script fetch carries the page origin and the background
+        # relay carries a chrome-extension:// origin — Ollama 403s both
+        # unless the origin is allowed. The daemon binds 127.0.0.1 only, so
+        # allowing all origins exposes nothing beyond this machine's own
+        # browsers (delta-local, Ryoku panels, Lexicon).
+        OLLAMA_ORIGINS = "*";
       };
     };
 

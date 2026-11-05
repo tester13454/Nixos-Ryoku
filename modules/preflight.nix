@@ -19,7 +19,7 @@
 #                                   only filled by interactive
 #                                   `waydroid init`; here it runs headless.
 #
-# Completion/retry model (all three downloaders):
+# Completion/retry model (all the downloaders):
 #   * A download is complete when its *expected content* is present, not
 #     when its directory is merely non-empty — partial extractions are
 #     detected and re-done.
@@ -38,6 +38,7 @@
   cfg = config.my.preflight;
   host = config.ryoku.host;
   ngramDir = "/var/lib/languagetool/ngrams";
+  breezeTtsModelsDir = "/var/lib/breeze-tts";
 
   # LanguageTool ngram archive index (verified 2026-10-16; sizes are the
   # compressed zips as served by languagetool.org). The dated filenames are
@@ -143,6 +144,9 @@ ${hashLines}
       local f="$1" u="$2"
       [ -s "$models/$f" ] && return 0
       echo "preflight/agevision: fetching $f"
+      # a source may live in a sub-directory (audio_tokenizer/…): the target
+      # directory has to exist before curl can write the .part file
+      mkdir -p "$(dirname "$models/$f")"
       if ! curl -fL --retry 3 -o "$models/$f.part" "$u"; then
         rm -f "$models/$f.part"
         MISSING="$MISSING
@@ -215,6 +219,78 @@ ${fetchLines}
     }
     echo "preflight/waydroid: images installed"
   '';
+
+  breezeTtsFetchCalls = lib.mapAttrsToList (file: url: ''
+    fetch_model "${file}" "${url}"
+  '') cfg.breezeTtsSources;
+
+  breezeTtsFetch = pkgs.writeShellScript "preflight-breeze-tts" ''
+    set -uo pipefail
+    models="${breezeTtsModelsDir}"
+    mkdir -p "$models"
+    MISSING=""
+    AUTO_FAILED=""
+    declare -A known_hash
+    fetch_model() { # <file> <url> — skip-if-present, .part atomic, hash-verified
+      local f="$1" u="$2"
+      [ -s "$models/$f" ] && return 0
+      echo "preflight/breeze-tts: fetching $f"
+      # a source may live in a sub-directory (audio_tokenizer/…): the target
+      # directory has to exist before curl can write the .part file
+      mkdir -p "$(dirname "$models/$f")"
+      if ! curl -fL --retry 3 -C - -o "$models/$f.part" "$u"; then
+        rm -f "$models/$f.part"
+        MISSING="$MISSING
+  - $f (download failed)"
+        AUTO_FAILED="$AUTO_FAILED $f"
+        return 0
+      fi
+      if [ -n "''${known_hash[$f]:-}" ]; then
+        got="$(sha256sum "$models/$f.part" | cut -d' ' -f1)"
+        if [ "$got" != "''${known_hash[$f]}" ]; then
+          echo "preflight/breeze-tts: sha256 mismatch for $f (got $got, want ''${known_hash[$f]}) — discarding" >&2
+          rm -f "$models/$f.part"
+          MISSING="$MISSING
+    - $f (sha256 mismatch — source changed?)"
+          AUTO_FAILED="$AUTO_FAILED $f"
+          return 0
+        fi
+      fi
+      mv "$models/$f.part" "$models/$f"
+    }
+    ${lib.concatStringsSep "\n" breezeTtsFetchCalls}
+    if [ -n "$MISSING" ]; then
+      echo "preflight/breeze-tts: models still missing:$MISSING" >&2
+      if [ -n "$AUTO_FAILED" ]; then
+        echo "  Auto-fetch failures ($AUTO_FAILED) are retried on the next unit start —" >&2
+        echo "  no cleanup needed." >&2
+      fi
+      echo "  MANUAL STEPS REMAIN (see the per-file hints above); the breeze-tts" >&2
+      echo "  unit will not start until the checkpoint is present." >&2
+      # The checkpoint is an OPTIONAL multi-GB asset: a missing download must
+      # not fail the unit, because a failed unit aborts the whole system
+      # switch (nixos-rebuild exits 4). The breeze-tts service is gated by
+      # ConditionPathExists on the checkpoint, so it is skipped - not
+      # crashed - until the models are in place. The next unit start (or the
+      # next boot) retries the download.
+      exit 0
+    fi
+    echo "preflight/breeze-tts: all required models present"
+  '';
+
+  salukiFetch = pkgs.writeShellScript "preflight-saluki-model" ''
+    set -euo pipefail
+    GGUF="/var/lib/ollama/saluki/Underdog-Saluki-27B-1.0-IQ2-mix.gguf"
+    mkdir -p /var/lib/ollama/saluki
+    if [ ! -s "$GGUF" ]; then
+      echo "preflight/saluki: downloading GGUF"
+      curl -L -C - -o "$GGUF" "https://huggingface.co/ConwayResearch/Underdog-Saluki-27B-1.0/resolve/main/Underdog-Saluki-27B-1.0-IQ2-mix.gguf"
+    fi
+    printf 'FROM %s\n' "$GGUF" > /var/lib/ollama/saluki/Modelfile
+    ollama create saluki -f /var/lib/ollama/saluki/Modelfile
+    echo "preflight/saluki: model registered"
+  '';
+
 in {
   options.my.preflight = {
     languagetoolNgrams = lib.mkEnableOption "downloading LanguageTool ngram data into ${ngramDir} (multi-GB per language, only runs when my.features.spellChecker is on)";
@@ -253,6 +329,35 @@ in {
     };
 
     waydroidImages = lib.mkEnableOption "running headless `waydroid init` when the Android system/vendor images are missing (only does anything when my.features.waydroid is on)";
+
+    breezeTtsModels = lib.mkEnableOption "downloading the Breeze TTS 2 checkpoint (model shards, audio tokenizer, tokenizer) into ${breezeTtsModelsDir} (only runs when my.features.breezeTts is on)";
+
+    breezeTtsSources = lib.mkOption {
+      type = lib.types.attrsOf lib.types.str;
+      default = {
+        "config.json" = "https://huggingface.co/BreezeBlue/Breeze-TTS-2/resolve/main/config.json";
+        "generation_config.json" = "https://huggingface.co/BreezeBlue/Breeze-TTS-2/resolve/main/generation_config.json";
+        "model.safetensors.index.json" = "https://huggingface.co/BreezeBlue/Breeze-TTS-2/resolve/main/model.safetensors.index.json";
+        "special_tokens_map.json" = "https://huggingface.co/BreezeBlue/Breeze-TTS-2/resolve/main/special_tokens_map.json";
+        "tokenizer.json" = "https://huggingface.co/BreezeBlue/Breeze-TTS-2/resolve/main/tokenizer.json";
+        "tokenizer_config.json" = "https://huggingface.co/BreezeBlue/Breeze-TTS-2/resolve/main/tokenizer_config.json";
+        "model-00001-of-00002.safetensors" = "https://huggingface.co/BreezeBlue/Breeze-TTS-2/resolve/main/model-00001-of-00002.safetensors";
+        "model-00002-of-00002.safetensors" = "https://huggingface.co/BreezeBlue/Breeze-TTS-2/resolve/main/model-00002-of-00002.safetensors";
+        "audio_tokenizer/config.json" = "https://huggingface.co/BreezeBlue/Breeze-TTS-2/resolve/main/audio_tokenizer/config.json";
+        "audio_tokenizer/configuration.json" = "https://huggingface.co/BreezeBlue/Breeze-TTS-2/resolve/main/audio_tokenizer/configuration.json";
+        "audio_tokenizer/model.safetensors" = "https://huggingface.co/BreezeBlue/Breeze-TTS-2/resolve/main/audio_tokenizer/model.safetensors";
+        "audio_tokenizer/preprocessor_config.json" = "https://huggingface.co/BreezeBlue/Breeze-TTS-2/resolve/main/audio_tokenizer/preprocessor_config.json";
+      };
+      description = "Breeze-TTS-2 checkpoint file -> public Hugging Face resolve URL. Extend when upstream adds components.";
+    };
+
+    breezeTtsHashes = lib.mkOption {
+      type = lib.types.attrsOf lib.types.str;
+      default = { };
+      description = "Optional sha256 per file (attr key = filename). Verified before install; empty entries skip verification.";
+    };
+
+    salukiModel = lib.mkEnableOption "pulling the Underdog Saluki 27B GGUF (~7.9 GB, IQ2-mix) and registering it with Ollama as 'saluki' for the AI repair agent";
   };
 
   config = lib.mkMerge [
@@ -303,6 +408,42 @@ in {
           RemainAfterExit = true;
           ExecStart = "${waydroidFetch}";
           TimeoutStartSec = "1h";
+        };
+      };
+    })
+
+    (lib.mkIf (cfg.breezeTtsModels && config.my.features.breezeTts) {
+      systemd.services.preflight-breeze-tts = {
+        description = "Preflight: fetch Breeze TTS 2 checkpoint (skip-if-present)";
+        wantedBy = [ "multi-user.target" ];
+        after = [ "network-online.target" ];
+        wants = [ "network-online.target" ];
+        path = [ pkgs.curl pkgs.coreutils ];
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+          ExecStart = "${breezeTtsFetch}";
+          TimeoutStartSec = "2h";
+          StateDirectory = "breeze-tts";
+          User = host.username;
+        };
+      };
+    })
+
+    (lib.mkIf (cfg.salukiModel && config.my.features.aiRepair) {
+      systemd.services.preflight-saluki-model = {
+        description = "Preflight: fetch Underdog Saluki 27B GGUF and register with Ollama (skip-if-present)";
+        wantedBy = [ "multi-user.target" ];
+        after = [ "network-online.target" "ollama.service" ];
+        wants = [ "network-online.target" "ollama.service" ];
+        path = [ pkgs.curl pkgs.coreutils pkgs.ollama ];
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+          ExecStart = "${salukiFetch}";
+          TimeoutStartSec = "4h";
+          StateDirectory = "ollama";
+          User = "ollama";
         };
       };
     })

@@ -14,6 +14,13 @@
 #                  signal). Candidates are generated from the current
 #                  version (patch +1..5, minor +1..3, major +1).
 #   gitlab-archive same probing against a GitLab -/archive/{v}/ tarball.
+#   redirect       For version-agnostic URLs: HEAD-probe the url (no {v});
+#                  the server 303-redirects to the current build and the
+#                  Location header names its version
+#                  (.../Builds/<flavor>/<version>/...). The current
+#                  upstream version is read from the redirect target, so
+#                  --apply prefetches the same URL for the new hash. Used
+#                  for Epic's launcher CDN.
 #
 # Usage:
 #   check-updates            report; exit 0 up-to-date, 1 updates found, 2 error
@@ -61,6 +68,7 @@ writeShellApplication {
     REGISTRY=(
       "genymotion|genymotion|pkgs/genymotion/genymotion.nix|urlprobe|https://dl.genymotion.com/releases/genymotion-{v}/genymotion-{v}-linux_x64.run"
       "tiktok-desktop|tiktok-desktop|pkgs/tiktok-desktop/default.nix|gitlab-archive|https://gitlab.com/linuxbombay/tiktok/application/-/archive/{v}/application-{v}.tar.bz2"
+      "epic-games-launcher|epic-games-launcher|pkgs/epic-games-launcher/default.nix|redirect|https://launcher-public-service-prod06.ol.epicgames.com/launcher/api/installer/download/EpicGamesLauncher-x86_64.AppImage"
     )
 
     url_exists() {
@@ -76,14 +84,32 @@ writeShellApplication {
       echo "$((a + 1)).0.0"
     }
 
+    # $1 probe type, $2 template/url, $3 current version -> newest upstream version (or "")
     latest_upstream() {
-      # $1 template, $2 current version -> newest existing version (or "")
-      local a b c best=""
-      IFS=. read -r a b c <<< "$2"
-      local cand
-      for cand in $(gen_candidates "$a" "$b" "$c" | sort -uV); do
-        if url_exists "$1" "$cand"; then best="$cand"; fi
-      done
+      local best=""
+      case "$1" in
+        # redirect: version-agnostic URL. The server 303-redirects to the
+        # current build and the Location header names its version
+        # (.../Builds/<flavor>/<version>/...); the URL-encoding hides the
+        # "+" of the version's git-hash suffix as %2B. A HEAD is enough —
+        # nothing is downloaded.
+        redirect)
+          local loc
+          loc="$(curl -sI --max-time 20 "$2" | tr -d '\r' \
+            | grep -im1 '^location:' \
+            | sed -e 's/^[Ll]ocation:[[:space:]]*//' -e 's/%2B/+/g')"
+          best="$(printf '%s' "$loc" | grep -oE 'Builds/[^/]+/[^/]+/' | cut -d/ -f3)"
+          ;;
+        # urlprobe / gitlab-archive: HEAD-probe the {v}-templated URL for
+        # plausible next versions; the highest existing one wins.
+        *)
+          local a b c cand
+          IFS=. read -r a b c <<< "$3"
+          for cand in $(gen_candidates "$a" "$b" "$c" | sort -uV); do
+            if url_exists "$2" "$cand"; then best="$cand"; fi
+          done
+          ;;
+      esac
       printf '%s' "$best"
     }
 
@@ -119,9 +145,9 @@ writeShellApplication {
     OUTDATED=()
     entry() {
       local line="$1" name attr file tmpl cur new
-      IFS='|' read -r name attr file _ptype tmpl <<< "$line"
+      IFS='|' read -r name attr file ptype tmpl <<< "$line"
       cur="$(current_version "$file")" || { echo "check-updates: $name: no version line in $file" >&2; return 0; }
-      new="$(latest_upstream "$tmpl" "$cur")"
+      new="$(latest_upstream "$ptype" "$tmpl" "$cur")"
       if [ -z "$new" ] || [ "$new" = "$cur" ]; then
         echo "check-updates: $name: up to date ($cur)"
       else

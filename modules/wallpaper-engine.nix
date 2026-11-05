@@ -27,7 +27,7 @@
 let
   cfg = config.programs.wallpaper-engine;
 
-  ryokPkgs = inputs.ryoku.packages.${pkgs.stdenv.hostPlatform.system};
+  ryokPkgs = inputs.ryoku.packages.${pkgs.stdenv.hostPlatform.system} or { };
   ryogamiWe = pkgs.callPackage ../pkgs/ryogami-we {
     ryokuSrc = inputs.ryoku;
     upstreamRyogami = ryokPkgs.ryoku-ryogami;
@@ -454,6 +454,12 @@ in
   };
 
   config = lib.mkIf cfg.enable {
+    assertions = [
+      {
+        assertion = ryokPkgs ? ryoku-ryogami;
+        message = "programs.wallpaper-engine: ryoku has no packages for system ${pkgs.stdenv.hostPlatform.system} (only x86_64-linux is supported).";
+      }
+    ];
     environment.systemPackages = [
       cfg.package
       pkgs.quickshell

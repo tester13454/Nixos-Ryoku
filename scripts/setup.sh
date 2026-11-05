@@ -23,12 +23,35 @@
 set -euo pipefail
 
 HOST="${1:-}"
-[ -n "$HOST" ] || { echo "usage: sudo ./scripts/setup.sh <host>  (e.g. myhost, copied from hosts/_generic.nix)"; exit 1; }
+[ -n "$HOST" ] || HOST="$(hostname -s 2>/dev/null || echo nixos)"
+[ -n "$HOST" ] || { echo "usage: sudo ./scripts/setup.sh <host>"; exit 1; }
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 HOST_FILE="$REPO/hosts/$HOST.nix"
 
-[ -f "$HOST_FILE" ] || { echo "setup: hosts/$HOST.nix not found — copy hosts/_generic.nix (drop the underscore) to hosts/$HOST.nix first."; exit 1; }
+# Plug-and-play: create the host file from the template if missing.
+if [ ! -f "$HOST_FILE" ]; then
+  cp "$REPO/hosts/_generic.nix" "$HOST_FILE"
+  echo "==> created $HOST_FILE from template"
+fi
+
+# Auto-fill placeholders from this machine so a fresh box needs no hand-editing.
+if grep -q "CHANGE_ME" "$HOST_FILE"; then
+  # hostname
+  sed -i "s|networking.hostName = \"nixos\";|networking.hostName = \"${HOST}\";|" "$HOST_FILE"
+  # username: prefer the invoking user, fall back to the first normal user
+  USER_NAME="${SUDO_USER:-${USER:-}}"
+  if [ -z "$USER_NAME" ] || [ "$USER_NAME" = "root" ]; then
+    USER_NAME="$(getent passwd | awk -F: '$3>=1000 && $3<65534 {print $1; exit}')"
+  fi
+  [ -n "$USER_NAME" ] && sed -i "s|ryoku.host.username = \"CHANGE_ME\";|ryoku.host.username = \"${USER_NAME}\";|" "$HOST_FILE"
+  # cpu vendor
+  if grep -qi "GenuineIntel" /proc/cpuinfo 2>/dev/null; then
+    sed -i 's|myHost.cpuVendor = "amd";|myHost.cpuVendor = "intel";|' "$HOST_FILE"
+  fi
+  echo "==> auto-filled host identity in $HOST_FILE"
+fi
+
 grep -q "CHANGE_ME" "$HOST_FILE" && { echo "setup: hosts/$HOST.nix still has CHANGE_ME placeholders — edit it first."; exit 1; }
 
 echo "==> 1/5 host file ok: $HOST_FILE"
@@ -55,6 +78,11 @@ else
   # The template import must now point at the real hardware file.
   sed -i "s|./_generic-hardware.nix|./$HOST-hardware.nix|" "$HOST_FILE"
   echo "    review $HW_FILE (UUIDs, kvm-amd/kvm-intel, /swap layout) before switching"
+fi
+
+# Stage new files so flake evaluation sees them (untracked files are invisible).
+if [ -d "$REPO/.git" ]; then
+  git -C "$REPO" add "hosts/$HOST.nix" "hosts/$HOST-hardware.nix" 2>/dev/null || true
 fi
 
 echo "==> 4/5 secrets (fail-fast; placeholders if missing)"

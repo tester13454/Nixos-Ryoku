@@ -1,0 +1,184 @@
+# .github/workflows/aegis-containment.yml — the off-host containment executor.
+#
+# Aegis (on the monitored host) only *requests* containment. This workflow is
+# the only thing that can actually apply it, and it runs on GitHub's runners
+# with credentials the host never holds. That split is the point: a compromised
+# host can stop reporting, but it cannot lift its own containment.
+#
+# Two tiers:
+#   tier1_edge  Cut public exposure: reset Funnel/serve on the node over
+#               Tailscale SSH, wait a hold period, then restore it. A newer
+#               dispatch (for example tier2) cancels the pending restore via
+#               workflow concurrency, so an escalation never races a re-open.
+#   tier2_node  Expire the node's tailnet authorization. Manual re-auth is
+#               required; this is the "assume the host is lost" action.
+#
+# Required repository secrets:
+#   TS_OAUTH_CLIENT_ID / TS_OAUTH_SECRET  OAuth client that joins the tailnet
+#                                        as tag:aegis-executor
+#   TS_API_KEY                           Tailscale admin API key (devices write)
+#   AEGIS_AUDIT_WEBHOOK                  Discord webhook for the action record
+# Optional repository variable:
+#   AEGIS_UPSTREAM  Funnel upstream (default http://127.0.0.1:8088)
+name: Aegis containment
+
+on:
+  repository_dispatch:
+    types: [aegis-contain]
+  workflow_dispatch:
+    inputs:
+      tier:
+        description: Containment tier
+        required: true
+        type: choice
+        options: [tier1_edge, tier2_node]
+      host:
+        description: Host label reported by the sensor
+        required: true
+        type: string
+      device_id:
+        description: Tailscale device id (optional)
+        required: false
+        type: string
+      risk:
+        description: Risk score
+        required: false
+        type: string
+        default: "0"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aegis-containment-${{ github.event.client_payload.host || inputs.host }}
+  cancel-in-progress: true
+
+jobs:
+  contain:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      TIER: ${{ github.event.client_payload.tier || inputs.tier }}
+      HOST: ${{ github.event.client_payload.host || inputs.host }}
+      DEVICE_ID: ${{ github.event.client_payload.device_id || inputs.device_id }}
+      RISK: ${{ github.event.client_payload.risk || inputs.risk }}
+      REASONS: ${{ toJSON(github.event.client_payload.reasons) }}
+      HOLD_SECONDS: "600"
+      UPSTREAM: ${{ vars.AEGIS_UPSTREAM || 'http://127.0.0.1:8088' }}
+      TS_API_KEY: ${{ secrets.TS_API_KEY }}
+      AUDIT_WEBHOOK: ${{ secrets.AEGIS_AUDIT_WEBHOOK }}
+    steps:
+      - name: Validate request
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$TIER" in
+            tier1_edge|tier2_node) ;;
+            *) echo "refusing unknown tier: $TIER" >&2; exit 1 ;;
+          esac
+          if [ -z "${HOST:-}" ]; then
+            echo "refusing request without a host" >&2
+            exit 1
+          fi
+          echo "request: tier=$TIER host=$HOST risk=$RISK"
+
+      - name: Resolve device
+        id: device
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${TS_API_KEY:-}" ]; then
+            echo "TS_API_KEY is not configured" >&2
+            exit 1
+          fi
+          devices=$(curl -fsS -u "$TS_API_KEY:" \
+            "https://api.tailscale.com/api/v2/tailnet/-/devices")
+          entry=$(printf '%s' "$devices" | jq -c --arg host "$HOST" --arg id "${DEVICE_ID:-}" '
+            .devices[]
+            | select(
+                ($id != "" and .id == $id)
+                or .hostname == $host
+                or .name == $host
+                or (.name | split(".")[0]) == $host
+              )' | head -n1)
+          if [ -z "$entry" ]; then
+            echo "no tailnet device matches host=$HOST id=${DEVICE_ID:-}" >&2
+            exit 1
+          fi
+          echo "id=$(printf '%s' "$entry" | jq -r .id)" >> "$GITHUB_OUTPUT"
+          echo "dns=$(printf '%s' "$entry" | jq -r '.dnsName // .name')" >> "$GITHUB_OUTPUT"
+          echo "matched $(printf '%s' "$entry" | jq -c '{id,name,hostname}')"
+
+      - name: Expire node (tier2)
+        if: env.TIER == 'tier2_node'
+        shell: bash
+        run: |
+          set -euo pipefail
+          id="${{ steps.device.outputs.id }}"
+          curl -fsS -u "$TS_API_KEY:" -X POST \
+            "https://api.tailscale.com/api/v2/device/$id/expire"
+          echo "ACTION=expired_node" >> "$GITHUB_ENV"
+
+      - name: Join tailnet for tier1 SSH
+        if: env.TIER == 'tier1_edge'
+        uses: tailscale/github-action@v2
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:aegis-executor
+          version: latest
+
+      - name: Cut public edge (tier1)
+        if: env.TIER == 'tier1_edge'
+        shell: bash
+        run: |
+          set -euo pipefail
+          target="${{ steps.device.outputs.dns }}"
+          ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20 \
+            "root@${target}" 'tailscale funnel reset; tailscale serve reset'
+          echo "ACTION=cut_funnel" >> "$GITHUB_ENV"
+
+      - name: Hold before restore (tier1)
+        if: env.TIER == 'tier1_edge'
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "holding public exposure closed for ${HOLD_SECONDS}s"
+          sleep "$HOLD_SECONDS"
+
+      - name: Restore public edge (tier1)
+        if: env.TIER == 'tier1_edge'
+        shell: bash
+        run: |
+          set -euo pipefail
+          target="${{ steps.device.outputs.dns }}"
+          # If a tier2 dispatch arrived, concurrency cancelled this run before
+          # we got here, so the edge stays closed.
+          ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20 \
+            "root@${target}" "tailscale funnel --https=443 --bg --yes ${UPSTREAM}"
+          echo "ACTION=restored_funnel" >> "$GITHUB_ENV"
+
+      - name: Record the action
+        if: always()
+        shell: bash
+        env:
+          RESULT: ${{ job.status }}
+        run: |
+          set -euo pipefail
+          record=$(jq -nc \
+            --arg tier "$TIER" --arg host "$HOST" --arg id "$DEVICE_ID" \
+            --arg risk "$RISK" --arg result "$RESULT" \
+            --arg action "${ACTION:-none}" \
+            --argjson reasons "${REASONS:-[]}" \
+            '{event:"aegis-containment",tier:$tier,host:$host,device_id:$id,risk:$risk,action:$action,result:$result,reasons:$reasons}')
+          {
+            echo "## Aegis containment"
+            echo '```json'
+            printf '%s\n' "$record"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "${AUDIT_WEBHOOK:-}" ]; then
+            curl -fsS -H "Content-Type: application/json" \
+              -d "$(jq -nc --arg c "\`$RESULT\` $record" '{content:$c}')" \
+              "$AUDIT_WEBHOOK" || true
+          fi

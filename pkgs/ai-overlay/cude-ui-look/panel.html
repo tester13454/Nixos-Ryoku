@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self' file:; img-src 'self' file: data:; frame-src 'self' file:; child-src 'self' file:;" />
+    <title>ai-overlay</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <main class="panel-shell">
+      <section class="session-col">
+        <header class="session-head">
+          <span class="session-name">
+            <i class="rec-dot" id="rec-dot"></i>
+            <span id="session-name">Session</span>
+          </span>
+          <button class="transcribing-badge" id="transcribing-badge" type="button"
+            title="Participants are notified that an assistant is transcribing"
+            aria-label="Toggle participant transcription notice">
+            <span class="dot"></span>
+            <span>transcribing</span>
+          </button>
+          <span class="session-clock" id="session-clock">--:--</span>
+        </header>
+
+        <div class="tiles" id="tiles"></div>
+
+        <div class="session-controls">
+          <button class="ctrl-btn" id="ctrl-mic" title="Microphone" aria-label="Toggle microphone">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="9" y="3" width="6" height="11" rx="3" />
+              <path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21" />
+            </svg>
+          </button>
+          <button class="ctrl-btn" id="ctrl-cam" title="Camera" aria-label="Toggle camera">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="6.5" width="12" height="11" rx="2.5" />
+              <path d="m15 11 5.5-3v8L15 13" />
+            </svg>
+          </button>
+          <button class="ctrl-btn end" id="ctrl-end" title="End session" aria-label="End session">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3.6 14.4c5-4.2 11.8-4.2 16.8 0" />
+              <path d="m15.5 11.5 4.5 2.5-4.5 2.5" />
+            </svg>
+          </button>
+        </div>
+      </section>
+
+      <section class="glass-panel" id="glass">
+        <header class="glass-head">
+          <button class="chip" id="mode-chip" title="Mode">
+            <span class="dot green" id="mode-dot"></span>
+            <span id="mode-label">Sales</span>
+          </button>
+          <span class="spacer"></span>
+          <button class="chip badge" id="mode-badge" hidden title="Stealth session">
+            <span id="mode-badge-label">Stealth</span>
+          </button>
+          <button class="chip" id="transcript-chip" title="Toggle transcript">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" width="11" height="11">
+              <path d="M4 7h16M4 12h11M4 17h13" />
+            </svg>
+            <span id="transcript-label">Transcript</span>
+          </button>
+          <button class="icon-btn" id="eye-btn" title="Hidden from capture" aria-label="Toggle capture visibility">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M2.5 12S6 6.5 12 6.5 21.5 12 21.5 12 18 17.5 12 17.5 2.5 12 2.5 12Z" />
+              <circle cx="12" cy="12" r="2.6" />
+            </svg>
+          </button>
+        </header>
+
+        <div class="view-row">
+          <span id="view-label">Live insight</span>
+          <span class="right" id="view-status">listening</span>
+        </div>
+
+        <div class="panel-body" id="panel-body"></div>
+
+        <form class="askbar" id="askbar">
+          <svg class="search" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
+            <circle cx="11" cy="11" r="6.5" />
+            <path d="m20 20-3.6-3.6" />
+          </svg>
+          <input id="ask-input" type="text" placeholder="Ask about this call…" autocomplete="off" spellcheck="false" />
+          <button class="ask-round" id="ask-spark" type="button" title="Scan the screen">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 3.5v3M12 17.5v3M3.5 12h3M17.5 12h3M6 6l2 2M16 16l2 2M18 6l-2 2M8 16l-2 2" />
+              <circle cx="12" cy="12" r="2.6" />
+            </svg>
+          </button>
+          <button class="ask-round send" id="ask-send" type="submit" title="Ask">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M5 12h12M12.5 6.5 18 12l-5.5 5.5" />
+            </svg>
+          </button>
+        </form>
+
+        <footer class="glass-foot" id="glass-foot">
+          <button class="foot-chip" id="copy-chip" title="Copy the current answer">
+            <span class="kbd-inline">⌘</span>
+            <span id="copy-label">Ctrl+↵ copies</span>
+          </button>
+          <span class="foot-hint" id="foot-hint">Ctrl+⇧+Space hide</span>
+        </footer>
+
+
+        <div class="menu" id="menu" hidden></div>
+
+        <div class="scrim" id="scrim" hidden></div>
+        <div class="end-modal" id="end-modal" role="dialog" aria-modal="true" hidden>
+          <h3 id="end-title">End session?</h3>
+          <p id="end-body">0:00 recorded. Notes and transcript are kept.</p>
+          <div class="end-actions">
+            <button class="btn-primary" id="end-confirm">End session</button>
+            <button class="btn-ghost" id="end-cancel">Cancel</button>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <div class="toast" id="toast"></div>
+
+    <script src="bundle.js"></script>
+    <script src="panel.js"></script>
+  </body>
+</html>

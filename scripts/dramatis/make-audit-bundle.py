@@ -18,6 +18,7 @@ Components (defaults):
   security-toolkit  PyProtect SDK: the Python security tooling in use
   security-tests    PyProtectedDemo adversarial suite
   release-tooling   release/audit scripts in this repository
+  aegis             off-host security sensor/watcher, rules, containment
 
 The NixOS system configuration (configuration.nix, modules/, features.nix,
 home.nix, hosts/) is deliberately excluded: it is deployment config, not
@@ -42,10 +43,10 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
-REPO_ROOT = Path("/home/mst/nixos")
-WEB_ROOT = Path("/home/mst/Projects/character-platform-ui")
-PYPROTECT_ROOT = Path("/home/mst/PyProtect")
-DEMO_ROOT = Path("/home/mst/PyProtectedDemo")
+REPO_ROOT = Path(os.environ.get("REPO_ROOT", "/home/mst/nixos"))
+WEB_ROOT = Path(os.environ.get("WEB_ROOT", "/home/mst/Projects/character-platform-ui"))
+PYPROTECT_ROOT = Path(os.environ.get("PYPROTECT_ROOT", "/home/mst/PyProtect"))
+DEMO_ROOT = Path(os.environ.get("DEMO_ROOT", "/home/mst/PyProtectedDemo"))
 
 PRIVATE_HOMES = Path.home() / "audit"
 
@@ -190,6 +191,21 @@ COMPONENTS: tuple[Component, ...] = (
         False,
         "Release and audit tooling in the NixOS repository.",
     ),
+    Component(
+        "aegis",
+        (
+            REPO_ROOT / "security",
+            REPO_ROOT / "pkgs" / "aegis",
+            REPO_ROOT / "scripts" / "aegis",
+            REPO_ROOT / "modules" / "aegis.nix",
+            REPO_ROOT / "modules" / "aegis-matrix.nix",
+            REPO_ROOT / ".github" / "workflows" / "aegis-containment.yml",
+            REPO_ROOT / "docs" / "AEGIS.md",
+        ),
+        True,
+        "Aegis: off-host security sensor/watcher, detection rules, containment "
+        "workflow, and NixOS integration.",
+    ),
 )
 
 NIXOS_CONFIG_COMPONENT = Component(
@@ -257,13 +273,25 @@ def collect(
         if not root.exists():
             skips.append(Skipped(str(root), "component root missing"))
             continue
-        for path in sorted(root.rglob("*")):
+        if root.is_file():
+            candidates = [root]
+        else:
+            candidates = sorted(root.rglob("*"))
+        for path in candidates:
             if path.is_dir():
                 continue
             if path.is_symlink():
                 skips.append(Skipped(str(path), "symlink"))
                 continue
-            relative = path.relative_to(root)
+            if root.is_file():
+                # Individual files are labelled from the repository root so
+                # the manifest still shows where they live.
+                try:
+                    relative = path.relative_to(REPO_ROOT)
+                except ValueError:
+                    relative = Path(path.name)
+            else:
+                relative = path.relative_to(root)
             in_secret_dir = any(part in SECRET_DIR_NAMES for part in relative.parts[:-1])
             if in_secret_dir:
                 skips.append(Skipped(str(path), "secret material directory"))
@@ -290,11 +318,7 @@ def collect(
                 continue
             text = data.decode("utf-8", errors="replace")
             lines = text.count("\n") + (1 if text and not text.endswith("\n") else 0)
-            display = str(path)
-            try:
-                display = str(path.relative_to(root))
-            except ValueError:
-                pass
+            display = str(relative)
             entries.append(
                 FileEntry(
                     component=component.name,

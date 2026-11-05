@@ -880,6 +880,11 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	u, err := s.store.UserByEmail(r.Context(), strings.TrimSpace(strings.ToLower(req.Email)))
 	if err != nil || !auth.VerifyPassword(req.Password, u.PasswordHash) {
+		// Record only the hashed peer address: Aegis needs a stable entity
+		// for failure-volume detection but must never receive a raw IP.
+		s.logSecurity(r.Context(), nil, "auth.login_failure", "", "failure", map[string]any{
+			"ip_hash": attest.IPHashOrEmpty(s.cfg.TokenSecret, peerIP(r), time.Now()),
+		})
 		openAIErr(w, http.StatusUnauthorized, "invalid credentials", "invalid_request_error")
 		return
 	}
@@ -962,6 +967,9 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		// Wake the inspection worker through the stream; the hourly
 		// database sweep is the backstop if the bus is down.
 		s.enqueueInspect(r.Context(), u.ID, tok.Hash)
+		s.logSecurity(r.Context(), u, "auth.login_quarantine", u.ID, "held", map[string]any{
+			"ip_hash": attest.IPHashOrEmpty(s.cfg.TokenSecret, ip, now),
+		})
 		writeJSON(w, http.StatusAccepted, map[string]any{
 			"status":              "PENDING_AUTHORIZATION",
 			"message":             "Authorizing this device. Please check back later (up to 24 hours).",
@@ -970,7 +978,29 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	s.logSecurity(r.Context(), u, "auth.login_success", u.ID, "success", map[string]any{
+		"ip_hash": attest.IPHashOrEmpty(s.cfg.TokenSecret, ip, now),
+	})
 	s.issueSession(w, r.Context(), u)
+}
+
+// logSecurity appends one row to the append-only security_audit stream that
+// Aegis tails. Failure is logged but never surfaced: row triggers remain a
+// second witness, and the user-facing action must not hinge on telemetry.
+func (s *Server) logSecurity(ctx context.Context, u *domain.User, action, target, outcome string, detail map[string]any) {
+	entry := store.SecurityAuditEntry{
+		Action:  action,
+		Target:  target,
+		Outcome: outcome,
+		Detail:  detail,
+	}
+	if u != nil {
+		entry.ActorID = u.ID
+		entry.ActorRole = u.Role
+	}
+	if err := s.store.AppendSecurityAudit(ctx, entry); err != nil {
+		s.log.Warn("security audit write", "action", action, "err", err)
+	}
 }
 
 func (s *Server) issueSession(w http.ResponseWriter, ctx context.Context, u *domain.User) {
@@ -1020,7 +1050,7 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request, u *domain.User
 		// Restriction state for the client banner: an age hold freezes
 		// earning and bot creation while review runs. Omitted (null)
 		// when the account is not held.
-		"age_hold": u.AgeHold,
+		"age_hold":       u.AgeHold,
 		"age_hold_since": u.AgeHoldSince,
 	})
 }
@@ -1701,11 +1731,11 @@ func (s *Server) handleMemoryUsage(w http.ResponseWriter, r *http.Request, u *do
 		return
 	}
 	resp := map[string]any{
-		"bytes":              b,
-		"quota_bytes":        s.cfg.MemoryQuotaBytes,
-		"overage_block":      s.cfg.MemoryOverageBlock,
-		"overage_price":      s.cfg.MemoryOveragePrice,
-		"deferred_writes":    deferred,
+		"bytes":           b,
+		"quota_bytes":     s.cfg.MemoryQuotaBytes,
+		"overage_block":   s.cfg.MemoryOverageBlock,
+		"overage_price":   s.cfg.MemoryOveragePrice,
+		"deferred_writes": deferred,
 	}
 	// Subscription state for the billing prompt: active window, grace
 	// countdown, read lock, partial coverage (covered bytes), and

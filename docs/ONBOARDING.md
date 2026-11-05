@@ -26,7 +26,8 @@ cp hosts/_generic.nix hosts/<name>.nix
 git add hosts/<name>.nix
 ```
 
-Edit `hosts/<name>.nix`:
+Edit `hosts/<name>.nix` (or just run `sudo ./scripts/setup.sh <name>`, which now
+auto-fills hostname, username, CPU vendor and architecture from this machine):
 
 - `networking.hostName` — the machine's hostname
 - `ryoku.host.username` — the primary user; home defaults to `/home/<username>`
@@ -81,6 +82,27 @@ Verify: `./scripts/provision-secrets.sh --check`
   cookies to `~/.local/share/tt-offline/scraper/cookies.json`. Video/music
   tools (yt-dlp/spotdl/deno) and the dev Python env come with the feature;
   the Cobalt backend it can use is the separate `my.features.cobalt`.
+- **Breeze TTS 2 (`breezeTts`)**: enable `my.features.breezeTts` — the
+  open-weight BreezeBlue text-to-speech model (voice design / voice clone /
+  voice direction) served by the local inference runtime. The service
+  (`modules/breeze-tts.nix`) runs the official runtime from
+  `~/breeze_tts_workspace`; the checkpoint is provisioned by
+  `my.preflight.breezeTtsModels` into `/var/lib/breeze-tts` (skip-if-present,
+  ~7 GB).
+- **Epic Games Launcher**: `my.features.epicGamesLauncher` — Epic's native
+  Linux client (Preview since 2026-10-14), packaged from the official `.deb`
+  in `pkgs/epic-games-launcher`. It is the expected delivery vehicle for
+  Fortnite on Linux. The package follows Epic's current build
+  automatically; when Epic publishes, the build reports the new hash to
+  paste in (or run
+  `nix run .#nixosConfigurations.nixos.pkgs.epic-games-launcher.updateScript`).
+- **Fortnite / Easy Anti-Cheat Linux v2 readiness**:
+  `my.features.fortniteReady` — adds a *separate* protected-game boot entry
+  (a NixOS specialisation with IOMMU pinned to translated DMA, kexec disabled
+  at boot, TPM 2.0 userspace) and the `fortnite-readiness` checker. The
+  daily system and the kernel are untouched. Fortnite itself is not on Linux
+  yet and still needs a kernel signed with a key on Epic's well-known list —
+  see [docs/FORTNITE-LINUX.md](FORTNITE-LINUX.md).
 
 ## 6. Preflight: opt-in asset downloads (`modules/preflight.nix`)
 
@@ -93,6 +115,7 @@ nothing downloads:
 | `my.preflight.languagetoolNgrams` | LanguageTool n-gram archives (en ~8.9G compressed) into `/var/lib/languagetool/ngrams/<lang>/` | Skip-if-present. Pick languages via `my.preflight.ngramLanguages` (en/de/es/fr/nl). Without ngrams LanguageTool silently degrades |
 | `my.preflight.agevisionModels` | Public ONNX models into `~/.agevision/models` (YuNet by default; add more via `my.preflight.agevisionSources`) | The FaceAge model is gated on Hugging Face — accept the license, download, place manually; the preflight unit fails fast with instructions until present |
 | `my.preflight.waydroidImages` | Android system/vendor images via headless `waydroid init` | Only when `/var/lib/waydroid/images` is empty |
+| `my.preflight.breezeTtsModels` | Breeze TTS 2 checkpoint (model shards, audio tokenizer, tokenizer) into `/var/lib/breeze-tts` | Skip-if-present; only runs when `my.features.breezeTts` is on |
 
 Each preflight unit is a oneshot that skips whatever is already present, so
 enabling a flag never re-downloads existing data.

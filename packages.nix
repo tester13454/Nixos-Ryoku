@@ -17,10 +17,16 @@
 
       # Editors
       neovim
+      zed-editor
+      antigravity
 
       # GUI Apps
       vesktop
       opencode
+      t3code
+      t3code-desktop
+      ai-overlay
+      cursor-agent
       eden
       zathura
       heroic
@@ -67,6 +73,7 @@
       nodejs
       go
       rustup
+      ollama
 
       # Ente Auth — now directly from nixpkgs (was custom AppImage wrapper)
       # was: custom mkDerivation fetching AppImage and --appimage-extract without FHS patching
@@ -106,5 +113,11 @@
         playwright-stealth
       ]))
       tt-offline
+    ]
+    # delta-local — the local truth-first study assistant. The package bakes
+    # in the brain configuration declared in modules/delta-local.nix (the
+    # local model endpoint + the gemma4 model ids).
+    ++ lib.optionals osConfig.my.features.deltaLocal [
+      osConfig.my.deltaLocal.package
     ];
 }

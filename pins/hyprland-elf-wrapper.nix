@@ -40,8 +40,13 @@
 
     (lib.mkIf config.myPins.hyprland-elf-wrapper.enable {
       # mkForce: Ryoku's module sets the source plainly; this pin must win.
-      security.wrappers.Hyprland.source = lib.mkForce
-        "${config.programs.hyprland.package}/bin/.Hyprland-wrapped";
+      security.wrappers.Hyprland = {
+        owner = lib.mkDefault "root";
+        group = lib.mkDefault "root";
+        capabilities = lib.mkDefault "cap_sys_nice+ep";
+        source = lib.mkForce
+          "${config.programs.hyprland.package}/bin/.Hyprland-wrapped";
+      };
     })
   ];
 }
