@@ -73,6 +73,8 @@ in
       serviceConfig = {
         Type = "oneshot";
         RemainAfterExit = true;
+        Restart = "on-failure";
+        RestartSec = 10;
         ExecStart = [
           "${lib.getExe pkgs.tailscale} funnel --https=${toString cfg.servePort} --bg --yes http://127.0.0.1:${toString platformPort}"
         ];
