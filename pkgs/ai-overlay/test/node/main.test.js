@@ -487,3 +487,78 @@ test('main: the mode reaches the prompt', async () => {
     global.fetch = originalFetch;
   }
 });
+
+test('main: capture ticks never overlap, a queued tick runs once as catch-up', async () => {
+  const main = await loadMain();
+  let running = 0;
+  let maxRunning = 0;
+  let runs = 0;
+  main.audio.runTick = async () => {
+    runs += 1;
+    running += 1;
+    maxRunning = Math.max(maxRunning, running);
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    running -= 1;
+  };
+  main.session.listening = true;
+  try {
+    // Four ticks requested while transcription is "slow" (longer than the
+    // 5 s interval): only one may run at a time, then one catch-up tick.
+    await Promise.all([
+      main.captureTick(),
+      main.captureTick(),
+      main.captureTick(),
+      main.captureTick(),
+    ]);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.equal(maxRunning, 1, 'ticks must never run concurrently');
+    assert.equal(runs, 2, 'one in-flight tick plus a single catch-up tick');
+    assert.equal(main.audio.pendingTick, false);
+  } finally {
+    main.session.listening = false;
+    delete main.audio.runTick;
+  }
+});
+
+test('main: capture tick stops requesting work once listening stops', async () => {
+  const main = await loadMain();
+  let runs = 0;
+  main.audio.runTick = async () => { runs += 1; };
+  main.session.listening = false;
+  await main.captureTick();
+  assert.equal(runs, 0);
+  delete main.audio.runTick;
+});
+
+test('main: the capture command forwards a region to the vision path', async () => {
+  const main = await loadMain();
+  const seen = [];
+  main.captureRegion = async (region) => {
+    seen.push(region);
+    // pretend grim wrote a 1x1 png
+    const fs = require('node:fs');
+    const os = require('node:os');
+    const path = require('node:path');
+    const file = path.join(os.tmpdir(), 'ai-overlay-test-region.png');
+    fs.writeFileSync(file, Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex'));
+    return file;
+  };
+  const originalFetch = global.fetch;
+  let body = '';
+  global.fetch = async (url, init) => {
+    body = init.body;
+    return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: 'two-sum: use a hash map' } }] }) };
+  };
+  try {
+    main.handleCommand({ cmd: 'capture', text: 'solve it', region: '10,20,300,200' });
+    for (let i = 0; i < 40 && main.session.view !== 'stealth'; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.deepEqual(seen, ['10,20,300,200']);
+    assert.equal(main.session.view, 'stealth');
+    assert.match(main.session.answer, /hash map/);
+    assert.ok(JSON.parse(body).messages[0].content.some((p) => p.type === 'image_url' && String(p.image_url.url).startsWith('data:image/png;base64,')));
+  } finally {
+    global.fetch = originalFetch;
+  }
+});

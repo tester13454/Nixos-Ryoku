@@ -98,3 +98,38 @@ test('engine: a failing diarizer degrades to unlabelled words', async () => {
   assert.equal(result.words.length, 1);
   assert.deepEqual(result.turns, []);
 });
+
+test('engine: enqueue serializes commands so native inference never overlaps', async () => {
+  let running = 0;
+  let maxRunning = 0;
+  const order = [];
+  worker.models.voz = {
+    transcribe: async () => {
+      running += 1;
+      maxRunning = Math.max(maxRunning, running);
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      running -= 1;
+      return { text: 'x', words: [{ text: 'x', start: 0, end: 0.2 }] };
+    },
+  };
+  worker.models.who = { diarize: async () => { order.push('diarize'); return { turns: [] }; }, dispose() {} };
+  const file = tempWav();
+  const results = await Promise.all([
+    worker.enqueue({ id: 1, cmd: 'transcribe', system: file, mic: null }),
+    worker.enqueue({ id: 2, cmd: 'transcribe', system: file, mic: null }),
+    worker.enqueue({ id: 3, cmd: 'transcribe', system: file, mic: null }),
+  ]);
+  assert.equal(results.length, 3);
+  assert.ok(results.every((r) => r.words.length === 1));
+  assert.equal(maxRunning, 1, 'transcribe calls must never run concurrently');
+  assert.equal(order.length, 3);
+});
+
+test('engine: a rejecting command does not break the queue for later commands', async () => {
+  worker.models.voz = { transcribe: async () => { throw new Error('boom'); } };
+  worker.models.who = { diarize: async () => ({ turns: [] }), dispose() {} };
+  const file = tempWav();
+  await assert.rejects(() => worker.enqueue({ id: 1, cmd: 'transcribe', system: file, mic: null }), /boom/);
+  const pong = await worker.enqueue({ id: 2, cmd: 'ping' });
+  assert.equal(pong.pong, true);
+});

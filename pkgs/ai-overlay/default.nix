@@ -44,7 +44,7 @@
 }:
 
 let
-  version = "0.3.3";
+  version = "0.3.4";
   appDir = ./app;
   # The whole package (app + tests) is the source of truth.
   packageSrc = ./.;
@@ -190,7 +190,8 @@ stdenvNoCC.mkDerivation {
       --prefix PATH : ${lib.makeBinPath [ grim slurp pipewire pulseaudio coreutils ]} \
       --set AI_OVERLAY_ENGINE_BIN ${engine}/bin/ai-overlay-engine \
       --set AI_OVERLAY_STT_BIN ${sttWorker}/bin/ai-overlay-stt \
-      --set-default ELECTRON_DISABLE_SECURITY_WARNINGS 1
+      --set-default ELECTRON_DISABLE_SECURITY_WARNINGS 1 \
+      --unset ELECTRON_RUN_AS_NODE
 
     install -Dm644 ${desktopFile} $out/share/applications/ai-overlay.desktop
 

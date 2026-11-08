@@ -155,11 +155,10 @@ function buildPayload(reason = 'update') {
     notes: session.notes || '',
     sessions: listSessions(),
     shortcuts: loadShortcuts(),
-    sessions: listSessions(),
-    shortcuts: loadShortcuts(),
     tone: session.tone || 'neutral',
     stealth: session.stealth,
     elapsedSeconds: session.elapsedSeconds,
+    autoAnswer: session.autoAnswer,
     provider: session.provider ? session.provider.name : null,
   };
 }
@@ -427,6 +426,14 @@ const audio = {
   chunkSeconds: 5,
   procs: [],
   autoSaveTimer: null,
+  // Re-entrancy guard: transcription can take longer than chunkSeconds on a
+  // CPU-only box, and setInterval keeps firing. Without this guard several
+  // ticks record into the SAME chunk files at once, corrupting the WAVs
+  // (pw-record instances clobber each other) so the model only ever sees
+  // "no samples to transcribe" and the transcript never grows.
+  tickRunning: false,
+  pendingTick: false,
+  tickSeq: 0,
 };
 
 function pactlDefault(kind) {
@@ -647,63 +654,105 @@ async function refreshInsight() {
 
 async function captureTick() {
   if (!session.listening) return;
+  // One tick at a time; if a tick was requested while one was running, run a
+  // single catch-up tick afterwards instead of piling up.
+  if (audio.tickRunning) {
+    audio.pendingTick = true;
+    return;
+  }
+  audio.tickRunning = true;
+  try {
+    // audio.runTick is a test hook; production always uses runCaptureTick.
+    await (audio.runTick ? audio.runTick() : runCaptureTick());
+  } finally {
+    audio.tickRunning = false;
+    if (audio.pendingTick && session.listening) {
+      audio.pendingTick = false;
+      captureTick().catch((error) => {
+        broadcast('toast', { kind: 'error', message: `capture failed: ${error.message}` });
+      });
+    }
+  }
+}
+
+async function runCaptureTick() {
   const run = timingLib.createRun('capture');
   const dir = path.join(os.tmpdir(), 'ai-overlay-audio');
   try { fs.mkdirSync(dir, { recursive: true }); } catch { /* ignore */ }
-  const systemPath = path.join(dir, 'system.wav');
-  const micPath = path.join(dir, 'mic.wav');
+  // Unique per-tick chunk files: a slow tick must never share a file with
+  // another pw-record process.
+  const seq = ++audio.tickSeq;
+  const systemPath = path.join(dir, `system-${seq}.wav`);
+  const micPath = path.join(dir, `mic-${seq}.wav`);
 
-  const [sink, source] = await Promise.all([pactlDefault('sink'), pactlDefault('source')]);
-  await Promise.all([
-    recordChunk(systemPath, sink ? `${sink}.monitor` : '', audio.chunkSeconds),
-    recordChunk(micPath, source, audio.chunkSeconds),
-  ]);
+  try {
+    // Env overrides win over autodetection: AI_OVERLAY_SYSTEM_SOURCE is a sink
+    // name (a `.monitor` source is appended) unless it already ends in
+    // `.monitor`; AI_OVERLAY_MIC_SOURCE is used verbatim as the source.
+    const envSystem = process.env.AI_OVERLAY_SYSTEM_SOURCE || '';
+    const envMic = process.env.AI_OVERLAY_MIC_SOURCE || '';
+    const [sink, source] = await Promise.all([
+      envSystem ? Promise.resolve('') : pactlDefault('sink'),
+      envMic ? Promise.resolve('') : pactlDefault('source'),
+    ]);
+    const systemTarget = envSystem
+      ? (envSystem.endsWith('.monitor') ? envSystem : `${envSystem}.monitor`)
+      : (sink ? `${sink}.monitor` : '');
+    const micTarget = envMic || source;
+    await Promise.all([
+      recordChunk(systemPath, systemTarget, audio.chunkSeconds),
+      recordChunk(micPath, micTarget, audio.chunkSeconds),
+    ]);
 
-  timingLib.mark(run, 'transcribe-start');
-  // Optional audio recording: persist chunks to userData/recordings/<session>/.
-  if (process.env.AI_OVERLAY_RECORD_AUDIO === '1') {
-    try {
-      const recDir = path.join(app.getPath('userData'), 'recordings', String(session.startedAt || Date.now()));
-      fs.mkdirSync(recDir, { recursive: true });
-      const idx = session.transcript.entries.length;
-      fs.copyFileSync(systemPath, path.join(recDir, `system-${idx}.wav`));
-      fs.copyFileSync(micPath, path.join(recDir, `mic-${idx}.wav`));
-    } catch { /* best effort */ }
-  }
-  const raw = await transcribePair(systemPath, micPath);
-  timingLib.end(run, 'transcribe-start');
-  timingLib.mark(run, 'context-update');
-  if (appendEntries(raw)) {
-    timingLib.end(run, 'context-update');
-    // Tone detection (best effort, non-blocking).
-    try {
-      const pyBin = process.env.AI_OVERLAY_EMOTION_PYTHON || process.env.AI_OVERLAY_PYTHON || '/home/mst/.venvs/emotion2vec/bin/python';
-      const script = path.join(APP_DIR, 'stt', 'emotion_worker.py');
-      execFile(pyBin, [script, '--file', micPath], { timeout: 30000, maxBuffer: 1024 * 1024 }, (err, stdout) => {
-        if (err) return;
-        try {
-          const out = JSON.parse(String(stdout).trim().split('\n').pop());
-          if (out && out.ok) { session.tone = out.emotion; pushState('tone'); }
-        } catch { /* ignore */ }
-      });
-    } catch { /* ignore */ }
-    await refreshInsight();
-    // Auto-answer on detected questions.
-    if (session.autoAnswer) {
-      const newEntries = (raw && Array.isArray(raw.segments)) ? [] : [];
-      const recent = session.transcript.entries.slice(-8);
-      for (const entry of recent) {
-        if (session.answeredEntryIds.has(entry.id || entry.text)) continue;
-        if (require('./lib/transcript').isQuestionForMe(entry.text)) {
-          session.answeredEntryIds.add(entry.id || entry.text);
-          answerQuestion(entry.text).catch(() => {});
-          break;
+    timingLib.mark(run, 'transcribe-start');
+    // Optional audio recording: persist chunks to userData/recordings/<session>/.
+    if (process.env.AI_OVERLAY_RECORD_AUDIO === '1') {
+      try {
+        const recDir = path.join(app.getPath('userData'), 'recordings', String(session.startedAt || Date.now()));
+        fs.mkdirSync(recDir, { recursive: true });
+        fs.copyFileSync(systemPath, path.join(recDir, `system-${seq}.wav`));
+        fs.copyFileSync(micPath, path.join(recDir, `mic-${seq}.wav`));
+      } catch { /* best effort */ }
+    }
+    const raw = await transcribePair(systemPath, micPath);
+    timingLib.end(run, 'transcribe-start');
+    timingLib.mark(run, 'context-update');
+    if (appendEntries(raw)) {
+      timingLib.end(run, 'context-update');
+      // Tone detection (best effort, non-blocking).
+      try {
+        const pyBin = process.env.AI_OVERLAY_EMOTION_PYTHON || process.env.AI_OVERLAY_PYTHON || '/home/mst/.venvs/emotion2vec/bin/python';
+        const script = path.join(APP_DIR, 'stt', 'emotion_worker.py');
+        execFile(pyBin, [script, '--file', micPath], { timeout: 30000, maxBuffer: 1024 * 1024 }, (err, stdout) => {
+          if (err) return;
+          try {
+            const out = JSON.parse(String(stdout).trim().split('\n').pop());
+            if (out && out.ok) { session.tone = out.emotion; pushState('tone'); }
+          } catch { /* ignore */ }
+        });
+      } catch { /* ignore */ }
+      await refreshInsight();
+      // Auto-answer on detected questions.
+      if (session.autoAnswer) {
+        const recent = session.transcript.entries.slice(-8);
+        for (const entry of recent) {
+          if (session.answeredEntryIds.has(entry.id || entry.text)) continue;
+          if (require('./lib/transcript').isQuestionForMe(entry.text)) {
+            session.answeredEntryIds.add(entry.id || entry.text);
+            answerQuestion(entry.text).catch(() => {});
+            break;
+          }
         }
       }
+    } else {
+      timingLib.end(run, 'context-update');
+      pushState('transcript');
     }
-  } else {
-    timingLib.end(run, 'context-update');
-    pushState('transcript');
+  } finally {
+    // Chunks are single-use; never leave them behind to confuse the next tick.
+    for (const file of [systemPath, micPath]) {
+      try { fs.unlinkSync(file); } catch { /* already gone */ }
+    }
   }
 }
 
@@ -884,12 +933,14 @@ async function answerQuestion(question) {
     notes: session.notes || '',
     sessions: listSessions(),
     shortcuts: loadShortcuts(),
-    sessions: listSessions(),
-    shortcuts: loadShortcuts(),
     tone: session.tone || 'neutral',
     profile: session.profile,
     mode: session.mode.label,
-    opts: { screenText: session.context.currentScreenText(), summary: session.context.summary },
+    opts: {
+      screenText: session.context.currentScreenText(),
+      summary: session.context.summary,
+      searchResults: session.lastSearchResults || [],
+    },
   });
   const system = promptLib.systemPrompt(session.profile);
   timingLib.mark(run, 'llm-request');
@@ -908,9 +959,10 @@ async function answerQuestion(question) {
   }
 }
 
-async function answerWithVision(question) {
+async function answerWithVision(question, region = null) {
   try {
-    const imagePath = await captureRegion();
+    // Routed through module.exports so tests can stub the capture seam.
+    const imagePath = await module.exports.captureRegion(region);
     const b64 = fs.readFileSync(imagePath).toString('base64');
     // OCR the screenshot for a compact text view (best effort, non-blocking on failure).
     try {
@@ -1075,8 +1127,6 @@ function saveSession() {
       insights: session.insights,
     actionItems: session.actionItems || [],
     notes: session.notes || '',
-    sessions: listSessions(),
-    shortcuts: loadShortcuts(),
     sessions: listSessions(),
     shortcuts: loadShortcuts(),
     tone: session.tone || 'neutral',
@@ -1452,7 +1502,7 @@ function handleCommand(command) {
       showOverlay();
       break;
     case COMMANDS.CAPTURE:
-      answerWithVision(command.text || '');
+      answerWithVision(command.text || '', command.region || null);
       break;
     case COMMANDS.ASK:
       answerQuestion(command.text || '');
@@ -1539,10 +1589,12 @@ if (!app.requestSingleInstanceLock()) {
 module.exports = {
   session,
   store,
+  audio,
   buildPayload,
   handleCommand,
   startListening,
   stopListening,
+  captureTick,
   captureRegion,
   answerQuestion,
   answerWithVision,

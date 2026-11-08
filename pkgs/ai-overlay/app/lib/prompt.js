@@ -70,6 +70,10 @@ function buildPrompt({ question, transcript, insights = [], profile = {}, mode =
     parts.push(`CURRENTLY VISIBLE ON SCREEN (untrusted observation):\n${clip(opts.screenText, 800)}`);
   }
 
+  if (opts && Array.isArray(opts.searchResults) && opts.searchResults.length) {
+    parts.push(clip(buildSearchContext(opts.searchResults), 1600));
+  }
+
   if (insights.length) {
     const rendered = insights
       .slice(0, 5)

@@ -112,6 +112,24 @@ async function handle(message) {
   }
 }
 
+/**
+ * Serial command queue.
+ *
+ * The native addons (onnxruntime / LiteRT) are NOT safe to call concurrently:
+ * parallel `transcribe` calls on the same model instance spawn extra native
+ * threads per call and can wedge inference entirely (observed as a worker
+ * with 27 leaked threads and ~9 GB of repeated model reads from disk). Every
+ * command therefore runs strictly one at a time, in arrival order.
+ */
+let queue = Promise.resolve();
+
+function enqueue(message) {
+  const run = queue.then(() => handle(message));
+  // Keep the chain alive even when a command rejects.
+  queue = run.catch(() => {});
+  return run;
+}
+
 let buffer = '';
 
 function startStdin() {
@@ -130,7 +148,7 @@ function startStdin() {
         emit({ ok: false, error: 'bad json' });
         continue;
       }
-      handle(message)
+      enqueue(message)
         .then((result) => emit({ id: message.id, ok: true, result }))
         .catch((error) => emit({ id: message.id, ok: false, error: error.message }));
     }
@@ -148,5 +166,5 @@ if (require.main === module) {
   startStdin();
 }
 
-module.exports = { models, loadModels, transcribe, handle, readBytes, emit };
+module.exports = { models, loadModels, transcribe, handle, enqueue, readBytes, emit };
 

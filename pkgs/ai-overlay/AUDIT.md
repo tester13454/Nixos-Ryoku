@@ -22,12 +22,27 @@
 - captureTick emits timing
 
 ## Incomplete / unreliable
-- Screen-change detection loop not wired into captureTick (frameChanged helper exists)
-- Context is synchronous, not debounced event-driven scheduling (debounce timer exists but inference scheduling not wired)
+- Screen-change detection loop not wired into captureTick (frameChanged helper exists; opt-in via AI_OVERLAY_SCREEN_INTERVAL_MS)
 - Transcript corrections not triggered by pipeline (helper exists)
 - Saluki tool-calling not verified
-- Search results not yet injected into prompt (helper exists)
 - No stage timing persistence / median-p95 report script
+
+## Fixed in the 0.3.4 pass (was "nothing transcribes")
+- captureTick is now re-entrancy-guarded and records into unique per-tick
+  chunk files: previously a transcription slower than the 5 s interval made
+  overlapping ticks record into the same system.wav/mic.wav, corrupting them
+  so Voz only ever answered "no samples to transcribe".
+- engine worker serializes every command through a queue: concurrent
+  transcribe calls on the onnxruntime/LiteRT addons leaked native threads
+  (27 threads, ~9 GB repeated model reads) and could wedge inference.
+- `capture` command forwards its `region` to the vision path.
+- Search results are injected into the ask prompt (fenced as untrusted).
+- buildPayload/saveSession/answerQuestion duplicate keys removed; payload now
+  carries `autoAnswer` for the settings view.
+- Packaged launcher unsets ELECTRON_RUN_AS_NODE (when set in the environment,
+  Electron runs as plain Node and `--no-sandbox` aborts the launch).
+- renderer/bundle.js is regenerated from lib/ (it had drifted stale).
+- Audio targets can be pinned with AI_OVERLAY_SYSTEM_SOURCE / AI_OVERLAY_MIC_SOURCE.
 
 ## Missing (new development still needed)
 - Post-meeting summary / action items export
