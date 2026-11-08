@@ -1,0 +1,21 @@
+{
+  "cobalt_url": "http://localhost:9000",
+  "library_path": "~/Videos/tt-offline",
+  "video_quality": "1080",
+  "filename_style": "pretty",
+  "fyp_scroll_count": 150,
+  "download_delay_seconds": 3,
+  "request_timeout_seconds": 60,
+  "download_retries": 2,
+  "codec": "av1",
+  "crf": 24,
+  "preset": 8,
+  "target_height": 1080,
+  "music_path": "~/Music/tt-music",
+  "music_format": "opus",
+  "music_quality": "0",
+  "music_archive": "archive.txt",
+  "music_manifest": "music.m3u8",
+  "music_output_template": "%(playlist_index)02d - %(title)s [%(id)s].%(ext)s",
+  "cookies_from_browser": ""
+}

@@ -1,0 +1,30 @@
+{
+  "mcpServers": {
+    "delta-math": {
+      "type": "stdio",
+      "command": "/home/mst/nixos/pkgs/ai-overlay/mcp/math/run.sh",
+      "args": []
+    },
+    "web-search": {
+      "type": "stdio",
+      "command": "/nix/store/piiwalklax7z8l3qk2s7in0q1agfig8d-python3-3.14.7-env/bin/python3",
+      "args": [
+        "/home/mst/nixos/pkgs/ai-overlay/mcp/search/mcp_server.py"
+      ]
+    },
+    "util": {
+      "type": "stdio",
+      "command": "/nix/store/piiwalklax7z8l3qk2s7in0q1agfig8d-python3-3.14.7-env/bin/python3",
+      "args": [
+        "/home/mst/nixos/pkgs/ai-overlay/mcp/util/mcp_server.py"
+      ]
+    },
+    "fetch": {
+      "type": "stdio",
+      "command": "/nix/store/piiwalklax7z8l3qk2s7in0q1agfig8d-python3-3.14.7-env/bin/python3",
+      "args": [
+        "/home/mst/nixos/pkgs/ai-overlay/mcp/fetch/mcp_server.py"
+      ]
+    }
+  }
+}

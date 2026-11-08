@@ -12,7 +12,7 @@ let
     umask 077
     mkdir -p "$runtimeDir" "${stateDir}"
     if [ ! -s "$credentialFile" ]; then
-      echo "aria2: missing RPC credential" >&2
+      echo "aria2: missing RPC credential ($HOME/.config/aria2/rpc-secret) — run scripts/provision-secrets.sh" >&2
       exit 1
     fi
     if [ ! -e "${sessionFile}" ]; then
@@ -20,7 +20,7 @@ let
     fi
     secret="$(cat "$credentialFile")"
     if [ -z "$secret" ]; then
-      echo "aria2: empty RPC credential" >&2
+      echo "aria2: empty RPC credential — delete $HOME/.config/aria2/rpc-secret and run scripts/provision-secrets.sh" >&2
       exit 1
     fi
     tmpConfig="$runtimeConfig.tmp"
@@ -65,7 +65,12 @@ in
       enable-rpc = true;
       rpc-listen-all = false;
       rpc-listen-port = 6800;
-      rpc-allow-origin-all = true;
+      # No browser client uses this RPC (only local tooling + the secret),
+      # so cross-origin browser requests are denied outright — rpc-secret
+      # stays the auth for local clients. If you ever add a web UI (e.g.
+      # aria-ng), it must be served from an allowed origin or this flips
+      # back to true deliberately.
+      rpc-allow-origin-all = false;
       enable-dht = true;
       dht-listen-port = 6881;
       listen-port = 6881;

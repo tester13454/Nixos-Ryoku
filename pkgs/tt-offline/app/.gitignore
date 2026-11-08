@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+*.py[cod]
+.scraper-state
+cookies.json
+scraper/cookies.json
+scraper/state.json
+scraper/fyp_queue.json
+library/videos/*
+library/metadata/*
+library/downloaded.json
+viewer/index.html
+viewer/playlist.m3u
+sync.log

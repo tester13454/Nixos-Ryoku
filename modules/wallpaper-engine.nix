@@ -27,7 +27,7 @@
 let
   cfg = config.programs.wallpaper-engine;
 
-  ryokPkgs = inputs.ryoku.packages.${pkgs.stdenv.hostPlatform.system};
+  ryokPkgs = inputs.ryoku.packages.${pkgs.stdenv.hostPlatform.system} or { };
   ryogamiWe = pkgs.callPackage ../pkgs/ryogami-we {
     ryokuSrc = inputs.ryoku;
     upstreamRyogami = ryokPkgs.ryoku-ryogami;
@@ -285,7 +285,11 @@ PYEOF
       read -r user
       [ -n "$user" ] || { echo "we-add: username required (paid app, anonymous fails)" >&2; exit 1; }
     fi
-    tmp=$(mktemp -d)
+    tmp="$HOME/.cache/wallpaper-engine/weadd-$id-$$"
+    mkdir -p "$tmp"
+    # NOTE: temp dir lives under $HOME, NOT /tmp: the nixpkgs steamcmd is a
+    # bubblewrap FHS env whose /tmp is a private mount — a fresh /tmp dir is
+    # invisible inside it ("Can't chdir to /tmp/...").
     trap 'rm -rf "$tmp"' EXIT
     echo "we-add: downloading $id via steamcmd (login $user; Guard code if asked)…"
     if ! steamcmd +force_install_dir "$tmp" +login "$user" +workshop_download_item 431960 "$id" +quit; then
@@ -450,6 +454,12 @@ in
   };
 
   config = lib.mkIf cfg.enable {
+    assertions = [
+      {
+        assertion = ryokPkgs ? ryoku-ryogami;
+        message = "programs.wallpaper-engine: ryoku has no packages for system ${pkgs.stdenv.hostPlatform.system} (only x86_64-linux is supported).";
+      }
+    ];
     environment.systemPackages = [
       cfg.package
       pkgs.quickshell

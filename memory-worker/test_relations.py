@@ -1,7 +1,7 @@
 """Tests for canonical relation slots.
 
-Run: python3 -m pytest /home/mst/nixos/memory-worker/test_relations.py -q
-or:  python3 /home/mst/nixos/memory-worker/test_relations.py
+Run: python3 -m pytest memory-worker/test_relations.py -q
+or:  python3 memory-worker/test_relations.py
 
 These cover the three regressions that motivated the module:
   * "alex lives in Lisbon" vs "alex moved to Berlin" must collide on one slot.

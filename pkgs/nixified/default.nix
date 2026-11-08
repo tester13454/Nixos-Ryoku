@@ -1,15 +1,20 @@
 { lib
+, pkgs
 , writeShellApplication
 , nix
 , git
 , openssh
 , nixos-rebuild
+  # Toolkit deps. In hosts these resolve to the overlay's builds; in the
+  # standalone packages output (no overlay) they build from source.
+, pins ? pkgs.callPackage ../pins { }
+, check-updates ? pkgs.callPackage ../check-updates { }
 }:
 
 writeShellApplication {
   name = "nixified";
 
-  runtimeInputs = [ nix git openssh nixos-rebuild ];
+  runtimeInputs = [ nix git openssh nixos-rebuild pins check-updates ];
 
   text = ''
     set -euo pipefail
@@ -35,6 +40,22 @@ writeShellApplication {
              NIXIFIED_KEEP_GENERATIONS=N  generations to keep (default 3)
              NIXIFIED_ADD_UNTRACKED=1  'git add -A' instead of tracked-only
              NIXIFIED_MSG="custom message"  override commit message
+             NIXIFIED_PINS_AUTO=0    skip the pins guard after update
+             NIXIFIED_PINS_RESOLVE=1  re-resolve floating pins after update (network)
+             NIXIFIED_DOCTOR=0       skip pins doctor pre/post-update smoke tests
+             NIXIFIED_AUTO_ROLLBACK=1  roll back without prompting when doctor fails
+              NIXIFIED_COMMIT_AFTER_ROLLBACK=1  commit even after a rollback
+              NIXIFIED_COMMIT_DESPITE_FAILURES=1  commit even when the doctor found regressions and no rollback was done
+              NIXIFIED_UPDATES_AUTO=1  also auto-apply upstream version bumps (default: report only)
+              NIXIFIED_REPAIR=0  never offer the AI repair agent on failure
+              NIXIFIED_REPAIR_AUTO=1  launch the repair agent without prompting
+              NIXIFIED_REPAIR_MODEL=p/m  model for the repair agent
+              NIXIFIED_REPAIR_MAX_ROUNDS=N  agent iterations before giving up (default 3)
+
+      nixified repair [logfile]
+        run the AI repair orchestrator (nix-repair) against a captured
+        failure log (default: the newest in
+        ~/.local/state/nixified/failed-updates/)
 
       nixified clean
         delete all generations except the last N (system + user profiles),
@@ -49,6 +70,9 @@ writeShellApplication {
         nix flake check $DIR [args]
       nixified diff
         git -C $DIR status + diff --stat
+      nixified pin …
+        passthrough to the pins toolkit (check/apply/resolve/add/list/
+        enable/disable/remove/migrate/doctor — see: pins help)
     USAGE
     }
 
@@ -82,6 +106,35 @@ writeShellApplication {
       cd "$DIR"
     }
 
+    # Offer the AI repair agent after a captured failure. Conventions:
+    # [ -t 0 ] guard (non-interactive never blocks), default N, and a
+    # hard off-switch (NIXIFIED_REPAIR=0). The orchestrator (nix-repair)
+    # owns everything from the shadow worktree to the verified merge; on
+    # its success the update flow resumes with the commit step so the fix
+    # is pushed like any other update.
+    maybe_repair() {
+      local log="$1"
+      [ "''${NIXIFIED_REPAIR:-1}" = "0" ] && return 0
+      command -v nix-repair >/dev/null 2>&1 || return 0
+      local go=0
+      if [ "''${NIXIFIED_REPAIR_AUTO:-0}" = "1" ]; then
+        go=1
+      elif [ -t 0 ]; then
+        local ans=""
+        read -r -p "nixified: automatically repair with the AI agent? [y/N] " ans
+        case "''${ans:-}" in y|Y|yes|YES) go=1 ;; esac
+      fi
+      [ "$go" -eq 1 ] || return 0
+      echo "==> launching repair agent (shadow worktree; nothing is activated without your approval)" >&2
+      if nix-repair repair "$log"; then
+        export NIXIFIED_REPAIR_SUCCEEDED=1
+        return 0
+      fi
+      echo "nixified: repair did not succeed — the failure log and any agent" >&2
+      echo "nixified: worktree are kept for manual inspection." >&2
+      return 1
+    }
+
     commit_and_push() {
       if [ "''${NIXIFIED_NO_COMMIT:-0}" = "1" ]; then
         echo "nixified: NIXIFIED_NO_COMMIT=1, skipping commit" >&2
@@ -95,6 +148,7 @@ writeShellApplication {
       # Untracked files (downloads, secrets, scratch) are left alone unless
       # NIXIFIED_ADD_UNTRACKED=1 explicitly opts into 'git add -A'.
       git add flake.lock 2>/dev/null || true
+      git add pins-lock.nix 2>/dev/null || true
       if [ "''${NIXIFIED_ADD_UNTRACKED:-0}" = "1" ]; then
         git add -A
       else
@@ -110,6 +164,16 @@ writeShellApplication {
         echo "nixified: NIXIFIED_NO_PUSH=1, skipping push" >&2
         return 0
       fi
+      # Plug-and-play: skip push on machines with no configured remote/upstream
+      # instead of failing the whole update. Commit still lands locally.
+      if ! git remote >/dev/null 2>&1 || [ -z "$(git remote)" ]; then
+        echo "nixified: no git remote configured, skipping push (commit kept locally)" >&2
+        return 0
+      fi
+      if ! git rev-parse --abbrev-ref --symbolic-full-name '@{u}' >/dev/null 2>&1; then
+        echo "nixified: current branch has no upstream, skipping push (commit kept locally)" >&2
+        return 0
+      fi
       # shellcheck disable=SC2086
       git push ''${NIXIFIED_PUSH_ARGS:-}
     }
@@ -118,11 +182,142 @@ writeShellApplication {
       split_on_dashdash "$@"
       require_dir
       sudo -v
+      # --- Pin Doctor: pre-update baseline -----------------------------
+      DOCTOR_BASE="''${XDG_CACHE_HOME:-$HOME/.cache}/pins/doctor-baseline.json"
+      OLD_SYS="$(readlink -f /run/current-system)"
+      if [ "''${NIXIFIED_DOCTOR:-1}" != "0" ]; then
+        echo "==> pins doctor (pre-update baseline)" >&2
+        pins doctor --save-base "$DOCTOR_BASE" >/dev/null 2>&1 || true
+      fi
       echo "==> nix flake update (''${FLAKE_ARGS[*]:-defaults})" >&2
       nix flake update "''${FLAKE_ARGS[@]}"
       echo "==> sudo nixos-rebuild switch --flake $TARGET ''${REBUILD_ARGS[*]}" >&2
-      sudo nixos-rebuild switch --flake "$TARGET" "''${REBUILD_ARGS[@]}"
-      commit_and_push
+      # The switch is the update's primary failure surface. Its output is
+      # captured so a failure can be handed to the repair agent verbatim.
+      FAIL_DIR="''${XDG_STATE_HOME:-$HOME/.local/state}/nixified/failed-updates"
+      SWITCH_LOG="$(mktemp)"
+      if sudo nixos-rebuild switch --flake "$TARGET" "''${REBUILD_ARGS[@]}" 2>&1 | tee "$SWITCH_LOG"; then
+        rm -f "$SWITCH_LOG"
+      else
+        rc=$?
+        mkdir -p "$FAIL_DIR"
+        FAIL_LOG="$FAIL_DIR/$(date -u +%Y%m%d-%H%M%S).log"
+        {
+          echo "command: nixos-rebuild switch --flake $TARGET ''${REBUILD_ARGS[*]}"
+          echo "exit: $rc"
+          echo "date: $(date -u '+%Y-%m-%d %H:%M UTC')"
+          echo "flake HEAD: $(git -C "$DIR" rev-parse HEAD 2>/dev/null || echo unknown)"
+          echo
+          cat "$SWITCH_LOG"
+        } > "$FAIL_LOG"
+        rm -f "$SWITCH_LOG"
+        echo "==> switch FAILED (exit $rc) — log captured: $FAIL_LOG" >&2
+        maybe_repair "$FAIL_LOG"
+        if [ "''${NIXIFIED_REPAIR_SUCCEEDED:-0}" = "1" ]; then
+          # The repaired system is live and doctor-checked; commit the fix
+          # (tracked files only, per commit_and_push) and finish the flow.
+          if [ -z "''${NIXIFIED_MSG:-}" ]; then
+            export NIXIFIED_MSG="repair: AI-fixed update failure (harness + doctor green)"
+          fi
+          commit_and_push
+          command -v nix-repair >/dev/null 2>&1 && nix-repair context "$DIR" >/dev/null 2>&1 || true
+          echo "==> done (repaired)" >&2
+          exit 0
+        fi
+        exit 1
+      fi
+      # Pin registry guard: removes pins whose conditions expired, and
+      # (opt-in, needs network) re-floats floating pins gate-checked.
+      if [ "''${NIXIFIED_PINS_RESOLVE:-0}" = "1" ]; then
+        echo "==> pins resolve --refresh (floating pins)" >&2
+        pins resolve --refresh || true
+      fi
+      if [ "''${NIXIFIED_PINS_AUTO:-1}" != "0" ]; then
+        echo "==> pins apply (pin guard)" >&2
+        pins apply || true
+      fi
+      # Local-package update check: reports newer upstream versions; with
+      # NIXIFIED_UPDATES_AUTO=1 it also bumps version + hashes (build-verified).
+      echo "==> check-updates (local package versions)" >&2
+      if [ "''${NIXIFIED_UPDATES_AUTO:-0}" = "1" ]; then
+        check-updates --apply || true
+      else
+        check-updates || true
+      fi
+      # --- Pin Doctor: post-update verification ------------------------
+      ROLLED_BACK=0
+      DOCTOR_FAILED=0
+      if [ "''${NIXIFIED_DOCTOR:-1}" != "0" ]; then
+        echo "==> pins doctor (post-update)" >&2
+        DOCTOR_OUT="$(mktemp)"
+        if pins doctor --compare "$DOCTOR_BASE" >"$DOCTOR_OUT" 2>&1; then
+          tail -n 1 "$DOCTOR_OUT" >&2
+        else
+          cat "$DOCTOR_OUT" >&2
+          DOCTOR_FAILED=1
+          NEW_SYS="$(readlink -f /run/current-system)"
+          echo "==> pins doctor: regressions detected — root-cause analysis:" >&2
+          RCA_OUT="$(mktemp)"
+          pins doctor --rca "$OLD_SYS" "$NEW_SYS" | tee "$RCA_OUT" >&2
+          SUGGESTION="$(grep -m1 '^pin-suggestion:' "$RCA_OUT" | cut -d' ' -f2- || true)"
+          rm -f "$DOCTOR_OUT" "$RCA_OUT"
+          # Rollback prompt (auto with NIXIFIED_AUTO_ROLLBACK=1).
+          DO_ROLLBACK=0
+          if [ "''${NIXIFIED_AUTO_ROLLBACK:-0}" = "1" ]; then
+            DO_ROLLBACK=1
+          elif [ -t 0 ]; then
+            read -r -p "nixified: roll back to the previous generation? [y/N] " _ans
+            case "''${_ans:-}" in y|Y|yes|YES) DO_ROLLBACK=1 ;; esac
+          fi
+          if [ "$DO_ROLLBACK" = "1" ]; then
+            echo "==> sudo nixos-rebuild switch --rollback" >&2
+            sudo nixos-rebuild switch --rollback >/dev/null 2>&1 || true
+            ROLLED_BACK=1
+            echo "nixified: rolled back. NOTE: flake.lock still describes the" >&2
+            echo "nixified: broken update — add a pin (see suggestion above) or" >&2
+            echo "nixified: revert flake.lock before the next rebuild." >&2
+          fi
+          # Pin-suggester: offer to create the suggested rollback pin.
+          if [ -n "$SUGGESTION" ]; then
+            echo "nixified: suggested rollback pin:" >&2
+            echo "  $SUGGESTION" >&2
+            CREATE_PIN=0
+            if [ -t 0 ] && [ "$ROLLED_BACK" = "0" ]; then
+              read -r -p "nixified: create it now? [y/N] " _ans2
+              case "''${_ans2:-}" in y|Y|yes|YES) CREATE_PIN=1 ;; esac
+            fi
+            if [ "$CREATE_PIN" = "1" ]; then
+              # shellcheck disable=SC2086
+              $SUGGESTION && pins resolve || true
+              echo "nixified: pin created — rebuild to activate it." >&2
+            fi
+          fi
+        fi
+      fi
+      # Commit policy: never push a known-broken update. After a rollback
+      # the lock describes the broken rev (kept locally for inspection);
+      # when the doctor failed but no rollback was performed, committing
+      # would publish the same breakage to every other machine that pulls
+      # the repo — so it is held back too, unless explicitly overridden.
+      if [ "$ROLLED_BACK" = "1" ] && [ "''${NIXIFIED_COMMIT_AFTER_ROLLBACK:-0}" != "1" ]; then
+        echo "nixified: skipping commit after rollback (set" >&2
+        echo "nixified: NIXIFIED_COMMIT_AFTER_ROLLBACK=1 to commit anyway)" >&2
+      elif [ "$DOCTOR_FAILED" = "1" ] && [ "''${NIXIFIED_COMMIT_DESPITE_FAILURES:-0}" != "1" ]; then
+        echo "nixified: doctor found regressions and no rollback was performed —" >&2
+        echo "nixified: NOT committing/pushing a known-broken flake.lock." >&2
+        echo "nixified: fix forward (see the pin suggestion above) or set" >&2
+        echo "nixified: NIXIFIED_COMMIT_DESPITE_FAILURES=1 to push anyway." >&2
+      else
+        # A repair-agent success counts as verified: the fix passed the
+        # orchestrator harness and the post-switch doctor before we got here.
+        if [ "''${NIXIFIED_REPAIR_SUCCEEDED:-0}" = "1" ] && [ -z "''${NIXIFIED_MSG:-}" ]; then
+          export NIXIFIED_MSG="repair: AI-fixed update failure (harness + doctor green)"
+        fi
+        commit_and_push
+      fi
+      # Refresh the repair agent's context after every green update so its
+      # repo map / pin digest / last-good state never go stale.
+      command -v nix-repair >/dev/null 2>&1 && nix-repair context "$DIR" >/dev/null 2>&1 || true
       if [ "''${NIXIFIED_NO_CLEAN:-0}" = "1" ]; then
         echo "nixified: NIXIFIED_NO_CLEAN=1, skipping clean" >&2
       else
@@ -137,7 +332,30 @@ writeShellApplication {
       # Accept both 'nixified switch --show-trace' and 'nixified switch -- --show-trace'
       if [ "''${1:-}" = "--" ]; then shift; fi
       echo "==> sudo nixos-rebuild switch --flake $TARGET $*" >&2
-      sudo nixos-rebuild switch --flake "$TARGET" "$@"
+      # Same failure capture as the update flow: a failed switch is the
+      # other activation point worth offering the repair agent for.
+      FAIL_DIR="''${XDG_STATE_HOME:-$HOME/.local/state}/nixified/failed-updates"
+      SWITCH_LOG="$(mktemp)"
+      if sudo nixos-rebuild switch --flake "$TARGET" "$@" 2>&1 | tee "$SWITCH_LOG"; then
+        rm -f "$SWITCH_LOG"
+      else
+        rc=$?
+        mkdir -p "$FAIL_DIR"
+        FAIL_LOG="$FAIL_DIR/$(date -u +%Y%m%d-%H%M%S).log"
+        {
+          echo "command: nixos-rebuild switch --flake $TARGET $*"
+          echo "exit: $rc"
+          echo "date: $(date -u '+%Y-%m-%d %H:%M UTC')"
+          echo "flake HEAD: $(git -C "$DIR" rev-parse HEAD 2>/dev/null || echo unknown)"
+          echo
+          cat "$SWITCH_LOG"
+        } > "$FAIL_LOG"
+        rm -f "$SWITCH_LOG"
+        echo "==> switch FAILED (exit $rc) — log captured: $FAIL_LOG" >&2
+        maybe_repair "$FAIL_LOG"
+        [ "''${NIXIFIED_REPAIR_SUCCEEDED:-0}" = "1" ] && return 0
+        return 1
+      fi
     }
 
     cmd_boot() {
@@ -183,7 +401,9 @@ writeShellApplication {
       boot) shift; cmd_boot "$@" ;;
       check) shift; cmd_check "$@" ;;
       diff|status) shift; cmd_diff "$@" ;;
+      pin|pins) shift; exec pins "$@" ;;
       clean|gc) shift; cmd_clean "$@" ;;
+      repair) shift; exec nix-repair "$@" ;;
       -h|--help|help|"") usage; [ -z "''${1:-}" ] && exit 1 || exit 0 ;;
       *) echo "nixified: unknown command '$1'" >&2; usage; exit 1 ;;
     esac

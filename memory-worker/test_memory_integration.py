@@ -24,7 +24,7 @@ import psycopg  # noqa: E402
 import worker  # noqa: E402
 from relations import slot_key  # noqa: E402
 
-MIGRATIONS = Path("/home/mst/nixos/platform/internal/store/migrations")
+MIGRATIONS = Path(__file__).resolve().parent.parent / "platform" / "internal" / "store" / "migrations"
 ADMIN_DSN = os.environ.get(
     "MEM_ADMIN_DSN", "postgres:///postgres?host=/run/postgresql&user=postgres"
 )

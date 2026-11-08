@@ -1,5 +1,21 @@
 result
+result-*
+
+# Audit bundles concatenate proprietary source; never commit them.
+# The generator refuses to write inside a repository unless the target
+# is ignored.
+/audit-*.md
+/audit-*.md.sha256
 
 # Python bytecode from running the worker and its tests directly
 __pycache__/
 *.pyc
+
+# nixos-rebuild build-vm disk image (nixos.qcow2 / <hostname>.qcow2)
+*.qcow2
+
+# pins migrate's safety backup of the pre-migration registry
+pins.nix.pre-migrate
+
+# AI repair agent: auto-generated context (regenerated per run/after updates)
+agent/generated/

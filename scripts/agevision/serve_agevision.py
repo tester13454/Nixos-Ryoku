@@ -61,7 +61,7 @@ IMG_SIZE = 224
 _MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
 _STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
 
-MODELS = os.environ.get("AGEVISION_MODELS", "/home/mst/.agevision/models")
+MODELS = os.environ.get("AGEVISION_MODELS", os.path.expanduser("~/.agevision/models"))
 FACEAGE = os.path.join(MODELS, "faceage_dino_fp32.onnx")
 YUNET = os.path.join(MODELS, "yunet_2023mar.onnx")
 FAS_V2 = os.path.join(MODELS, "fas_v2_80x80.onnx")

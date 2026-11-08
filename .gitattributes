@@ -7,3 +7,8 @@
 /scripts/agevision export-ignore
 /pkgs/charplatform-server-dev export-ignore
 /pkgs/charplatform-memory-worker-dev export-ignore
+
+# Aegis is intentionally auditable, so its rules and sensors ship in snapshots;
+# tests and release tooling are development-only.
+/security/tests export-ignore
+/scripts/aegis export-ignore

@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "aegis"
+version = "0.1.0"
+description = "Off-host security watcher: sensor, relay, and anomaly detection"
+requires-python = ">=3.11"
+dependencies = ["cryptography>=44"]
+
+[project.scripts]
+aegis-sensor = "aegis.sensor:main"
+aegis-watcher = "aegis.watcher:main"
+aegis-relay = "aegis.relaynode:main"
+aegis-train = "aegis.train:main"
+
+[tool.setuptools.packages.find]
+include = ["aegis*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

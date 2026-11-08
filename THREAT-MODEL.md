@@ -80,3 +80,38 @@ Triggers to revisit:
   findings, source artifacts in the tarball, or a bad install layout;
   the Nix installer additionally fails on any `.go`/`.py`/`.git` file
   in the archive and verifies the minisign signature before unpack.
+
+## Host monitoring and containment (Aegis)
+
+Scope: detecting compromise of, and insider abuse on, the Dramatis host, and
+responding to it without trusting that host. Full design in `docs/AEGIS.md`.
+
+Threats addressed:
+
+- **T1 — root on the host.** Unauthorized `execve`, module/BPF loads, identity
+  and persistence-file edits, outbound connections and Tetragon events are
+  collected, signed and chained per boot, then pushed off the host. A root
+  attacker can stop collection, but an unexplained silence is an alert and
+  previously delivered history cannot be rewritten.
+- **T2 — compromised authorized account.** `security_audit` mirrors app-side
+  actor actions (login failure/success, quarantine, enforcement, role and
+  entitlement changes); UEBA flags new sources, first-time privileged actions,
+  dormant-account reactivation and volume anomalies; honeytokens cover
+  file-level access.
+- **T3 — disabling the watcher.** The sensor's allow-list is Ed25519 and fails
+  closed; the watcher refuses self-signed or gap-containing chains; nothing on
+  the host holds the Tailscale authority used for containment.
+
+Trust boundary: the host holds only a fine-grained, dispatch-only GitHub token
+(worst case: spurious containment requests). Cutting public exposure and
+expiring the node require the off-host executor's Tailscale OAuth/API secrets.
+
+Accepted residual risk:
+
+- The host can flood/spam dispatches; the workflow validates tier and device
+  and requires the termination event to name a known device.
+- Loopback watcher storage shares fate with the host; moving the watcher to a
+  VPS is a configuration change (`ingest.bind`, TLS/mTLS, relay) and is the
+  recommended next step once a second host exists.
+- Kernel audit rules include a broad `connect` watch; it is high volume and may
+  need narrowing on busy hosts.

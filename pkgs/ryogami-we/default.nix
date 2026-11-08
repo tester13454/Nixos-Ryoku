@@ -31,7 +31,7 @@ let
   patchedSrc = pkgs.applyPatches {
     name = "ryogami-src-we";
     src = ryokuSrc + "/ryoku/shell/ryogami";
-    patches = [ ./ryogami-engine.patch ];
+    patches = [ ];
   };
 in
 
@@ -54,10 +54,6 @@ pkgs.stdenv.mkDerivation {
       --replace-fail \
         '/usr/share/waifu2x-ncnn-vulkan/models-cunet' \
         '${waifu2xModels}'
-    substituteInPlace daemon/livewall.go \
-      --replace-fail \
-        '/usr/lib/dri/radeonsi_drv_video.so' \
-        '/run/opengl-driver/lib/dri/radeonsi_drv_video.so'
   '';
 
   buildPhase = ''

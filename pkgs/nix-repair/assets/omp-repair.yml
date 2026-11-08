@@ -1,0 +1,64 @@
+# Generated into the repair worktree by nix-repair — session artifact,
+# not repo content. approvalMode yolo is required for unattended runs (a
+# headless session cannot answer a prompt — it fails closed); the
+# boundary is held by explicit denies: tools.approval kills whole
+# capabilities (eval is denied because it bypasses bash-pattern approval
+# in headless sessions — oh-my-pi #10124 — and sees everything
+# bash.patterns cannot), and bash.patterns are first-match-wins with
+# deny rules catching any segment of a compound command. Web search
+# stays allowed: the agent is encouraged to look up NixOS option
+# changes, release notes and error texts; the delta guards stop fetched
+# knowledge from landing in the tree as anything but a reviewed fix.
+tools:
+  approvalMode: yolo
+  approval:
+    eval: deny
+    computer: deny
+    browser: deny
+    tts: deny
+    share: deny
+    web_search: allow
+bash:
+  patterns:
+    - match: "sudo*"
+      approval: deny
+    - match: "* sudo *"
+      approval: deny
+    - match: "*| sudo *"
+      approval: deny
+    - match: "*&& sudo *"
+      approval: deny
+    - match: "doas *"
+      approval: deny
+    - match: "nixos-rebuild switch*"
+      approval: deny
+    - match: "nixos-rebuild test*"
+      approval: deny
+    - match: "nixos-rebuild boot*"
+      approval: deny
+    - match: "nixos-rebuild dry-activate*"
+      approval: deny
+    - match: "git push*"
+      approval: deny
+    - match: "nix --expr*"
+      approval: deny
+    - match: "nix build --file*"
+      approval: deny
+    - match: "nix build -f*"
+      approval: deny
+    - match: "nix build --expr*"
+      approval: deny
+    - match: "nix build --impure*"
+      approval: deny
+    - match: "nix eval --expr*"
+      approval: deny
+    - match: "nix eval --impure*"
+      approval: deny
+    - match: "nix flake check --impure*"
+      approval: deny
+    - match: "curl *| sh*"
+      approval: deny
+    - match: "curl *| bash*"
+      approval: deny
+    - match: "wget *| sh*"
+      approval: deny

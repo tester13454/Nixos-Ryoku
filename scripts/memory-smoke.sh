@@ -23,7 +23,7 @@ set -uo pipefail
 
 BASE="${BASE:-http://127.0.0.1:8088}"
 PSQL="psql postgres:///platform?host=/run/postgresql&user=platform -tA"
-WORKER_DIR="${WORKER_DIR:-/home/mst/nixos/memory-worker}"
+WORKER_DIR="${WORKER_DIR:-$(cd "$(dirname "$0")/.." && pwd)/memory-worker}"
 EMAIL="smoke-$(date +%s)-$$@test.local"
 PASS="correct-horse-battery"
 PASS_N=0

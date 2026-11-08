@@ -1,0 +1,79 @@
+[
+  {
+    "id": "aegis.sensor.honeytoken",
+    "title": "Honeytoken was touched",
+    "description": "Nothing legitimate ever reads a honeytoken. Any access is treated as certain compromise.",
+    "severity": "critical",
+    "weight": 100,
+    "attack": ["T1078"],
+    "match": {
+      "all": [ { "labels.honeytoken": true } ]
+    }
+  },
+  {
+    "id": "aegis.sensor.config-modified",
+    "title": "Aegis configuration changed",
+    "severity": "critical",
+    "weight": 85,
+    "attack": ["T1562.001"],
+    "match": {
+      "all": [
+        { "kind": "integrity" },
+        { "data.path": "~^/etc/aegis/" },
+        { "data.change": { "in": ["new", "changed","removed"] } }
+      ]
+    }
+  },
+  {
+    "id": "aegis.sensor.binary-modified",
+    "title": "Aegis sensor binary or unit changed",
+    "severity": "critical",
+    "weight": 90,
+    "attack": ["T1562"],
+    "match": {
+      "any": [
+        { "all": [ { "kind": "unmanaged_unit" }, { "data.path": "~aegis" } ] },
+        { "all": [ { "kind": "integrity" }, { "data.path": "~aegis" }, { "data.change": { "in": ["new", "changed"] } } ] }
+      ]
+    }
+  },
+  {
+    "id": "aegis.sensor.audit-stop",
+    "title": "Auditing was stopped",
+    "severity": "high",
+    "weight": 75,
+    "attack": ["T1562.001"],
+    "match": {
+      "any": [
+        { "all": [ { "kind": "app" }, { "data.action": { "in": ["audit_stop", "disable_audit", "stop_logging"] } } ] },
+        { "all": [ { "kind": "process_exec" }, { "data.binary": { "regex": "(systemctl|service)$" } }, { "data.argv": { "contains": "stop" } } ] }
+      ]
+    }
+  },
+  {
+    "id": "aegis.sensor.firewall-change",
+    "title": "Firewall or network exposure changed",
+    "severity": "high",
+    "weight": 60,
+    "attack": ["T1562.004"],
+    "match": {
+      "any": [
+        { "all": [ { "kind": "integrity" }, { "data.path": "~nftables|iptables" } ] },
+        { "all": [ { "kind": "process_exec" }, { "data.binary": { "regex": "(nft|iptables|ufw)$" } } ] }
+      ]
+    }
+  },
+  {
+    "id": "aegis.sensor.tailscale-tamper",
+    "title": "Tailscale state or exposure changed",
+    "severity": "high",
+    "weight": 70,
+    "attack": ["T1562"],
+    "match": {
+      "any": [
+        { "all": [ { "kind": "process_exec" }, { "data.binary": "~tailscale$" }, { "data.argv": { "regex": "funnel|serve|down|logout" } } ] },
+        { "all": [ { "kind": "integrity" }, { "data.path": "~tailscale" } ] }
+      ]
+    }
+  }
+]

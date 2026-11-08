@@ -457,6 +457,20 @@ in
       description = "Own Ollama and the platform's model aliases.";
     };
 
+    ollama = {
+      enable = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = ''
+          Run the Ollama daemon even when the inference stack itself is
+          off. The daemon and the model FLEET are separate: a consumer
+          that only needs one small model (the Lexicon spell assistant's
+          gemma4 alias) should not drag in the platform's whole alias
+          set — several GB of roleplay models and a 13B GGUF.
+        '';
+      };
+    };
+
     package = lib.mkOption {
       type = lib.types.package;
       default = pkgs.ollama-vulkan;
@@ -705,7 +719,9 @@ in
   # services.ollama and inference-models once vanished from the configuration
   # while the sidecars appeared regardless of myInference.sidecar.enable.
   config = {
-    services.ollama = lib.mkIf cfg.enable {
+    # The daemon runs when the inference stack is on OR when a consumer
+    # explicitly asks for Ollama alone (the Lexicon spell assistant).
+    services.ollama = lib.mkIf (cfg.enable || cfg.ollama.enable) {
       enable = true;
       package = cfg.package;
       port = ollamaPort;
@@ -717,6 +733,13 @@ in
       environmentVariables = {
         OLLAMA_VULKAN = "1";
         OLLAMA_KEEP_ALIVE = "${toString cfg.keepAlive}s";
+        # The delta-local extension's brain talks to Ollama from the browser:
+        # a content-script fetch carries the page origin and the background
+        # relay carries a chrome-extension:// origin — Ollama 403s both
+        # unless the origin is allowed. The daemon binds 127.0.0.1 only, so
+        # allowing all origins exposes nothing beyond this machine's own
+        # browsers (delta-local, Ryoku panels, Lexicon).
+        OLLAMA_ORIGINS = "*";
       };
     };
 

@@ -5,7 +5,8 @@
 # MAE 3.555 overall / 2.845 on ages 13-17), answering /verify calls
 # from the platform's minor express-appeal flow. Same shape as
 # modules/age-serve.nix: models live outside the store
-# (/home/mst/.agevision — the FaceAge ONNX is gated on Hugging Face and
+# (under the primary user's home, via ryoku.host.homeDirectory — the
+# FaceAge ONNX is gated on Hugging Face and
 # is downloaded separately after accepting its conditions), the unit
 # pins code (serve_agevision.py) and the venv python, and adds the gcc
 # + zlib runtime to the loader path (NixOS ships no libstdc++/libz for
@@ -26,11 +27,11 @@
   # Private checkout only: this references the proprietary
   # serve_agevision.py.
   privateScript = pkgs.writeShellScript "agevision-serve" ''
-    export LD_LIBRARY_PATH="/nix/store/r48746qznwqxxl9qzd8f08ny8mg1dg2y-gcc-15.3.0-lib/lib:/nix/store/78x9i5x1wpqw4kq0h39b8f35abcv156h-zlib-1.3.2/lib''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    export LD_LIBRARY_PATH="${pkgs.gcc.cc.lib}/lib:${lib.getLib pkgs.zlib}/lib''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
     export AGEVISION_MODELS="${cfg.models}"
     export AGEVISION_HOST="127.0.0.1"
     export AGEVISION_PORT="${toString cfg.port}"
-    exec /home/mst/.agevision/venv/bin/python ${../scripts/agevision/serve_agevision.py}
+    exec "${cfg.venvPython}" ${../scripts/agevision/serve_agevision.py}
   '';
 
   sidecarPkg =
@@ -61,9 +62,18 @@ in {
 
     models = lib.mkOption {
       type = lib.types.str;
-      default = "/home/mst/.agevision/models";
+      default = "${config.ryoku.host.homeDirectory}/.agevision/models";
       description = ''
         Model directory (MiVOLO checkpoint, YuNet + MiniFASNet ONNX).
+        Outside the store by design.
+      '';
+    };
+
+    venvPython = lib.mkOption {
+      type = lib.types.str;
+      default = "${config.ryoku.host.homeDirectory}/.agevision/venv/bin/python";
+      description = ''
+        Python interpreter of the sidecar venv (pinned torch/ONNX stack).
         Outside the store by design.
       '';
     };

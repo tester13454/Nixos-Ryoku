@@ -1,0 +1,12 @@
+{
+  "name": "ai-overlay",
+  "version": "0.2.0",
+  "private": true,
+  "description": "Liquid-glass AI meeting/interview overlay for NixOS/Hyprland",
+  "main": "main.js",
+  "scripts": {
+    "test": "node --test test/node",
+    "gallery": "electron --no-sandbox . --gallery"
+  },
+  "license": "MIT"
+}

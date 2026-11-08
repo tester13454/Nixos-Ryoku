@@ -17,10 +17,16 @@
 
       # Editors
       neovim
+      zed-editor
+      antigravity
 
       # GUI Apps
       vesktop
       opencode
+      t3code
+      t3code-desktop
+      ai-overlay
+      cursor-agent
       eden
       zathura
       heroic
@@ -56,43 +62,23 @@
       vlc
       mpv
       ffmpeg      # includes ffprobe; compressor.py + yt-dlp -x need both
-      exodus      # Crypto wallet with Trezor integration and built-in Exchange
-      yt-dlp      # music playlists / TikTok fallback (2026.08.19 verified)
-      deno        # yt-dlp JS-challenge (EJS) + spotDL "made for kids" fix
-      spotdl      # Spotify playlist -> YouTube audio + tags (needs Spotify API keys)
-      steamcmd    # Wallpaper Engine workshop downloads for we-add (needs Steam login)
       ariang
       imv
       grim
       slurp
       wl-clipboard
+      steamcmd    # Wallpaper Engine workshop downloads for we-add (needs Steam login)
 
       # Dev / runtime
       nodejs
       go
       rustup
-
-      # TT-Offline Python env — replaces Arch `pip install -r requirements.txt` venv.
-      # Provides click/rich/httpx/pytest/playwright directly; yt-dlp/spotdl are
-      # separate binaries above (CLI-subprocess, not Python imports).
-      (python3.withPackages (ps: with ps; [
-        click
-        rich
-        httpx
-        pytest
-        playwright
-        playwright-stealth
-      ]))
-
-      # Custom: TT-Offline CLI (`tt`) — same overlay pattern.
-      # Self-contained: Python deps + yt-dlp/ffmpeg/mpv/spotdl/deno on PATH,
-      # default config.json seeded to ~/.local/share/tt-offline on first run.
-      tt-offline
+      ollama
 
       # Ente Auth — now directly from nixpkgs (was custom AppImage wrapper)
       # was: custom mkDerivation fetching AppImage and --appimage-extract without FHS patching
       # fix: pkgs.ente-auth handles Electron/FHS wrapping correctly; for raw AppImages use
-      # programs.appimage.enable + appimageTools.wrapType2
+      #      programs.appimage.enable + appimageTools.wrapType2
       ente-auth
       freebuff
     ]
@@ -107,5 +93,31 @@
     ]
     ++ lib.optionals osConfig.my.features.cloudflareWarp [
       cloudflare-warp
+    ]
+    # TT-Offline (`tt`) — the downloader stack, gated on its own feature
+    # (hosts/<name>.nix). The CLI package is self-contained (Python deps +
+    # yt-dlp/ffmpeg/mpv/spotdl/deno on PATH inside the wrapper); the
+    # entries here are the loose binaries for direct/dev use and the dev
+    # python env (`python3 cli.py` from pkgs/tt-offline/app, pytest).
+    # General media tools (vlc/mpv/ffmpeg) stay ungated above.
+    ++ lib.optionals osConfig.my.features.ttOffline [
+      yt-dlp      # music playlists / TikTok fallback (2026.08.19 verified)
+      deno        # yt-dlp JS-challenge (EJS) + spotDL "made for kids" fix
+      spotdl      # Spotify playlist -> YouTube audio + tags (needs Spotify API keys)
+      (python3.withPackages (ps: with ps; [
+        click
+        rich
+        httpx
+        pytest
+        playwright
+        playwright-stealth
+      ]))
+      tt-offline
+    ]
+    # delta-local — the local truth-first study assistant. The package bakes
+    # in the brain configuration declared in modules/delta-local.nix (the
+    # local model endpoint + the gemma4 model ids).
+    ++ lib.optionals osConfig.my.features.deltaLocal [
+      osConfig.my.deltaLocal.package
     ];
 }

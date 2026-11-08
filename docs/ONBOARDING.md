@@ -1,0 +1,203 @@
+# Onboarding a fresh NixOS machine
+
+One page, top to bottom. The config is multi-host and **dendritic**:
+shared defaults live in `configuration.nix`, per-machine identity in
+`hosts/<name>.nix`, per-machine disks in `hosts/<name>-hardware.nix`.
+`flake.nix` is one line — `flake-parts` + `import-tree` auto-discover
+everything from `parts/`, `modules/`, `hosts/` and `pins/` (the same
+mechanism the pin registry already used). Drop a file in, `git add` it,
+switch. **Untracked files are invisible to flake evaluation** — that is
+the one rule to remember.
+
+## 1. Install NixOS (any profile)
+
+Install with the minimal installer. Disk layout does not need to match the
+operator machine, but if you want the same btrfs subvolume layout
+(`@`, `@nix`, `@swap`, `@snapshots`, `@home`), partition accordingly.
+Without `/swap` (nodatacow subvolume hosting `/swap/swapfile`), the template
+host file already sets `swapDevices = lib.mkForce [ ];` — remove that line
+once the subvolume exists. zram swap covers you either way.
+
+## 2. Clone and name the host
+
+```
+git clone <this-repo> ~/nixos && cd ~/nixos
+cp hosts/_generic.nix hosts/<name>.nix
+git add hosts/<name>.nix
+```
+
+Edit `hosts/<name>.nix` (or just run `sudo ./scripts/setup.sh <name>`, which now
+auto-fills hostname, username, CPU vendor and architecture from this machine):
+
+- `networking.hostName` — the machine's hostname
+- `ryoku.host.username` — the primary user; home defaults to `/home/<username>`
+- `myHost.cpuVendor` — `"amd"` or `"intel"`
+- `myPlatform.corsOrigins` — leave `[]` until tailscale gives you a MagicDNS name
+- `swapDevices = lib.mkForce [ ];` — delete the line once `/swap/swapfile` exists
+
+**No flake.nix edit is needed**: hosts are auto-discovered from
+`hosts/*.nix` (the `*-hardware.nix` files are skipped by the discovery
+convention), and the flake attr is the filename — `programs.nixified.flakeAttr`
+is derived from it, so it can never drift.
+
+## 3. Run setup (does hardware + secrets + first switch)
+
+```
+sudo ./scripts/setup.sh <name>
+```
+
+It generates `hosts/<name>-hardware.nix` from this machine's actual disks
+(UUIDs are never copied between machines), wires the import, provisions
+secret placeholders, and runs `nixos-rebuild switch --flake .#<name>`.
+
+## 4. Fill the secrets
+
+`scripts/provision-secrets.sh` (called by setup) creates what is missing;
+fill the placeholders it reports:
+
+| File | Used by | Example |
+|---|---|---|
+| `/etc/secrets/hermes.env` | hermes-agent | `secrets/hermes.env.example` |
+| `/etc/secrets/platform.env` | platform token | `secrets/platform.env.example` |
+| `/etc/secrets/platform-training-pepper` | training HMAC | `openssl rand -hex 32` |
+| `/etc/secrets/platform-lv-api-key` | Linkvertise (dramatis) | — |
+| `/etc/secrets/platform-lv-callback-secret` | Linkvertise (dramatis) | — |
+| `~/.config/aria2/rpc-secret` | aria2 RPC | generated automatically |
+| `~/.config/lt-proxy.env` | lt-proxy (LanguageTool Groq proxy) | `secrets/lt-proxy.env.example` |
+
+Verify: `./scripts/provision-secrets.sh --check`
+
+## 5. Optional services
+
+- **Tailscale/dramatis**: `sudo tailscale up`, then put your MagicDNS URL in
+  `myPlatform.corsOrigins` (`hosts/<name>.nix`).
+- **FightPlanner**: drop the AppImage into `~/Downloads/aria2/` and re-switch;
+  the launcher entry appears automatically.
+- **Vader 3 Pro controller**: `hardware.vader3-pro.enable = true;` plus your
+  controller's MAC in your host file.
+- **Study OS**: needs `~/Study` checkout; enable via `my.features.studyos`.
+- **TT-Offline (`tt`)**: enable `my.features.ttOffline` — the source ships in
+  `pkgs/tt-offline/app`, all writable state lives under
+  `~/.local/share/tt-offline` (auto-created). First use: export your TikTok
+  cookies to `~/.local/share/tt-offline/scraper/cookies.json`. Video/music
+  tools (yt-dlp/spotdl/deno) and the dev Python env come with the feature;
+  the Cobalt backend it can use is the separate `my.features.cobalt`.
+- **Breeze TTS 2 (`breezeTts`)**: enable `my.features.breezeTts` — the
+  open-weight BreezeBlue text-to-speech model (voice design / voice clone /
+  voice direction) served by the local inference runtime. The service
+  (`modules/breeze-tts.nix`) runs the official runtime from
+  `~/breeze_tts_workspace`; the checkpoint is provisioned by
+  `my.preflight.breezeTtsModels` into `/var/lib/breeze-tts` (skip-if-present,
+  ~7 GB).
+- **Epic Games Launcher**: `my.features.epicGamesLauncher` — Epic's native
+  Linux client (Preview since 2026-10-14), packaged from the official `.deb`
+  in `pkgs/epic-games-launcher`. It is the expected delivery vehicle for
+  Fortnite on Linux. The package follows Epic's current build
+  automatically; when Epic publishes, the build reports the new hash to
+  paste in (or run
+  `nix run .#nixosConfigurations.nixos.pkgs.epic-games-launcher.updateScript`).
+- **Fortnite / Easy Anti-Cheat Linux v2 readiness**:
+  `my.features.fortniteReady` — adds a *separate* protected-game boot entry
+  (a NixOS specialisation with IOMMU pinned to translated DMA, kexec disabled
+  at boot, TPM 2.0 userspace) and the `fortnite-readiness` checker. The
+  daily system and the kernel are untouched. Fortnite itself is not on Linux
+  yet and still needs a kernel signed with a key on Epic's well-known list —
+  see [docs/FORTNITE-LINUX.md](FORTNITE-LINUX.md).
+
+## 6. Preflight: opt-in asset downloads (`modules/preflight.nix`)
+
+Some modules expect multi-GB assets on disk that nothing provisions. Each
+preflight flag is default-off — enable per host in `hosts/<name>.nix`, or
+nothing downloads:
+
+| Flag | Downloads | Notes |
+|---|---|---|
+| `my.preflight.languagetoolNgrams` | LanguageTool n-gram archives (en ~8.9G compressed) into `/var/lib/languagetool/ngrams/<lang>/` | Skip-if-present. Pick languages via `my.preflight.ngramLanguages` (en/de/es/fr/nl). Without ngrams LanguageTool silently degrades |
+| `my.preflight.agevisionModels` | Public ONNX models into `~/.agevision/models` (YuNet by default; add more via `my.preflight.agevisionSources`) | The FaceAge model is gated on Hugging Face — accept the license, download, place manually; the preflight unit fails fast with instructions until present |
+| `my.preflight.waydroidImages` | Android system/vendor images via headless `waydroid init` | Only when `/var/lib/waydroid/images` is empty |
+| `my.preflight.breezeTtsModels` | Breeze TTS 2 checkpoint (model shards, audio tokenizer, tokenizer) into `/var/lib/breeze-tts` | Skip-if-present; only runs when `my.features.breezeTts` is on |
+
+Each preflight unit is a oneshot that skips whatever is already present, so
+enabling a flag never re-downloads existing data.
+
+## 7. The spell checker stack (`my.features.spellChecker`)
+
+One flag turns on both halves of the stack:
+
+- **LanguageTool** on `127.0.0.1:8081` — the grammar/spelling engine,
+  with n-gram data (see the preflight table above). The VS Code, Obsidian
+  and browser clients all talk to this one server.
+- **Lexicon** (`pkgs/lexicon`) — the local-first grammar and AI writing
+  assistant (upstream `github.com/AashishH15/Lexicon`,
+  <https://lexicon-writer.pages.dev>). It is a Tauri desktop app whose
+  Python sidecar drives a LanguageTool HTTP v2 server for the
+  deterministic findings, and an LLM for rewrites, tone shifts and
+  summaries. The browser extension (Chrome and Firefox builds ship in the
+  same upstream release) drives the same loopback API, so text typed in
+  the browser is checked too.
+
+How they fit together:
+
+| Piece | Where | Notes |
+|---|---|---|
+| `pkgs/lexicon` | the upstream `.deb`, unpacked into the store | `$out/bin/lexicon` + `$out/lib/Lexicon/…`; the tray-icon library is `dlopen`ed, so it rides in `LD_LIBRARY_PATH` rather than the RPATH |
+| `modules/lexicon.nix` | the Ollama daemon + the `lexicon` gemma4 alias | `myInference.ollama.enable` runs Ollama *without* the platform's inference fleet |
+| `home-lexicon.nix` | the launcher, `ai_prefs.json`, the extension README | the wrapper carries `LANGUAGETOOL_SERVER`/`OLLAMA_SERVER`/`LEXICON_INFERENCE` |
+| `lexicon-llm.service` | pulls `gemma4:e4b` and creates the `lexicon` alias | one-time, ~6.6 GB; skips if the alias exists |
+
+The sidecar listens on `127.0.0.1:18000` (8000 is the dev server). The
+alias is a gemma4 with `temperature 0.7`, `num_ctx 8192` and a writing
+SYSTEM prompt — deliberately not the platform's flat `0.1` extraction
+alias.
+
+The browser extension is not installed by Nix (Chrome/Firefox side-load
+it themselves); `~/.local/share/lexicon/extension/README.md` has the
+steps.
+
+### The GPU is shared: the 30B is evicted when idle
+
+The distributed llama.cpp server (`myLlamaRpc`, `modules/llama-rpc.nix`)
+serves Qwen3-30B-A3B on `:38417`, splitting layers with the peer machine.
+Its share of the weights stays in this card's VRAM for as long as it
+runs — measured here, 14.6GB of the card's 15.9GB — which starves every
+other model on the box.
+
+So the model server is stopped after `myLlamaRpc.idleTimeoutMinutes`
+without a request (30 by default), and the next request starts it again:
+
+| Unit | Role |
+|---|---|
+| `llama-rpc.socket` | owns the public port `:38417`; it stays open across evictions |
+| `llama-rpc-front` | started on the first connection; waits for the model, then proxies |
+| `llama-server` | the model itself, on `127.0.0.1:38418` |
+| `llama-rpc-idle.timer` | checks every 60s and stops the server when it is idle |
+
+A LAN client that arrives after an idle period waits for the model to
+load (~74s measured) rather than getting a refused connection. Check
+what is resident with `cat /sys/class/drm/card1/device/mem_info_vram_used`
+and what the models are doing with `ollama ps`.
+
+## What is intentionally NOT portable
+
+- `~/Study`, `~/Projects/character-platform-ui`, `~/PyProtect`, model
+  checkpoints under `~/.layatrain`/`~/.agevision` — private checkouts and
+  gated weights; the services that need them are off by default
+  (`my.features.dramatis = false`).
+- `/mnt/data` — the backup target. `btrbk`/`autoScrub` detect its absence and
+  skip cleanly; add the disk later and they pick it up on next switch.
+
+## Repository map (dendritic)
+
+| Drop a file here… | …and it becomes | Rules |
+|---|---|---|
+| `parts/` | a flake-parts module (host wiring, packages output, the systems matrix) | `parts/parts.nix` lists the architectures the flake declares outputs for |
+| `modules/` | a NixOS module, auto-imported for every host | gate behavior behind `my.features.*` (all default off) so hosts opt in |
+| `hosts/` | a machine, flake attr = filename | `*-hardware.nix` skipped by discovery; `nixos` + `Dramatis` alias the operator machine |
+| `pkgs/<dir>/` | a package, in the overlay AND `.#packages` | needs `default.nix`; non-default entry files and deliberate exclusions go in `pkgs/default.nix`'s tables |
+| `pins/` | a pin (config override with a retirement condition) | exists iff tracked; see docs/pins.md |
+
+Adding a new feature: write `modules/<feature>.nix` with an option +
+`mkEnableOption` wiring in `modules/features.nix`, flip the flag in
+`hosts/<name>.nix`, `git add`, `nixified switch`. The systems matrix means
+`.#packages` evaluates on x86_64/aarch64, linux and darwin — a machine only
+ever builds its own architecture.

@@ -17,8 +17,9 @@
 set -uo pipefail
 
 BASE="${BASE:-http://127.0.0.1:8088}"
+REPO="$(cd "$(dirname "$0")/.." && pwd)"
 PSQL="psql postgres:///platform?host=/run/postgresql&user=platform -tA"
-ORIGIN="https://nixos.unicorn-mixolydian.ts.net"
+ORIGIN="${ORIGIN:-https://nixos.unicorn-mixolydian.ts.net}"
 PASS_N=0
 FAIL_N=0
 
@@ -164,7 +165,7 @@ check "watermark pre-seeded to the message count" "$WM" "60"
 DUE=$(MEM_DB_URL="postgres:///platform?host=/run/postgresql&user=platform" \
   nix shell --impure --expr 'with import <nixpkgs> {}; python3.withPackages (ps: [ ps.psycopg ps.httpx ])' \
   -c python3 -c "
-import sys; sys.path.insert(0,'/home/mst/nixos/memory-worker')
+import sys; sys.path.insert(0,'$REPO/memory-worker')
 import psycopg, worker
 with psycopg.connect('$BASE'.replace('http://','') and 'postgres:///platform?host=/run/postgresql&user=platform') as c:
     print(sum(1 for r in worker.conversations_needing_work(c) if r[0]=='$B_CONV'))

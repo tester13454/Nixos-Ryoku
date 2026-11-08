@@ -1,0 +1,83 @@
+[
+  {
+    "id": "aegis.lateral.reverse-shell",
+    "title": "Possible reverse shell",
+    "description": "A shell binary made an outbound connection, which is almost always interactive access.",
+    "severity": "critical",
+    "weight": 90,
+    "attack": ["T1059.004"],
+    "match": {
+      "all": [
+        { "kind": "net_connect" },
+        { "data.binary": { "regex": "(^|/)(ba|z|da|k)?sh$|nc$|ncat$|socat$|python[0-9.]*$|perl$" } }
+      ]
+    }
+  },
+  {
+    "id": "aegis.lateral.new-outbound",
+    "title": "New outbound destination from a service process",
+    "severity": "medium",
+    "weight": 40,
+    "attack": ["T1071"],
+    "match": {
+      "all": [
+        { "kind": "net_connect" },
+        { "data.dport": { "in": [4444, 1337, 31337, 8888, 9001, 6667, 4443] } }
+      ]
+    }
+  },
+  {
+    "id": "aegis.lateral.ssh-server-start",
+    "title": "SSH server started on the host",
+    "severity": "high",
+    "weight": 60,
+    "attack": ["T1021.004"],
+    "match": {
+      "all": [
+        { "kind": "process_exec" },
+        { "data.binary": { "regex": "(^|/)(sshd|dropbear)$" } }
+      ]
+    }
+  },
+  {
+    "id": "aegis.lateral.tunnel",
+    "title": "Tunneling tool executed",
+    "severity": "high",
+    "weight": 65,
+    "attack": ["T1572"],
+    "match": {
+      "all": [
+        { "kind": "process_exec" },
+        { "data.binary": { "regex": "(^|/)(ssh|chisel|frp|ngrok|cloudflared|ligolo|gost|plink)$" } }
+      ]
+    }
+  },
+  {
+    "id": "aegis.lateral.file-transfer",
+    "title": "Command-line download tool executed",
+    "severity": "medium",
+    "weight": 45,
+    "attack": ["T1105"],
+    "match": {
+      "all": [
+        { "kind": "process_exec" },
+        { "data.binary": { "regex": "(^|/)(curl|wget|aria2c|nc|ncat|scp|sftp)$" } }
+      ]
+    }
+  },
+  {
+    "id": "aegis.lateral.credential-read",
+    "title": "Process read credentials or secret material",
+    "severity": "high",
+    "weight": 70,
+    "attack": ["T1552.001"],
+    "match": {
+      "any": [
+        { "all": [ { "kind": "file_open" }, { "data.path": "~/etc/shadow$" } ] },
+        { "all": [ { "kind": "file_open" }, { "data.path": "~/\\.ssh/id_" } ] },
+        { "all": [ { "kind": "file_open" }, { "data.path": "~/etc/secrets" } ] },
+        { "all": [ { "kind": "app" }, { "data.action": "export_secrets" } ] }
+      ]
+    }
+  }
+]

@@ -8,7 +8,7 @@
 # swap, with the previous tree kept for one rollback.
 set -euo pipefail
 
-UI_REPO="${UI_REPO:-/home/mst/Projects/character-platform-ui}"
+UI_REPO="${UI_REPO:-$HOME/Projects/character-platform-ui}"
 INSTALL_ROOT="${INSTALL_ROOT:-/var/lib/dramatis}"
 VITE_HOST="${VITE_HOST:-nixos.unicorn-mixolydian.ts.net}"
 # The API URL must be absolute: the client's HTTP layer builds requests with
@@ -20,7 +20,7 @@ VITE_API_URL="${VITE_API_URL:-https://$VITE_HOST/api/stoat}"
 VITE_ADSENSE_CLIENT="${VITE_ADSENSE_CLIENT:-ca-pub-7648561853621540}"
 VITE_ADSENSE_SLOT="${VITE_ADSENSE_SLOT:-}"
 RESTART=1
-[ "${1:-}" = "--no-restart" ] && RESTART=0
+if [ "${1:-}" = "--no-restart" ]; then RESTART=0; fi
 
 cd "$UI_REPO"
 UI_REV="$(git rev-parse --short HEAD 2>/dev/null || echo no-vcs)-dirty-$(git status --short 2>/dev/null | wc -l)"

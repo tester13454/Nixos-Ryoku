@@ -1,0 +1,96 @@
+[
+  {
+    "id": "aegis.persistence.unmanaged-unit",
+    "title": "Unmanaged systemd unit appeared",
+    "description": "A unit under /etc/systemd/system is not a nix store symlink, which is how attackers persist.",
+    "severity": "critical",
+    "weight": 85,
+    "attack": ["T1543.002"],
+    "match": { "all": [ { "kind": "unmanaged_unit" } ] }
+  },
+  {
+    "id": "aegis.persistence.ld-preload",
+    "title": "ld.so.preload was created or changed",
+    "description": "A dynamic linker preload is a classic userland rootkit hook.",
+    "severity": "critical",
+    "weight": 95,
+    "attack": ["T1574.006"],
+    "match": {
+      "all": [
+        { "kind": "integrity" },
+        { "data.path": "/etc/ld.so.preload" },
+        { "data.change": { "in": ["new", "changed"] } }
+      ]
+    }
+  },
+  {
+    "id": "aegis.persistence.cron",
+    "title": "Cron entry changed",
+    "severity": "high",
+    "weight": 60,
+    "attack": ["T1053.003"],
+    "match": {
+      "all": [
+        { "kind": "integrity" },
+        { "data.path": "~^/(etc/cron|var/spool/cron|etc/crontab)" },
+        { "data.change": { "in": ["new", "changed"] } }
+      ]
+    }
+  },
+  {
+    "id": "aegis.persistence.authorized-keys",
+    "title": "Authorized keys changed",
+    "severity": "high",
+    "weight": 70,
+    "attack": ["T1098.004"],
+    "match": {
+      "all": [
+        { "kind": "integrity" },
+        { "data.path": "~authorized_keys$" },
+        { "data.change": { "in": ["new", "changed"] } }
+      ]
+    }
+  },
+  {
+    "id": "aegis.persistence.kernel-module-set",
+    "title": "Loaded kernel module set changed",
+    "severity": "medium",
+    "weight": 45,
+    "attack": ["T1547.006"],
+    "match": {
+      "all": [
+        { "kind": "integrity" },
+        { "data.path": "__kernel_modules" },
+        { "data.change": { "in": ["new", "changed"] } }
+      ]
+    }
+  },
+  {
+    "id": "aegis.persistence.bpf-program-set",
+    "title": "Loaded BPF program set changed",
+    "severity": "medium",
+    "weight": 40,
+    "attack": ["T1055"],
+    "match": {
+      "all": [
+        { "kind": "integrity" },
+        { "data.path": "__bpf_programs" },
+        { "data.change": { "in": ["new", "changed"] } }
+      ]
+    }
+  },
+  {
+    "id": "aegis.persistence.ssh-config",
+    "title": "sshd configuration changed",
+    "severity": "high",
+    "weight": 55,
+    "attack": ["T1098"],
+    "match": {
+      "all": [
+        { "kind": "integrity" },
+        { "data.path": "/etc/ssh/sshd_config" },
+        { "data.change": { "in": ["new", "changed"] } }
+      ]
+    }
+  }
+]

@@ -1,0 +1,60 @@
+{
+  "manifest_version": 3,
+  "name": "delta-local",
+  "version": "0.7.9",
+  "description": "Local multi-platform research assistant (DeltaMath, Zearn Math, Khan, Edpuzzle, Wayground). Truth-first: answers come from the platform's own local payload. Works fully without an LLM; a local model only polishes the complexity label, the wrong answer and the explanation. Zero telemetry, zero uploads. Personal use only.",
+  "permissions": [],
+  "host_permissions": [
+    "https://www.deltamath.com/*",
+    "https://*.deltamath.com/*",
+    "https://zearn.org/*",
+    "https://*.zearn.org/*",
+    "https://*.khanacademy.org/*",
+    "https://*.edpuzzle.com/*",
+    "https://*.wayground.com/*",
+    "https://*.quizizz.com/*",
+    "http://127.0.0.1:20128/*",
+    "http://127.0.0.1:11434/*",
+    "http://127.0.0.1:20130/*",
+    "http://localhost:20128/*",
+    "http://localhost:11434/*",
+    "http://localhost:20130/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.deltamath.com/*",
+        "https://*.deltamath.com/*",
+        "https://zearn.org/*",
+        "https://*.zearn.org/*",
+        "https://*.khanacademy.org/*",
+        "https://*.edpuzzle.com/*",
+        "https://*.wayground.com/*",
+        "https://*.quizizz.com/*"
+      ],
+      "js": ["crypto-js.js", "delta-local.js"],
+      "run_at": "document_start",
+      "all_frames": true
+    },
+    {
+      "matches": [
+        "https://www.deltamath.com/*",
+        "https://*.deltamath.com/*",
+        "https://zearn.org/*",
+        "https://*.zearn.org/*",
+        "https://*.khanacademy.org/*",
+        "https://*.edpuzzle.com/*",
+        "https://*.wayground.com/*",
+        "https://*.quizizz.com/*"
+      ],
+      "js": ["sniffer-main.js"],
+      "run_at": "document_start",
+      "all_frames": true,
+      "world": "MAIN"
+    }
+  ],
+  "icons": {}
+}
