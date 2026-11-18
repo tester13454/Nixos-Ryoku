@@ -99,3 +99,29 @@ Full command list and Hyprland binds: [SHORTCUTS.md](SHORTCUTS.md).
 Run `scripts/benchmark.py` with the server up. Existing recorded numbers were
 for the old 27B Saluki model and do not describe Gemma 4 E2B; see the README
 benchmarks note.
+
+## End-to-end verification (Xvfb + CDP)
+
+A full E2E pass uses a real `llama-server` with Gemma 4 E2B, a packaged build,
+and CDP to drive the renderer. The observed 23-check pass covered: boot state,
+all 10 panel views, settings/profile/language round-trip, listening, live
+speech transcription from a PipeWire virtual source, insight generation,
+ask/say-next/summary/action-items, all eight menu actions, command-file
+hide/show, end-session flow, Markdown export, session history/dashboard and
+zero renderer exceptions. A negative pass with a deliberately missing engine
+binary verified immediate error toasts (no 240 s silent wait), and a cold
+resume→ask plus multi-line command-watcher check passed.
+
+Reproduce (adjust store paths/ports):
+
+```bash
+Xvfb :99 -screen 0 1280x900x24 &
+LLAMA_CPP_PORT=18080 scripts/launch-llama.sh &
+pactl load-module module-pipe-source source_name=e2e_src \
+  file=/tmp/e2e.fifo format=s16 rate=16000 channels=1
+mkfifo /tmp/e2e.fifo
+DISPLAY=:99 LLAMA_CPP_URL=http://127.0.0.1:18080 \
+  AI_OVERLAY_MIC_SOURCE=e2e_src ai-overlay --remote-debugging-port=9222
+# drive http://127.0.0.1:9222/json/list with CDP Runtime.evaluate;
+# feed 16 kHz mono s16 speech into /tmp/e2e.fifo
+```
