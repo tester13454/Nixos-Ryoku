@@ -369,6 +369,7 @@ async function ask(text, answerBox) {
     // Resume first so main loads this meeting as context before answering.
     await ovl.sessionResume?.(state.activeId);
     const res = await ovl.ask?.(text);
+    if (res && res.ok === false) throw new Error(res.error || 'LLM error');
     const answer = typeof res === 'string' ? res : (res && (res.answer || res.text || res.response));
     if (answer) {
       state.answer = String(answer);
