@@ -41,10 +41,11 @@
   pulseaudio,
   curl,
   coreutils,
+  tesseract,
 }:
 
 let
-  version = "0.3.4";
+  version = "0.3.5";
   appDir = ./app;
   # The whole package (app + tests) is the source of truth.
   packageSrc = ./.;
@@ -120,7 +121,19 @@ let
       runtime_dir="''${XDG_RUNTIME_DIR:-/tmp}"
       target="$runtime_dir/ai-overlay/command"
       mkdir -p "$(dirname "$target")"
-      payload=$(python3 -c 'import json,sys; print(json.dumps({"cmd": sys.argv[1], **({"text": sys.argv[2]} if len(sys.argv) > 2 else {})}))' "$@")
+      payload=$(python3 -c '
+import json, sys
+cmd = sys.argv[1]
+extra = {}
+if len(sys.argv) > 2:
+    arg = sys.argv[2]
+    if arg.startswith("{"):
+        try: extra = json.loads(arg)
+        except Exception: extra = {}
+    else:
+        extra = {"text": arg}
+print(json.dumps({"cmd": cmd, **extra}))
+' "$@")
       printf '%s\n' "$payload" > "$target"
     '';
   };
@@ -173,6 +186,7 @@ stdenvNoCC.mkDerivation {
     mkdir -p $out/lib/ai-overlay $out/bin $out/share/applications
 
     cp -r app/* $out/lib/ai-overlay/
+    cp -r mcp $out/lib/ai-overlay/
     rm -rf $out/lib/ai-overlay/stt $out/lib/ai-overlay/engine
     chmod -R u+w $out
 
@@ -187,9 +201,10 @@ stdenvNoCC.mkDerivation {
 
     makeWrapper ${electron}/bin/electron $out/bin/ai-overlay \
       --add-flags "--no-sandbox $out/lib/ai-overlay" \
-      --prefix PATH : ${lib.makeBinPath [ grim slurp pipewire pulseaudio coreutils ]} \
+      --prefix PATH : ${lib.makeBinPath [ grim slurp pipewire pulseaudio coreutils tesseract ]} \
       --set AI_OVERLAY_ENGINE_BIN ${engine}/bin/ai-overlay-engine \
       --set AI_OVERLAY_STT_BIN ${sttWorker}/bin/ai-overlay-stt \
+      --set AI_OVERLAY_PYTHON ${pythonEnv}/bin/python \
       --set-default ELECTRON_DISABLE_SECURITY_WARNINGS 1 \
       --unset ELECTRON_RUN_AS_NODE
 

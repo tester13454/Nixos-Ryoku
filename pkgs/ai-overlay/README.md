@@ -8,12 +8,15 @@ sharing via Hyprland's `noscreenshare` window rule.
 ## Run
 
 ```
-export GEMINI_API_KEY=...   # optional; otherwise Ollama at 127.0.0.1:11434
+export GEMINI_API_KEY=...   # optional; otherwise llama.cpp (default local) or Ollama
 ai-overlay
 ```
 
-Hotkeys are driven by `ai-overlay-cmd` (Electron's `globalShortcut` is a no-op
-on Wayland): bind in Hyprland to `ai-overlay-cmd hide|show|toggle-stealth|...`.
+Provider priority: **Gemini** (`GEMINI_API_KEY`) → **llama.cpp** (`LLAMA_CPP_URL`,
+the default local runtime) → **Ollama** (`OLLAMA_URL`). Hotkeys are driven by
+`ai-overlay-cmd` (Electron's `globalShortcut` is a no-op on Wayland): bind in
+Hyprland to `ai-overlay-cmd hide|show|toggle-stealth|...`. See
+[docs/SHORTCUTS.md](docs/SHORTCUTS.md) and [docs/RUNNING.md](docs/RUNNING.md).
 
 ## Architecture
 
@@ -22,72 +25,128 @@ on Wayland): bind in Hyprland to `ai-overlay-cmd hide|show|toggle-stealth|...`.
   **Who** diarizes per speaker. A faster-whisper worker (`app/stt/`) is the
   offline fallback.
 - Capture: `pactl` + `pw-record` (system monitor + mic, 5 s chunks).
-- Vision: `slurp` + `grim`. LLM: Gemini (BYOK) or local Ollama.
+- Vision: `slurp` + `grim` on Wayland. LLM: Gemini (BYOK), local llama.cpp, or
+  Ollama.
 
-## States
+## Surfaces and states
 
-Pill: idle, listening, hidden-from-capture, minimized.
-Panel: answer, why (expanded), more (menu), stealth (code), transcript, end-confirm.
+Pill: idle, listening, hidden-from-capture, minimized. The pill can be dragged
+by its grip area, which moves both overlay windows; its timer is display-only.
+
+Panel views: answer, why (expanded reasoning), more (action menu), stealth
+(code, no focus taken), transcript, end-confirm, notes, settings, action-items,
+history. There is also a standalone dashboard/activity window.
+
+## Settings and Cluely-parity features
+
+Open Settings from the panel's gear icon or the "⋯" menu (key `9`). It doubles
+as the onboarding screen:
+
+- **Profile** — role, company, job description, resume. These feed the system
+  prompt so answers are tailored without inventing facts.
+- **Languages** — transcription (including `auto` detection) and output language.
+- **Behavior** — auto-answer on detected questions, transcribing notice,
+  hidden-from-capture, **Smart Mode**, and **Ambient Chat**. Ambient Chat is
+  stops recording when enabled (Ask and screen capture still work); starting a session turns it off again.
+- **Shortcuts** — edit the Hyprland bind table and copy the generated binds.
+  `~/.config/ai-overlay/shortcuts.json` is now read and written by the app.
+- **Data** — export notes (Markdown), clear context, open the dashboard.
+
+**Smart Mode**: when on, each answer runs one DuckDuckGo web search first; results
+are fenced as untrusted data in the prompt and listed as clickable Sources under
+the card. Off by default (`AI_OVERLAY_SMART_MODE=1` to enable at startup).
+
+**Say next** ("What should I say next?"): from the "⋯" menu (key `5`), or `Tab`
+while that menu is open. Asks for exactly one speakable line (under 18 words)
+instead of bullets.
+
+**Transcript / copy**: the transcript view has a "Copy transcript" button;
+answer and stealth cards offer "Copy answer"/"Copy code" (Ctrl+Enter).
+
+**Summary and action items**: menu actions generate a 5–8 bullet meeting summary
+(decisions, owners, open questions, risks) and a JSON list of action items
+(`owner`, `action`, `due`) with a heuristic fallback. Action items have their own
+panel view.
+
+**Dashboard / activity**: a standalone window listing saved sessions with search,
+a per-session summary, next steps, transcript, copy/resume/delete, and an "Ask AI
+about this meeting" box. Open it from Settings → Data.
+
+**Session persistence**: sessions are auto-saved every 60 s and on quit to
+`<userData>/sessions/*.json`, browsable in History and the dashboard, and can be
+resumed into the live overlay.
+
+## Commands (`ai-overlay-cmd`)
+
+Writes a JSON command to the runtime command file that the app watches.
+Usage: `ai-overlay-cmd <cmd> [arg]`. A plain `arg` becomes `text`; an arg starting
+with `{` is parsed as JSON extra fields, so you can pass `region` or `text`:
+
+```
+ai-overlay-cmd ask 'what should I say?'
+ai-overlay-cmd ask '{"text":"what should I say?"}'
+ai-overlay-cmd capture '{"region":"0,0,100,100"}'   # capture a fixed region
+ai-overlay-cmd quit
+ai-overlay-cmd clear-context
+```
+
+Commands: `toggle-listening`, `toggle-visibility`, `toggle-stealth`,
+`toggle-pill`, `hide`, `show`, `capture`, `ask`, `transcript`, `state`,
+`gallery`, `quit`, `clear-context`. Aliases include `listen`, `mic`, `stealth`,
+`screenshot`, `region`, `prompt`, `answer`, `pill`.
 
 ## Dev gallery
 
 `ai-overlay --gallery` opens a page showing every state side by side.
+`--shoot <dir>` writes PNGs of each surface and quits.
 
-## Assumptions and things I could not match
+## Real-time AI engine (llama.cpp + Gemma 4 E2B)
 
-- The mockups were provided as images; I matched layout from them. Where the
-  text spec and the mockups disagreed, the text spec won (e.g. the pill's
-  timer is display-only and has no click action).
-- "Mic toggle (labeled On/Off)" and the "'Live' indicator" are rendered as two
-  adjacent controls (round mic icon + Off/Live status chip) to match the sheet.
-- Global shortcuts are configurable through Hyprland bindings and env vars, not
-  through an in-app settings panel (not yet built).
-- The "setting that shows participants a message that an assistant is
-  transcribing" defaults to on and is toggled by the small "transcribing" badge
-  in the session header; there is no full settings screen yet.
-- The panel reserves its own column in the renderer; the OS-level window is
-  still positioned by Electron. On multi-monitor setups the window lands on the
-  primary display.
-- macOS is not targeted yet (content protection is a no-op there too until
-  wired).
-- No secrets are stored in the repo; BYOK keys come from the environment.
-
-
-## Real-time AI engine (llama.cpp + Saluki)
+The default main model is **Gemma 4 E2B** (Apache-2.0), replacing the earlier
+Underdog Saluki 27B. The provider sends `chat_template_kwargs.enable_thinking =
+false` (otherwise the thinking model can spend the whole token budget on
+reasoning and return nothing), `temperature: 0.2` and `max_tokens: 256`;
+`extractText` falls back to `reasoning_content` if a reply runs out mid-thought.
+Prompts are tuned for the 2B model — short windows (200 transcript words, 1,000
+profile chars, 300 insight chars) keep answers scannable.
 
 ### Model files
-Download to `~/AI/models/saluki` (configurable via `AI_MODELS_DIR`):
-- `Underdog-Saluki-27B-1.0-IQ2-mix.gguf` (~7.89 GB)
-- `mmproj-Underdog-Saluki-27B-1.0-Q8_0.gguf` (~629 MB)
+
+Download to `~/AI/models/gemma4-e2b` (configurable via `AI_MODELS_DIR`):
+
+- `gemma-4-E2B-it-Q4_0.gguf` — 4-bit text/vision weights (~2.6 GiB)
+- `mmproj-gemma-4-E2B-it-Q8_0.gguf` — vision projector (~0.5 GiB)
 
 ### Launch the model server (Vulkan backend)
+
 ```
 scripts/launch-llama.sh
 ```
+
 Configurable env vars: `AI_MODELS_DIR`, `LLAMA_CPP_HOST` (default 127.0.0.1),
 `LLAMA_CPP_PORT` (default 8080), `LLAMA_CPP_CTX` (default 16384),
 `LLAMA_CPP_NGL` (default 99), `LLAMA_CPP_MODEL_FILE`, `LLAMA_CPP_MMPROJ_FILE`.
 
-Health check:
-```
-scripts/health-check.sh
-```
+Health check: `scripts/health-check.sh`.
 
 ### Point the overlay at llama.cpp
+
 ```
 export LLAMA_CPP_URL=http://127.0.0.1:8080
 ai-overlay
 ```
-The provider layer prefers Gemini (if `GEMINI_API_KEY` set), then llama.cpp,
-then Ollama. Vision uses the OpenAI-compatible `/v1/chat/completions` with
-base64 image_url parts.
+
+Vision uses the OpenAI-compatible `/v1/chat/completions` endpoint with base64
+`image_url` parts.
 
 ### OCR
+
 Screenshots are OCR'd via `app/ocr/ocr_worker.py` (tesseract 5, word-level
 bounding boxes). Override the python binary with `AI_OVERLAY_PYTHON` and the
 worker path with `AI_OVERLAY_OCR_BIN`.
 
 ### MCP servers
+
 - `mcp/math/` — wraps a COPY of delta-local's solver_server.py (original
   untouched) exposing `solve_math`.
 - `mcp/search/` — DuckDuckGo HTML search exposing `web_search`.
@@ -97,28 +156,36 @@ Config: `.omp/mcp.json`. Run servers via their `mcp_server.py` (stdio
 JSON-RPC) or `run.sh` (math).
 
 ### Context engine
+
 `app/lib/context.js` maintains a bounded rolling transcript window, screen
-observations correlated by timestamp, and a compact summary of dropped
-context. Sources are tagged `said` / `seen` / `inferred` / `retrieved`.
+observations correlated by timestamp, and a compact summary of dropped context.
+Sources are tagged `said` / `seen` / `inferred` / `retrieved`.
 
-### Measured performance (RX 9060 XT, 16 GB VRAM, Vulkan)
-Run `scripts/benchmark.py` (5 text + 3 vision runs) for median/p95.
+### Benchmarks
 
-- Model load: ~20 s
-- VRAM used: ~12.43 GB / 16.1 GB (measured via sysfs)
-- Text request (32 tokens): median 1570 ms, p95 4818 ms, min 1526 ms, max 4818 ms
-- Vision request (64 tokens, 640x360 screenshot): median 2970 ms, p95 3837 ms, min 2804 ms, max 3837 ms
-- Generation: ~18.5 tok/s (first run includes cache warmup; steady-state ~20 tok/s)
-- Cold first request: ~4.8 s (KV cache warmup)
-
+`scripts/benchmark.py` runs text + vision requests against a live server. The
+numbers previously recorded here were measured on the old 27B Saluki model
+(~12.4 GB VRAM, ~18.5 tok/s) and are **not** representative of Gemma 4 E2B; no
+fresh E2B benchmark has been recorded.
 
 ## Tone detection
-Uses `app/stt/emotion_worker.py` with emotion2vec_plus_base (installed in `/home/mst/.venvs/emotion2vec`, model cached at `~/.cache/modelscope`). Falls back to heuristic (energy/ZCR) if unavailable. Result exposed as `session.tone` and printed as JSON. Tested: returns `angry` (0.97) on a 440 Hz tone.
 
-## New capabilities (this pass)
-- Session persistence: `session:save` / `session:load` (IPC) — transcript, insights, context saved to `session.json` in userData.
-- Export notes: `session:export` writes a Markdown file to `~/ai-overlay-exports/`.
-- Post-meeting summary: `summary:generate` produces a 5-8 bullet summary (decisions, action items, open questions, risks).
-- Context-aware prompts: prompts now include compacted older context + currently visible screen text.
-- Screen monitor: optional change-driven OCR (env `AI_OVERLAY_SCREEN_INTERVAL_MS`, default off).
-- Multi-language STT: env `AI_OVERLAY_STT_LANGUAGE` (default `en`, use `auto` for detection).
+Optional: `app/stt/emotion_worker.py` (emotion2vec) runs only when
+`AI_OVERLAY_EMOTION_PYTHON` points at a Python with the model installed; otherwise
+`session.tone` stays `neutral`. No torch model is shipped in the package.
+
+## Known limits
+
+- No mobile client, no billing/payments, no calendar integration, and no
+  proctoring-evasion features.
+- Wayland-first: capture uses `grim`/`slurp`, stealth is a Hyprland
+  `noscreenshare` rule, and Electron `setContentProtection` is a no-op on Linux.
+  X11 and macOS are not targeted.
+- Gemma 4 E2B is a 2B-class model: faster and fully local, but lower-quality
+  than the old 27B on hard reasoning. Answers are tuned to be short and
+  scannable, not exhaustive.
+- Action items and summaries are generated live but are not included in the
+  Markdown export (which writes transcript, insights and the last answer).
+- Global shortcuts are configured through Hyprland bindings, not an in-app
+  key-recorder; the settings screen edits the bind table and copies it.
+- No secrets are stored in the repo; BYOK keys come from the environment.

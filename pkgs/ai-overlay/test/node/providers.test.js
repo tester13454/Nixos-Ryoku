@@ -16,7 +16,7 @@ test('provider selection prefers Gemini when a key is present', () => {
 test('provider selection falls back to local llama.cpp', () => {
   const provider = providers.selectProvider({});
   assert.equal(provider.name, 'llamacpp');
-  assert.equal(provider.model, 'saluki');
+  assert.equal(provider.model, 'gemma4-e2b');
   assert.equal(provider.baseUrl, 'http://127.0.0.1:8080');
   assert.equal(provider.key, null);
 });

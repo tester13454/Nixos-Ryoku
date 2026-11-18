@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Launch llama.cpp server with Saluki model (Vulkan backend).
+# Launch llama.cpp server with the local main model (Vulkan backend).
+# Default: Gemma 4 E2B (Apache-2.0, 2B effective / Q4 2.6 GiB + 0.5 GiB vision).
 set -euo pipefail
 
-MODEL_DIR="${AI_MODELS_DIR:-$HOME/AI/models/saluki}"
-MODEL="${LLAMA_CPP_MODEL_FILE:-Underdog-Saluki-27B-1.0-IQ2-mix.gguf}"
-MMPROJ="${LLAMA_CPP_MMPROJ_FILE:-mmproj-Underdog-Saluki-27B-1.0-Q8_0.gguf}"
+MODEL_DIR="${AI_MODELS_DIR:-$HOME/AI/models/gemma4-e2b}"
+MODEL="${LLAMA_CPP_MODEL_FILE:-gemma-4-E2B-it-Q4_0.gguf}"
+MMPROJ="${LLAMA_CPP_MMPROJ_FILE:-mmproj-gemma-4-E2B-it-Q8_0.gguf}"
 HOST="${LLAMA_CPP_HOST:-127.0.0.1}"
 PORT="${LLAMA_CPP_PORT:-8080}"
 CTX="${LLAMA_CPP_CTX:-16384}"
