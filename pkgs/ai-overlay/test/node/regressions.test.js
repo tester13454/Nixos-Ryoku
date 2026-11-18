@@ -442,3 +442,13 @@ test('regression: the llama.cpp request sent by callLLM carries the Gemma 4 deco
     restore();
   }
 });
+
+test('regression: a missing engine binary rejects immediately instead of timing out', async () => {
+  const main = await loadMain({ AI_OVERLAY_ENGINE_BIN: '/definitely/not/here' });
+  const started = Date.now();
+  await assert.rejects(
+    () => main.engineCall({ cmd: 'ping' }, 5000),
+    /ENOENT|not\/here/,
+  );
+  assert.ok(Date.now() - started < 2000, 'spawn failures must be reported at once, not after the call timeout');
+});

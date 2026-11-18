@@ -25,7 +25,7 @@ const os = require('node:os');
 const { spawn, execFile } = require('node:child_process');
 
 const { STATES, StateStore, visibleSurfaces } = require('./lib/state');
-const { COMMANDS, parseCommandLine } = require('./lib/commands');
+const { COMMANDS, parseCommands } = require('./lib/commands');
 const providers = require('./lib/providers');
 const promptLib = require('./lib/prompt');
 const insightsLib = require('./lib/insights');
@@ -120,7 +120,16 @@ function sessionFile() {
   return path.join(app.getPath('userData'), 'session.json');
 }
 
+const recentToasts = new Map();
+
 function broadcast(channel, payload) {
+  // Repeated per-chunk failures must not produce an identical toast every 5 s.
+  if (channel === 'toast' && payload && payload.message) {
+    const now = Date.now();
+    if (now - (recentToasts.get(payload.message) || 0) < 10000) return;
+    if (recentToasts.size > 100) recentToasts.clear();
+    recentToasts.set(payload.message, now);
+  }
   for (const win of Object.values(windows)) {
     if (win && !win.isDestroyed() && win.webContents) {
       win.webContents.send(channel, payload);
@@ -172,6 +181,7 @@ function buildPayload(reason = 'update') {
     profile: session.profile,
     sources: session.lastSearchResults || [],
     provider: session.provider ? session.provider.name : null,
+    engineError: engine.lastError || null,
   };
 }
 
@@ -419,7 +429,16 @@ function engineStart() {
   });
   proc.stderr.setEncoding('utf8');
   proc.stderr.on('data', (chunk) => { engine.lastError = String(chunk).trim(); });
-  proc.on('error', (error) => { engine.lastError = error.message; });
+  proc.on('error', (error) => {
+    engine.lastError = error.message;
+    // A failed spawn emits 'error' but may never emit 'exit' — reject now so
+    // the caller can toast instead of waiting for the 240 s call timeout.
+    engine.proc = null;
+    for (const [id, pending] of engine.pending) {
+      engine.pending.delete(id);
+      pending.reject(new Error(error.message));
+    }
+  });
   proc.on('exit', () => {
     engine.proc = null;
     for (const [id, pending] of engine.pending) {
@@ -499,7 +518,14 @@ function recordChunk(file, target, seconds) {
       audio.procs = audio.procs.filter((p) => p !== proc);
       resolve();
     };
-    proc.on('exit', done);
+    proc.on('exit', (code) => {
+      // `timeout` exits 124 on its normal deadline; any other non-zero code
+      // means the source/target was invalid — surface it instead of silent empty chunks.
+      if (code && code !== 124) {
+        broadcast('toast', { kind: 'error', message: `audio capture failed (${target || 'default source'}, exit ${code})` });
+      }
+      done();
+    });
     proc.on('error', done);
   });
 }
@@ -844,13 +870,16 @@ async function startListening(source = 'system') {
   session.transcript.live = true;
   session.startedAt = Date.now();
   session.audioOffset = 0;
+  session.elapsedSeconds = 0;
   session.answeredEntryIds.clear();
   session.lastSearchResults = [];
   store.set(STATES.LISTENING, { source });
   pushState('listening-started');
 
   // Warm the models while the first chunk records.
-  engineCall({ cmd: 'load' }).catch(() => {});
+  engineCall({ cmd: 'load' }).catch((error) => {
+    broadcast('toast', { kind: 'error', message: `speech engine failed to load: ${error.message}` });
+  });
 
   startScreenMonitor();
   audio.timer = setInterval(() => {
@@ -914,15 +943,17 @@ function processScreenFrame(imagePath) {
   try {
     const buf = fs.readFileSync(imagePath);
     const { changed, hash } = ocrLib.frameChanged(screenMonitor.lastHash, buf);
-    screenMonitor.lastHash = hash;
     if (!changed) return;
     // OCR via worker
     const ocrBin = process.env.AI_OVERLAY_OCR_BIN || path.join(APP_DIR, 'ocr', 'ocr_worker.py');
     const pyBin = process.env.AI_OVERLAY_PYTHON || 'python3';
     execFile(pyBin, [ocrBin, imagePath], { timeout: 30000, maxBuffer: 4 * 1024 * 1024 }, (err, stdout) => {
+      if (err) return; // keep the old hash so the frame is retried next tick
       let ocrOut = null;
       try { ocrOut = JSON.parse(String(stdout).trim().split('\n').pop()); } catch { /* ignore */ }
-      const text = (ocrOut && ocrOut.ok) ? (ocrOut.text || '') : '';
+      if (!ocrOut || !ocrOut.ok) return;
+      screenMonitor.lastHash = hash;
+      const text = ocrOut.text || '';
       const compact = ocrLib.compactOcr(ocrOut);
       if (compact) {
         session.context.addObservation({ text: compact, regions: (ocrOut && ocrOut.blocks) || [], timestamp: Date.now() });
@@ -1053,6 +1084,9 @@ async function answerQuestion(question, opts = {}) {
       return { ok: true, text };
   } catch (error) {
     timingLib.end(run, 'llm-request');
+    // A failed re-answer must not leave the previous answer looking current.
+    session.answer = '';
+    pushState('answer-error');
     broadcast('toast', { kind: 'error', message: `LLM error: ${error.message}` });
       return { ok: false, error: error.message };
   }
@@ -1262,6 +1296,14 @@ function saveSession() {
       answer: session.answer,
       profile: session.profile,
       elapsedSeconds: session.elapsedSeconds,
+      autoAnswer: session.autoAnswer,
+      smartMode: session.smartMode,
+      ambientMode: session.ambientMode,
+      captureHidden: session.captureHidden,
+      transcribingNotice: session.transcribingNotice,
+      languages: session.languages,
+      tone: session.tone || 'neutral',
+      lastSearchResults: session.lastSearchResults || [],
       context: session.context.snapshot(),
     };
     fs.writeFileSync(sessionFile(), JSON.stringify(payload));
@@ -1339,6 +1381,18 @@ function loadSessionById(id) {
     session.actionItems = Array.isArray(payload.actionItems) ? payload.actionItems : [];
     if (payload.profile) session.profile = { ...session.profile, ...payload.profile };
     if (typeof payload.elapsedSeconds === 'number') session.elapsedSeconds = payload.elapsedSeconds;
+    if (typeof payload.autoAnswer === 'boolean') session.autoAnswer = payload.autoAnswer;
+    if (typeof payload.smartMode === 'boolean') session.smartMode = payload.smartMode;
+    if (typeof payload.ambientMode === 'boolean') session.ambientMode = payload.ambientMode;
+    if (typeof payload.captureHidden === 'boolean') session.captureHidden = payload.captureHidden;
+    if (typeof payload.transcribingNotice === 'boolean') session.transcribingNotice = payload.transcribingNotice;
+    if (payload.languages) session.languages = { ...session.languages, ...payload.languages };
+    if (typeof payload.tone === 'string') session.tone = payload.tone;
+    session.lastSearchResults = Array.isArray(payload.lastSearchResults) ? payload.lastSearchResults : [];
+    session.answeredEntryIds.clear();
+    session.audioOffset = 0;
+    session.startedAt = null;
+    session.transcript.live = false;
     session.context.reset();
     if (payload.context && Array.isArray(payload.context.transcript)) {
       session.context.addTranscript(payload.context.transcript);
@@ -1369,6 +1423,18 @@ function loadSession() {
     session.actionItems = Array.isArray(payload.actionItems) ? payload.actionItems : [];
     if (payload.profile) session.profile = { ...session.profile, ...payload.profile };
     if (typeof payload.elapsedSeconds === 'number') session.elapsedSeconds = payload.elapsedSeconds;
+    if (typeof payload.autoAnswer === 'boolean') session.autoAnswer = payload.autoAnswer;
+    if (typeof payload.smartMode === 'boolean') session.smartMode = payload.smartMode;
+    if (typeof payload.ambientMode === 'boolean') session.ambientMode = payload.ambientMode;
+    if (typeof payload.captureHidden === 'boolean') session.captureHidden = payload.captureHidden;
+    if (typeof payload.transcribingNotice === 'boolean') session.transcribingNotice = payload.transcribingNotice;
+    if (payload.languages) session.languages = { ...session.languages, ...payload.languages };
+    if (typeof payload.tone === 'string') session.tone = payload.tone;
+    session.lastSearchResults = Array.isArray(payload.lastSearchResults) ? payload.lastSearchResults : [];
+    session.answeredEntryIds.clear();
+    session.audioOffset = 0;
+    session.startedAt = null;
+    session.transcript.live = false;
     session.context.reset();
     if (payload.context && Array.isArray(payload.context.transcript)) {
       session.context.addTranscript(payload.context.transcript);
@@ -1575,6 +1641,7 @@ function registerIpc() {
   ipcMain.handle('autoanswer:toggle', () => { session.autoAnswer = !session.autoAnswer; pushState('autoanswer'); return session.autoAnswer; });
   ipcMain.handle('transcribing:toggle', () => {
     session.transcribingNotice = !session.transcribingNotice;
+    broadcast('toast', { kind: 'info', message: `Participants notice ${session.transcribingNotice ? 'on' : 'off'}` });
     pushState('transcribing');
     return session.transcribingNotice;
   });
@@ -1592,7 +1659,7 @@ function registerIpc() {
     if (hidden()) showOverlay(); else hideOverlay();
     return !hidden();
   });
-  ipcMain.handle('pill:toggle', () => pushState('pill-toggle'));
+  ipcMain.handle('pill:toggle', () => { hideOverlay(); return true; });
   ipcMain.handle('session:save', () => saveSession());
   ipcMain.handle('session:load', () => loadSession());
   ipcMain.handle('sessions:list', () => listSessions());
@@ -1686,8 +1753,12 @@ function startCommandWatcher() {
     commandWatcher = fs.watch(commandFile(), { persistent: false }, () => {
       let raw = '';
       try { raw = fs.readFileSync(commandFile(), 'utf8'); } catch { return; }
-      const command = parseCommandLine(raw.trim());
-      if (command) handleCommand(command);
+      // Handle every queued command, then truncate so a replay can't fire
+      // the same hotkey twice after a restart.
+      for (const command of parseCommands(raw)) handleCommand(command);
+      if (raw) {
+        try { fs.writeFileSync(commandFile(), ''); } catch { /* best effort */ }
+      }
     });
   } catch {
     /* watcher unavailable */
