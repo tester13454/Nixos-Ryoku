@@ -542,7 +542,11 @@ async function transcribeFallback(systemPath, micPath) {
   const bin = process.env.AI_OVERLAY_STT_BIN;
   if (!bin) return null;
   const decode = (file) => new Promise((resolve) => {
-    execFile(bin, ['--file', file], { timeout: 180000, maxBuffer: 8 * 1024 * 1024 }, (err, stdout) => {
+    execFile(bin, ['--file', file], {
+      timeout: 180000,
+      maxBuffer: 8 * 1024 * 1024,
+      env: { ...process.env, AI_OVERLAY_STT_LANGUAGE: session.languages.transcription || 'en' },
+    }, (err, stdout) => {
       if (err) return resolve([]);
       try {
         const parsed = JSON.parse(String(stdout).trim().split('\n').pop());
@@ -1004,12 +1008,19 @@ async function callLLM(userPrompt, images = null) {
   }
 }
 
-async function answerQuestion(question) {
+/** One shared instruction so every LLM path respects the output language. */
+function outputLanguageInstruction() {
+  const lang = session.languages && session.languages.output;
+  return lang && lang !== 'en' ? `\nReply in ${lang}. Keep the same short format.` : '';
+}
+
+async function answerQuestion(question, opts = {}) {
   const run = timingLib.createRun('answer');
   session.question = question || '';
   // Smart Mode: one web search before the answer, with fenced sources so the
-  // model can cite them instead of treating them as instructions.
-  if (session.smartMode) {
+  // model can cite them instead of treating them as instructions. The menu's
+  // Search action has already searched, so it opts out of the second search.
+  if (session.smartMode && !opts.skipSearch) {
     try { await searchWeb(question || session.question); } catch { /* answer offline */ }
   }
   const ctxSnap = session.context.snapshot();
@@ -1030,8 +1041,7 @@ async function answerQuestion(question) {
       searchResults: session.lastSearchResults || [],
     },
   });
-  const system = promptLib.systemPrompt(session.profile) + (session.languages.output && session.languages.output !== 'en'
-    ? `\nReply in ${session.languages.output}. Keep the same short format.` : '');
+  const system = promptLib.systemPrompt(session.profile) + outputLanguageInstruction();
   timingLib.mark(run, 'llm-request');
   try {
     const text = await callLLM(`${system}\n\n${userPrompt}`);
@@ -1051,7 +1061,7 @@ async function answerQuestion(question) {
 /** Cluely's "What should I say next?": one speakable line, not a bullet list. */
 async function sayNext() {
   const text = session.context.recentTranscriptText() || session.transcript.entries.map((e) => `${e.label}: ${e.text}`).join(' ');
-  const system = 'You are a real-time conversation copilot. Return exactly ONE line I can say aloud: under 18 words, plain speech, no bullets, no quotes, no preamble. Never invent facts.';
+  const system = 'You are a real-time conversation copilot. Return exactly ONE line I can say aloud: under 18 words, plain speech, no bullets, no quotes, no preamble. Never invent facts.' + outputLanguageInstruction();
   const prompt = `CONVERSATION:\n${text || '(nothing heard yet)'}\n\nWhat should I say next?`;
   try {
     const answer = await callLLM(`${system}\n\n${prompt}`);
@@ -1088,7 +1098,7 @@ async function answerWithVision(question, region = null) {
       question,
       profile: session.profile,
     });
-    const system = promptLib.systemPrompt(session.profile);
+    const system = promptLib.systemPrompt(session.profile) + outputLanguageInstruction();
     const text = await callLLM(`${system}\n\n${userPrompt}`, [b64]);
     session.answer = text;
     session.stealth = {
@@ -1147,7 +1157,10 @@ async function runMenuAction(id) {
   if (id === 'what-to-say') return sayNext();
   if (id === 'search') {
     await searchWeb();
-    return answerQuestion(session.question || 'Summarize the search results and answer the question.');
+    return answerQuestion(
+      session.question || 'Summarize the search results and answer the question.',
+      { skipSearch: true },
+    );
   }
   if (!asks[id]) return { ok: false, error: `unknown action ${id}` };
   return answerQuestion(asks[id]);
@@ -1321,6 +1334,9 @@ function loadSessionById(id) {
     if (Array.isArray(payload.insights)) session.insights = payload.insights;
     if (payload.insight) session.insight = payload.insight;
     if (typeof payload.answer === 'string') session.answer = payload.answer;
+    // Never mix notes/action items from the previous session into a resumed one.
+    session.notes = typeof payload.notes === 'string' ? payload.notes : '';
+    session.actionItems = Array.isArray(payload.actionItems) ? payload.actionItems : [];
     if (payload.profile) session.profile = { ...session.profile, ...payload.profile };
     if (typeof payload.elapsedSeconds === 'number') session.elapsedSeconds = payload.elapsedSeconds;
     session.context.reset();
@@ -1348,6 +1364,9 @@ function loadSession() {
     if (Array.isArray(payload.insights)) session.insights = payload.insights;
     if (payload.insight) session.insight = payload.insight;
     if (typeof payload.answer === 'string') session.answer = payload.answer;
+    // Never mix notes/action items from the previous session into a resumed one.
+    session.notes = typeof payload.notes === 'string' ? payload.notes : '';
+    session.actionItems = Array.isArray(payload.actionItems) ? payload.actionItems : [];
     if (payload.profile) session.profile = { ...session.profile, ...payload.profile };
     if (typeof payload.elapsedSeconds === 'number') session.elapsedSeconds = payload.elapsedSeconds;
     session.context.reset();
@@ -1414,7 +1433,7 @@ function exportNotes() {
 async function generateSummary() {
   const transcript = session.context.recentTranscriptText() || session.transcript.entries.map((e) => `${e.label}: ${e.text}`).join(' ');
   if (!transcript) return { ok: false, error: 'no transcript' };
-  const system = promptLib.systemPrompt(session.profile);
+  const system = promptLib.systemPrompt(session.profile) + outputLanguageInstruction();
   const userPrompt = `Summarize this meeting in 5-8 short bullets: decisions, action items with owners, open questions, and key risks. Use only the transcript.\n\nTRANSCRIPT:\n${transcript}`;
   try {
     const text = await callLLM(`${system}\n\n${userPrompt}`);
@@ -1434,7 +1453,7 @@ async function generateSummary() {
 async function generateActionItems() {
   const transcript = session.context.recentTranscriptText() || session.transcript.entries.map((e) => `${e.label}: ${e.text}`).join(' ');
   if (!transcript) return { ok: false, error: 'no transcript' };
-  const system = promptLib.systemPrompt(session.profile);
+  const system = promptLib.systemPrompt(session.profile) + outputLanguageInstruction();
   const userPrompt = `Extract action items from this meeting. Return ONLY a JSON array of objects with keys: owner, action, due (or null). No markdown.\n\nTRANSCRIPT:\n${transcript}`;
   const insightsLib = require('./lib/insights');
   try {
