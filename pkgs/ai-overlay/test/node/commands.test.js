@@ -31,7 +31,9 @@ test('commands: aliases resolve', () => {
   assert.equal(commands.parseCommandLine('listen').cmd, COMMANDS.TOGGLE_LISTENING);
   assert.equal(commands.parseCommandLine('screenshot').cmd, COMMANDS.CAPTURE);
   assert.equal(commands.parseCommandLine('collapse').cmd, COMMANDS.TOGGLE_PILL);
-  assert.equal(commands.parseCommandLine('answer').cmd, COMMANDS.TOGGLE_STEALTH);
+  assert.equal(commands.parseCommandLine('answer').cmd, COMMANDS.ASK);
+  assert.equal(commands.parseCommandLine('quit').cmd, COMMANDS.QUIT);
+  assert.equal(commands.parseCommandLine('clear-context').cmd, COMMANDS.CLEAR_CONTEXT);
 });
 
 test('commands: unknown commands are rejected', () => {

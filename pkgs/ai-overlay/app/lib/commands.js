@@ -25,6 +25,8 @@ const COMMANDS = Object.freeze({
   TRANSCRIPT: 'transcript',
   STATE: 'state',
   GALLERY: 'gallery',
+  QUIT: 'quit',
+  CLEAR_CONTEXT: 'clear-context',
 });
 
 const COMMAND_LIST = Object.freeze(Object.values(COMMANDS));
@@ -36,7 +38,7 @@ const ALIASES = Object.freeze({
   visible: COMMANDS.TOGGLE_VISIBILITY,
   visibility: COMMANDS.TOGGLE_VISIBILITY,
   stealth: COMMANDS.TOGGLE_STEALTH,
-  answer: COMMANDS.TOGGLE_STEALTH,
+  answer: COMMANDS.ASK,
   pill: COMMANDS.TOGGLE_PILL,
   collapse: COMMANDS.TOGGLE_PILL,
   screenshot: COMMANDS.CAPTURE,

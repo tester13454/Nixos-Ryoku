@@ -14,7 +14,7 @@
 const DEFAULTS = Object.freeze({
   geminiModel: 'gemini-2.0-flash',
   llamaCppUrl: 'http://127.0.0.1:8080',
-  llamaCppModel: 'saluki',
+  llamaCppModel: 'gemma4-e2b',
   ollamaUrl: 'http://127.0.0.1:11434',
   ollamaModel: 'llama3.2',
   ollamaVisionModel: 'llava',
@@ -58,6 +58,7 @@ function selectProvider(env = {}) {
   return {
     name: 'ollama',
     model: envOrDefault(env, 'OLLAMA_MODEL', DEFAULTS.ollamaModel),
+    visionModel: envOrDefault(env, 'OLLAMA_VISION_MODEL', DEFAULTS.ollamaVisionModel),
     baseUrl: trimTrailingSlash(envOrDefault(env, 'OLLAMA_URL', DEFAULTS.ollamaUrl)),
     key: null,
   };
@@ -101,7 +102,7 @@ function buildOllamaBody(prompt, images = null, model = DEFAULTS.ollamaModel) {
 
 function buildOllamaRequest(provider, prompt, images = null) {
   const model = images && images.length
-    ? envOrDefault({ OLLAMA_VISION_MODEL: DEFAULTS.ollamaVisionModel }, 'OLLAMA_VISION_MODEL', provider.model)
+    ? (provider.visionModel || DEFAULTS.ollamaVisionModel)
     : provider.model;
   return {
     provider: 'ollama',
@@ -119,7 +120,18 @@ function buildLlamaCppBody(prompt, images = null, model = DEFAULTS.llamaCppModel
         image_url: { url: image.startsWith('data:') ? image : `data:image/png;base64,${image}` },
       })))
     : String(prompt);
-  return { model, messages: [{ role: 'user', content }], stream: false };
+  // A 2B model rambles and ignores multi-part instructions when decoding is
+  // left unconstrained; short deterministic generation keeps answers scannable.
+  return {
+    model,
+    messages: [{ role: 'user', content }],
+    stream: false,
+    temperature: 0.2,
+    max_tokens: 256,
+    // Gemma 4 E2B is a thinking model: without this it can spend the whole
+    // token budget on reasoning and return an empty answer.
+    chat_template_kwargs: { enable_thinking: false },
+  };
 }
 
 function buildLlamaCppRequest(provider, prompt, images = null) {
@@ -147,24 +159,26 @@ function buildRequest(provider, prompt, images = null) {
  */
 function extractText(payload) {
   if (!payload || typeof payload !== 'object') return '';
+  const text = [];
   if (Array.isArray(payload.candidates) && payload.candidates.length) {
     const parts = payload.candidates[0]?.content?.parts;
     if (Array.isArray(parts)) {
-      return parts
-        .map((part) => (part && typeof part.text === 'string' ? part.text : ''))
-        .join('')
-        .trim();
+      text.push(parts.map((part) => (part && typeof part.text === 'string' ? part.text : '')).join(''));
     }
   }
   if (Array.isArray(payload.choices) && payload.choices.length) {
     const msg = payload.choices[0]?.message;
-    if (msg && typeof msg.content === 'string') return msg.content.trim();
-    if (typeof payload.choices[0]?.text === 'string') return payload.choices[0].text.trim();
+    if (msg && typeof msg.content === 'string') text.push(msg.content);
+    if (typeof payload.choices[0]?.text === 'string') text.push(payload.choices[0].text);
   }
-  if (payload.message && typeof payload.message.content === 'string') {
-    return payload.message.content.trim();
-  }
-  if (typeof payload.response === 'string') return payload.response.trim();
+  if (payload.message && typeof payload.message.content === 'string') text.push(payload.message.content);
+  if (typeof payload.response === 'string') text.push(payload.response);
+  const answer = text.join('').trim();
+  if (answer) return answer;
+  // Thinking models may put their answer in reasoning_content when the token
+  // budget runs out mid-thought; use it rather than returning a silent empty answer.
+  const msg = payload.choices && payload.choices[0] && payload.choices[0].message;
+  if (msg && typeof msg.reasoning_content === 'string') return msg.reasoning_content.trim();
   return '';
 }
 

@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self' file:; img-src 'self' file: data:;" />
+    <title>ai-overlay — Activity</title>
+    <link rel="stylesheet" href="styles.css" />
+    <link rel="stylesheet" href="dashboard.css" />
+  </head>
+  <body class="dash-body">
+    <main class="dash-shell" id="dash">
+      <header class="dash-head">
+        <div class="dash-brand">
+          <span class="dash-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 5.5h16v11H4z" /><path d="M8 20.5h8M12 16.5v4" /><path d="M7 9h6M7 12.5h10" />
+            </svg>
+          </span>
+          <span class="dash-title">Activity</span>
+          <span class="dash-count" id="dash-count">—</span>
+        </div>
+        <div class="dash-head-actions">
+          <label class="search-wrap">
+            <svg class="search" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true">
+              <circle cx="11" cy="11" r="6.5" /><path d="m20 20-3.6-3.6" />
+            </svg>
+            <input id="search" type="search" placeholder="Search sessions…" autocomplete="off" spellcheck="false" aria-label="Search sessions" />
+          </label>
+          <button class="icon-btn" id="refresh" type="button" title="Refresh sessions" aria-label="Refresh sessions">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M20 11a8 8 0 1 0-2.3 6" /><path d="M20 5v6h-6" />
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <div class="dash-columns">
+        <section class="session-pane" aria-label="Saved sessions">
+          <div class="pane-label">Sessions</div>
+          <div class="session-list" id="session-list"></div>
+        </section>
+
+        <section class="detail-pane" id="detail-pane" aria-label="Session detail">
+          <div class="detail-host" id="detail"></div>
+        </section>
+      </div>
+
+      <footer class="dash-foot">
+        <span class="foot-hint">Ctrl/⌘ + ↵ sends · Esc clears search</span>
+        <span class="foot-hint" id="status"></span>
+      </footer>
+    </main>
+
+    <div class="toast dash-toast" id="toast" role="status" aria-live="polite"></div>
+
+    <script src="dashboard.js"></script>
+  </body>
+</html>

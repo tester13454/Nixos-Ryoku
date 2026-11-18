@@ -894,6 +894,7 @@ button.chip:hover {
 }
 
 .pill {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 7px;
@@ -905,7 +906,9 @@ button.chip:hover {
   box-shadow: var(--shadow-pill), inset 0 1px 0 rgba(255, 255, 255, 0.07);
   backdrop-filter: blur(24px) saturate(130%);
   -webkit-backdrop-filter: blur(24px) saturate(130%);
-  -webkit-app-region: drag;
+  /* dragging is handled in JS via pointer events -> windowDrag IPC */
+  -webkit-app-region: no-drag;
+  touch-action: none;
 }
 
 .pill button,
@@ -1589,3 +1592,227 @@ body.mock {
 .tone-badge.tone-positive { color: #7dd3a8; }
 .tone-badge.tone-concerned { color: #f0a0a0; }
 .tone-badge.tone-neutral { color: var(--text-label); }
+
+/* ==================================================================
+ * CLUELY PARITY — settings, sources, nav views, pill drag/close
+ * ================================================================== */
+
+/* back affordance for the secondary views */
+.back-btn {
+  flex: 0 0 auto;
+  align-self: flex-start;
+}
+
+/* ---------------- sources under the answer ---------------- */
+
+.sources {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  border-top: 1px solid var(--line);
+  padding-top: 6px;
+}
+
+.sources-title {
+  font-size: 11px;
+  color: var(--text-faint);
+  margin-right: 2px;
+}
+
+.source-link {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  text-decoration: none;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-line);
+  border-radius: 999px;
+  padding: 2px 8px;
+}
+
+.source-link:hover {
+  background: rgba(59, 130, 246, 0.24);
+}
+
+/* ---------------- transcript actions ---------------- */
+
+.tr-actions {
+  flex: 0 0 auto;
+  display: flex;
+  justify-content: flex-end;
+}
+
+/* ---------------- settings ---------------- */
+
+.settings-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding-right: 2px;
+}
+
+.settings-list::-webkit-scrollbar {
+  width: 5px;
+}
+
+.settings-list::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+}
+
+.settings-section-title {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-label);
+  margin-top: 4px;
+}
+
+.settings-section-title:first-child {
+  margin-top: 0;
+}
+
+.settings-hint {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-faint);
+}
+
+.settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.settings-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.settings-field label {
+  font-size: 11px;
+  color: var(--text-label);
+}
+
+.settings-input,
+.settings-select {
+  width: 100%;
+  min-height: 27px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text);
+  font-size: 11.5px;
+  padding: 5px 8px;
+  outline: none;
+}
+
+.settings-input:focus,
+.settings-select:focus {
+  border-color: var(--accent-line);
+}
+
+.settings-textarea {
+  min-height: 52px;
+  resize: vertical;
+}
+
+.settings-select {
+  color-scheme: dark;
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.sc-input {
+  width: 116px;
+  text-align: right;
+  font-family: var(--mono);
+}
+
+.shortcuts-box {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.action-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+/* toggle chips gain a clear on/off state in settings */
+.switch-chip.on {
+  background: var(--accent);
+  color: #fff;
+}
+
+.switch-chip.off {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-label);
+}
+
+.switch-chip.off:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+/* ---------------- pill: hover close + dashed capture-hidden ---------------- */
+
+.pill .pill-close {
+  position: absolute;
+  top: 50%;
+  right: -7px;
+  width: 20px;
+  height: 20px;
+  transform: translateY(-50%) scale(0.85);
+  border-radius: 50%;
+  background: var(--menu);
+  border: 1px solid var(--line-strong);
+  color: var(--text-label);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 140ms ease, transform 140ms ease, color 140ms ease;
+}
+
+.pill:hover .pill-close,
+.pill:focus-within .pill-close {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateY(-50%) scale(1);
+}
+
+.pill .pill-close:hover {
+  color: var(--text);
+}
+
+.pill .pill-close svg {
+  width: 12px;
+  height: 12px;
+}
+
+/* outline does not affect layout, so the pill never shifts */
+.pill.capture-hidden {
+  outline: 1px dashed var(--accent-line);
+  outline-offset: 3px;
+}
+
+.mini-row.capture-hidden {
+  outline: 1px dashed var(--accent-line);
+  outline-offset: 4px;
+  border-radius: var(--radius-md);
+}

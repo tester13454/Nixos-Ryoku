@@ -41,6 +41,7 @@ const ICONS = {
   eye: '<path d="M2.5 12S6 6.5 12 6.5 21.5 12 21.5 12 18 17.5 12 17.5 2.5 12 2.5 12Z" /><circle cx="12" cy="12" r="2.6" />',
   eyeOff: '<path d="M4 4l16 16" /><path d="M9.9 5.2A10.6 10.6 0 0 1 12 5c6 0 9.5 7 9.5 7a17 17 0 0 1-3 3.7" /><path d="M6.3 7.4A16.7 16.7 0 0 0 2.5 12s3.5 7 9.5 7a9.9 9.9 0 0 0 4.2-.9" />',
   chevronDown: '<path d="m5 9 7 7 7-7" />',
+  close: '<path d="M6 6l12 12M18 6 6 18" />',
 };
 
 function grip() {
@@ -128,6 +129,48 @@ function chevron() {
   }, svg(ICONS.chevronDown, 13));
 }
 
+function closeButton() {
+  return h('button', {
+    class: 'pill-close',
+    type: 'button',
+    title: 'Hide the overlay',
+    'aria-label': 'Hide the overlay',
+    onclick: () => ovl.hideOverlay(),
+  }, svg(ICONS.close, 12));
+}
+
+/** Move the pill window by the pointer's delta while dragging. */
+function attachDrag(node) {
+  let dragging = false;
+  let lastX = 0;
+  let lastY = 0;
+  node.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0 || event.target.closest('button')) return;
+    dragging = true;
+    lastX = event.clientX;
+    lastY = event.clientY;
+    node.setPointerCapture(event.pointerId);
+  });
+  node.addEventListener('pointermove', (event) => {
+    if (!dragging) return;
+    const dx = event.clientX - lastX;
+    const dy = event.clientY - lastY;
+    if (dx === 0 && dy === 0) return;
+    lastX = event.clientX;
+    lastY = event.clientY;
+    ovl.windowDrag?.(dx, dy);
+  });
+  const end = (event) => {
+    if (!dragging) return;
+    dragging = false;
+    if (node.hasPointerCapture && node.hasPointerCapture(event.pointerId)) {
+      node.releasePointerCapture(event.pointerId);
+    }
+  };
+  node.addEventListener('pointerup', end);
+  node.addEventListener('pointercancel', end);
+}
+
 function renderMinimized(model) {
   const timer = h('div', { class: 'mini-group' },
     h('button', {
@@ -151,7 +194,9 @@ function renderMinimized(model) {
     h('span', { text: model.capture.label })),
     h('span', { class: 'mini-caption', text: model.captions.capture }));
 
-  host.replaceChildren(h('div', { class: 'mini-row' }, timer, capture));
+  host.replaceChildren(h('div', {
+    class: `mini-row${current && current.captureHidden ? ' capture-hidden' : ''}`,
+  }, timer, capture));
 }
 
 function render(payload) {
@@ -173,8 +218,13 @@ function render(payload) {
   if (model.end && model.end.visible) children.push(endChip());
   if (model.capture.visible) children.push(captureControl(model));
   if (model.chevron && model.chevron.visible) children.push(chevron());
+  children.push(closeButton());
 
-  host.replaceChildren(h('div', { class: 'pill' }, ...children));
+  const root = h('div', {
+    class: `pill${payload.captureHidden ? ' capture-hidden' : ''}`,
+  }, ...children);
+  attachDrag(root);
+  host.replaceChildren(root);
 }
 
 /* ----------------------------- boot ----------------------------- */

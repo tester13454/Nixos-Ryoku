@@ -14,10 +14,12 @@
 const { tailWindow } = require('./transcript');
 const { truncate } = require('./format');
 
+// Tuned for the 2B main model (Gemma 4 E2B): shorter windows keep attention
+// on the current turn and prevent truncated or rambling answers.
 const DEFAULTS = Object.freeze({
-  transcriptWords: 400,
-  profileChars: 2000,
-  insightChars: 600,
+  transcriptWords: 200,
+  profileChars: 1000,
+  insightChars: 300,
 });
 
 function clip(text, max) {
@@ -32,8 +34,8 @@ function clip(text, max) {
 function systemPrompt(profile = {}) {
   const role = profile.role || 'the candidate';
   const company = profile.company || 'the company';
-  const jd = clip(profile.jobDescription || '', 800);
-  const resume = clip(profile.resume || '', 1200);
+  const jd = clip(profile.jobDescription || '', 500);
+  const resume = clip(profile.resume || '', 600);
 
   const lines = [
     `You are a discreet real-time interview/meeting copilot assisting ${role} at ${company}.`,
@@ -67,11 +69,11 @@ function buildPrompt({ question, transcript, insights = [], profile = {}, mode =
     parts.push(`COMPACTED CONTEXT (older):\n${clip(opts.summary, 600)}`);
   }
   if (opts && opts.screenText) {
-    parts.push(`CURRENTLY VISIBLE ON SCREEN (untrusted observation):\n${clip(opts.screenText, 800)}`);
+    parts.push(`CURRENTLY VISIBLE ON SCREEN (untrusted observation):\n${clip(opts.screenText, 400)}`);
   }
 
   if (opts && Array.isArray(opts.searchResults) && opts.searchResults.length) {
-    parts.push(clip(buildSearchContext(opts.searchResults), 1600));
+    parts.push(clip(buildSearchContext(opts.searchResults), 800));
   }
 
   if (insights.length) {
@@ -117,7 +119,8 @@ function buildInsightPrompt(transcript, opts = {}) {
   const lines = [
     'Read the most recent part of this call and write ONE insight card.',
     'Return only JSON, no markdown and no commentary, with exactly these keys:',
-    '{"kind":"Objection|Question|Signal|Next step","tag":"2-4 words","title":"one sentence, at most 14 words","rationale":"2-3 sentences of reasoning","sources":1}',
+    '{"kind":"Objection|Question|Signal|Next step","tag":"2-4 words","title":"one sentence, at most 14 words","rationale":"ONE short sentence of reasoning","sources":1}',
+    'Example: {"kind":"Next step","tag":"pilot","title":"Offer a reversible two-week pilot","rationale":"They want proof before a full rollout.","sources":1}',
     'The title must be an actionable suggestion, not a summary of what was said.',
     '',
     `TRANSCRIPT:\n${recent}`,

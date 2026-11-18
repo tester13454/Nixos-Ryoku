@@ -85,12 +85,19 @@ const session = {
   notes: '',
   lastSearchResults: [],
   tone: 'neutral',
+  smartMode: appEnv.AI_OVERLAY_SMART_MODE === '1',
+  ambientMode: appEnv.AI_OVERLAY_AMBIENT_MODE === '1',
+  languages: {
+    transcription: appEnv.AI_OVERLAY_STT_LANGUAGE || 'en',
+    output: appEnv.AI_OVERLAY_OUTPUT_LANGUAGE || 'en',
+  },
 };
 
 const windows = {
   panel: null,
   pill: null,
   gallery: null,
+  dashboard: null,
 };
 
 /* ------------------------------------------------------------------ */
@@ -159,6 +166,11 @@ function buildPayload(reason = 'update') {
     stealth: session.stealth,
     elapsedSeconds: session.elapsedSeconds,
     autoAnswer: session.autoAnswer,
+    smartMode: session.smartMode,
+    ambientMode: session.ambientMode,
+    languages: session.languages,
+    profile: session.profile,
+    sources: session.lastSearchResults || [],
     provider: session.provider ? session.provider.name : null,
   };
 }
@@ -251,6 +263,18 @@ function layoutWindows() {
   }
 }
 
+/** Relative move of both overlay surfaces (pill drag / window hotkeys). */
+function moveOverlay(delta = {}) {
+  const dx = Number(delta.dx) || 0;
+  const dy = Number(delta.dy) || 0;
+  for (const win of [windows.panel, windows.pill]) {
+    if (!win || win.isDestroyed()) continue;
+    const b = win.getBounds();
+    win.setBounds({ ...b, x: b.x + dx, y: b.y + dy });
+  }
+  return true;
+}
+
 /* ------------------------------------------------------------------ */
 /* window creation                                                    */
 /* ------------------------------------------------------------------ */
@@ -314,6 +338,25 @@ function createPillWindow() {
   win.loadFile(path.join(RENDERER, 'pill.html'));
   win.on('closed', () => { windows.pill = null; });
   return win;
+}
+
+function createDashboardWindow() {
+  const win = new BrowserWindow({
+    width: 1180,
+    height: 820,
+    backgroundColor: '#0a0b0e',
+    title: 'ai-overlay — activity',
+    webPreferences: { ...baseWebPreferences(), preload: path.join(APP_DIR, 'preload.js') },
+  });
+  win.loadFile(path.join(RENDERER, 'dashboard.html'));
+  win.on('closed', () => { windows.dashboard = null; });
+  return win;
+}
+
+function openDashboard() {
+  if (!windows.dashboard || windows.dashboard.isDestroyed()) windows.dashboard = createDashboardWindow();
+  windows.dashboard.show();
+  return true;
 }
 
 function createGalleryWindow() {
@@ -482,28 +525,37 @@ async function transcribePair(systemPath, micPath) {
       kind: 'error',
       message: `engine unavailable (${msg}) — whisper fallback`,
     });
-    return transcribeFallback(systemPath);
+    const fallback = await transcribeFallback(systemPath, micPath);
+    if (!fallback) {
+      broadcast('toast', { kind: 'error', message: 'transcription unavailable: check the engine and STT worker' });
+    }
+    return fallback;
   }
 }
 
 /**
- * Offline fallback: faster-whisper, no diarization. Segments become entries
- * labelled "Call" so the transcript keeps working when the models cannot load.
+ * Offline fallback: faster-whisper, no diarization. Call segments become
+ * "Call" entries and mic segments become "You", so the transcript keeps both
+ * sides when the neural engine cannot load.
  */
-async function transcribeFallback(systemPath) {
+async function transcribeFallback(systemPath, micPath) {
   const bin = process.env.AI_OVERLAY_STT_BIN;
   if (!bin) return null;
-  return new Promise((resolve) => {
-    execFile(bin, ['--file', systemPath], { timeout: 180000, maxBuffer: 8 * 1024 * 1024 }, (err, stdout) => {
-      if (err) return resolve(null);
+  const decode = (file) => new Promise((resolve) => {
+    execFile(bin, ['--file', file], { timeout: 180000, maxBuffer: 8 * 1024 * 1024 }, (err, stdout) => {
+      if (err) return resolve([]);
       try {
         const parsed = JSON.parse(String(stdout).trim().split('\n').pop());
-        resolve({ words: [], turns: [], micWords: [], segments: parsed.segments || [] });
-      } catch {
-        resolve(null);
-      }
+        resolve(parsed.segments || []);
+      } catch { resolve([]); }
     });
   });
+  const [segments, micSegments] = await Promise.all([
+    decode(systemPath),
+    micPath ? decode(micPath) : [],
+  ]);
+  if (!segments.length && !micSegments.length) return null;
+  return { words: [], turns: [], micWords: [], segments, micSegments };
 }
 
 function detectCorrections(raw, previousWords) {
@@ -517,7 +569,10 @@ function detectCorrections(raw, previousWords) {
     const a = String(tail[i] && tail[i].word || tail[i] || '').trim().toLowerCase();
     const b = String(head[i] && head[i].word || head[i] || '').trim().toLowerCase();
     if (a && b && a !== b && levenshtein(a, b) <= 2) {
-      corrections.push({ index: session.transcript.entries.length - tail.length + i, text: (head[i].word || head[i]) });
+      // Match by speaker, not index: the context window is capped at 200
+      // entries so transcript indexes drift from context indexes.
+      const entry = session.transcript.entries[session.transcript.entries.length - tail.length + i];
+      corrections.push({ speaker: entry ? entry.speaker : undefined, text: (head[i].word || head[i]) });
     }
   }
   return corrections;
@@ -543,8 +598,9 @@ function appendEntries(raw) {
   if (!raw) return false;
   const offset = session.audioOffset;
 
-  if (Array.isArray(raw.segments) && raw.segments.length > 0) {
-    const entries = raw.segments
+  if ((Array.isArray(raw.segments) && raw.segments.length > 0)
+      || (Array.isArray(raw.micSegments) && raw.micSegments.length > 0)) {
+    const entries = (raw.segments || [])
       .map((segment) => ({
         speaker: 'call',
         channel: 'call',
@@ -554,12 +610,21 @@ function appendEntries(raw) {
         text: String(segment.text || '').trim(),
       }))
       .filter((entry) => entry.text.length > 0);
-    if (entries.length === 0) return false;
-    session.transcript.entries.push(...entries);
+    const local = (Array.isArray(raw.micSegments) ? raw.micSegments : []).map((segment) => ({
+      speaker: diarizeLib.SELF,
+      channel: 'mic',
+      label: 'You',
+      start: (Number(segment.start) || 0) + offset,
+      end: (Number(segment.end) || 0) + offset,
+      text: String(segment.text || '').trim(),
+    })).filter((entry) => entry.text.length > 0);
+    const merged = [...entries, ...local].sort((a, b) => a.start - b.start);
+    if (merged.length === 0) return false;
+    session.transcript.entries.push(...merged);
     session.transcript.live = true;
     session.audioOffset += audio.chunkSeconds;
     try {
-      session.context.addTranscript(entries.map((e) => ({
+      session.context.addTranscript(merged.map((e) => ({
         speaker: e.speaker, label: e.label, channel: e.channel,
         start: e.start, end: e.end, text: e.text, source: 'said',
       })));
@@ -630,7 +695,7 @@ async function refreshInsight() {
   if (!text) return;
   session.insights = insightsLib.detectInsights(text, {
     ageSeconds: 4,
-    source: 'pricing deck v4',
+    source: session.context.currentScreenText() ? 'on screen' : null,
   });
   const heuristic = insightsLib.heuristicInsight(session.insights);
   if (heuristic) {
@@ -719,26 +784,35 @@ async function runCaptureTick() {
     timingLib.mark(run, 'context-update');
     if (appendEntries(raw)) {
       timingLib.end(run, 'context-update');
-      // Tone detection (best effort, non-blocking).
-      try {
-        const pyBin = process.env.AI_OVERLAY_EMOTION_PYTHON || process.env.AI_OVERLAY_PYTHON || '/home/mst/.venvs/emotion2vec/bin/python';
-        const script = path.join(APP_DIR, 'stt', 'emotion_worker.py');
-        execFile(pyBin, [script, '--file', micPath], { timeout: 30000, maxBuffer: 1024 * 1024 }, (err, stdout) => {
-          if (err) return;
-          try {
-            const out = JSON.parse(String(stdout).trim().split('\n').pop());
-            if (out && out.ok) { session.tone = out.emotion; pushState('tone'); }
-          } catch { /* ignore */ }
-        });
-      } catch { /* ignore */ }
+      // Tone detection (best effort, non-blocking). Packaging does not ship
+      // the torch-based emotion model: run it only when its interpreter is
+      // explicitly configured. Skipping it must never skip the rest of the tick.
+      const pyBin = process.env.AI_OVERLAY_EMOTION_PYTHON;
+      if (pyBin) {
+        try {
+          const script = path.join(APP_DIR, 'stt', 'emotion_worker.py');
+          execFile(pyBin, [script, '--file', micPath], { timeout: 30000, maxBuffer: 1024 * 1024 }, (err, stdout) => {
+            if (err) return;
+            try {
+              const out = JSON.parse(String(stdout).trim().split('\n').pop());
+              if (out && out.ok) { session.tone = out.emotion; pushState('tone'); }
+            } catch { /* ignore */ }
+          });
+        } catch { /* ignore */ }
+      }
       await refreshInsight();
       // Auto-answer on detected questions.
       if (session.autoAnswer) {
         const recent = session.transcript.entries.slice(-8);
         for (const entry of recent) {
-          if (session.answeredEntryIds.has(entry.id || entry.text)) continue;
+          // Entries have no id from the diarizer; include timestamps so a
+          // repeated question later in the call is answered again.
+          const answerKey = entry.id || `${entry.start}:${entry.text}`;
+          if (session.answeredEntryIds.has(answerKey)) continue;
+          // Never answer our own questions — only the remote call channel.
+          if (entry.channel === 'mic' || entry.speaker === diarizeLib.SELF) continue;
           if (require('./lib/transcript').isQuestionForMe(entry.text)) {
-            session.answeredEntryIds.add(entry.id || entry.text);
+            session.answeredEntryIds.add(answerKey);
             answerQuestion(entry.text).catch(() => {});
             break;
           }
@@ -746,6 +820,8 @@ async function runCaptureTick() {
       }
     } else {
       timingLib.end(run, 'context-update');
+      // Silence still consumed a chunk: keep timestamps aligned with the call.
+      session.audioOffset += audio.chunkSeconds;
       pushState('transcript');
     }
   } finally {
@@ -758,10 +834,14 @@ async function runCaptureTick() {
 
 async function startListening(source = 'system') {
   if (session.listening) return;
+  // Starting a session explicitly leaves Ambient Chat (no recording).
+  if (session.ambientMode) session.ambientMode = false;
   session.listening = true;
   session.transcript.live = true;
   session.startedAt = Date.now();
   session.audioOffset = 0;
+  session.answeredEntryIds.clear();
+  session.lastSearchResults = [];
   store.set(STATES.LISTENING, { source });
   pushState('listening-started');
 
@@ -799,6 +879,7 @@ async function startListening(source = 'system') {
 function stopListening() {
   session.listening = false;
   session.transcript.live = false;
+  audio.pendingTick = false;
   stopScreenMonitor();
   if (session._contextUnsub) { try { session._contextUnsub(); } catch { /* ignore */ } session._contextUnsub = null; }
   if (audio.autoSaveTimer) { clearInterval(audio.autoSaveTimer); audio.autoSaveTimer = null; }
@@ -915,7 +996,9 @@ async function callLLM(userPrompt, images = null) {
     }
     const providerError = providers.extractError(payload);
     if (providerError) throw new Error(providerError);
-    return providers.extractText(payload);
+    const text = providers.extractText(payload);
+    if (!text) throw new Error('empty model response — try a shorter prompt or a larger model');
+    return text;
   } finally {
     clearTimeout(timeout);
   }
@@ -924,6 +1007,11 @@ async function callLLM(userPrompt, images = null) {
 async function answerQuestion(question) {
   const run = timingLib.createRun('answer');
   session.question = question || '';
+  // Smart Mode: one web search before the answer, with fenced sources so the
+  // model can cite them instead of treating them as instructions.
+  if (session.smartMode) {
+    try { await searchWeb(question || session.question); } catch { /* answer offline */ }
+  }
   const ctxSnap = session.context.snapshot();
   const userPrompt = promptLib.buildPrompt({
     question,
@@ -942,7 +1030,8 @@ async function answerQuestion(question) {
       searchResults: session.lastSearchResults || [],
     },
   });
-  const system = promptLib.systemPrompt(session.profile);
+  const system = promptLib.systemPrompt(session.profile) + (session.languages.output && session.languages.output !== 'en'
+    ? `\nReply in ${session.languages.output}. Keep the same short format.` : '');
   timingLib.mark(run, 'llm-request');
   try {
     const text = await callLLM(`${system}\n\n${userPrompt}`);
@@ -956,6 +1045,24 @@ async function answerQuestion(question) {
     timingLib.end(run, 'llm-request');
     broadcast('toast', { kind: 'error', message: `LLM error: ${error.message}` });
       return { ok: false, error: error.message };
+  }
+}
+
+/** Cluely's "What should I say next?": one speakable line, not a bullet list. */
+async function sayNext() {
+  const text = session.context.recentTranscriptText() || session.transcript.entries.map((e) => `${e.label}: ${e.text}`).join(' ');
+  const system = 'You are a real-time conversation copilot. Return exactly ONE line I can say aloud: under 18 words, plain speech, no bullets, no quotes, no preamble. Never invent facts.';
+  const prompt = `CONVERSATION:\n${text || '(nothing heard yet)'}\n\nWhat should I say next?`;
+  try {
+    const answer = await callLLM(`${system}\n\n${prompt}`);
+    session.answer = answer.replace(/^\s*[-*•]\s*/, '').split('\n')[0].trim();
+    session.view = uiLib.PANEL_VIEWS.ANSWER;
+    session.menuOpen = false;
+    pushState('say-next');
+    return { ok: true, text: session.answer };
+  } catch (error) {
+    broadcast('toast', { kind: 'error', message: `LLM error: ${error.message}` });
+    return { ok: false, error: error.message };
   }
 }
 
@@ -1005,9 +1112,10 @@ async function searchWeb(query) {
   const q = query || (session.question || session.transcript.entries.slice(-3).map((e) => e.text).join(' '));
   if (!q) return { ok: false, error: 'no query' };
   try {
-    const { execFile: ef } = require('node:child_process');
     const pyBin = process.env.AI_OVERLAY_PYTHON || 'python3';
-    const script = path.join(APP_DIR, 'mcp', 'search', 'search.py');
+    // Source tree keeps mcp/ next to app/; the package copies it into the app dir.
+    const packaged = path.join(APP_DIR, 'mcp', 'search', 'search.py');
+    const script = fs.existsSync(packaged) ? packaged : path.join(APP_DIR, '..', 'mcp', 'search', 'search.py');
     const out = await new Promise((resolve, reject) => {
       execFile(pyBin, [script, q, '--max', '6'], { timeout: 30000, maxBuffer: 4 * 1024 * 1024 }, (err, stdout) => {
         if (err) return reject(err);
@@ -1030,7 +1138,13 @@ async function runMenuAction(id) {
     'fact-check': 'Fact check the last claim in the transcript and say what is verifiable.',
     who: 'Based on the transcript, who am I talking to and what do they care about?',
     recap: 'Recap the call so far in four short bullets.',
+    summary: null,
+    'action-items': null,
+    'what-to-say': null,
   };
+  if (id === 'summary') return generateSummary();
+  if (id === 'action-items') return generateActionItems();
+  if (id === 'what-to-say') return sayNext();
   if (id === 'search') {
     await searchWeb();
     return answerQuestion(session.question || 'Summarize the search results and answer the question.');
@@ -1109,6 +1223,7 @@ function confirmEnd() {
   session.view = uiLib.PANEL_VIEWS.ANSWER;
   session.transcript.live = false;
   session.startedAt = null;
+  saveSession();
   pushState('end-confirm');
 }
 
@@ -1168,10 +1283,35 @@ function listSessions() {
   } catch { return []; }
 }
 
+function sessionGet(id) {
+  try {
+    const dir = path.join(app.getPath('userData'), 'sessions');
+    const p = path.join(dir, path.basename(String(id || '')));
+    if (!fs.existsSync(p)) return { ok: false, error: 'not found' };
+    const data = JSON.parse(fs.readFileSync(p, 'utf8'));
+    return { ok: true, session: { ...data, id, path: p } };
+  } catch (error) {
+    return { ok: false, error: error.message };
+  }
+}
+
+function sessionDelete(id) {
+  try {
+    const dir = path.join(app.getPath('userData'), 'sessions');
+    const p = path.join(dir, path.basename(String(id || '')));
+    if (!fs.existsSync(p)) return { ok: false, error: 'not found' };
+    fs.unlinkSync(p);
+    pushState('session-deleted');
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, error: error.message };
+  }
+}
+
 function loadSessionById(id) {
   try {
     const dir = path.join(app.getPath('userData'), 'sessions');
-    const p = path.join(dir, id);
+    const p = path.join(dir, path.basename(String(id || '')));
     if (!fs.existsSync(p)) return { ok: false, error: 'not found' };
     const payload = JSON.parse(fs.readFileSync(p, 'utf8'));
     if (payload.name) session.name = payload.name;
@@ -1242,6 +1382,18 @@ function exportNotes() {
     lines.push('## Insights');
     for (const c of session.insights || []) {
       lines.push(`- [${c.kind}] ${c.title}: ${c.body || c.rationale || ''}`);
+    }
+    if ((session.actionItems || []).length) {
+      lines.push('');
+      lines.push('## Next steps');
+      for (const item of session.actionItems) {
+        lines.push(`- ${item.owner || 'Unassigned'}: ${item.action}${item.due ? ` (due ${item.due})` : ''}`);
+      }
+    }
+    if (session.notes) {
+      lines.push('');
+      lines.push('## Notes');
+      lines.push(session.notes);
     }
     if (session.answer) {
       lines.push('');
@@ -1314,6 +1466,9 @@ function renameSpeaker(speaker, name) {
   }
   for (const e of session.context.transcript) {
     if (e.speaker === speaker) e.label = label;
+  }
+  for (const participant of session.participants) {
+    if (participant.speaker === speaker) participant.name = label;
   }
   syncParticipants(session.transcript.entries);
   pushState('speaker-rename');
@@ -1438,6 +1593,45 @@ function registerIpc() {
     windows.gallery.show();
     return true;
   });
+  ipcMain.handle('dashboard:open', () => openDashboard());
+  ipcMain.handle('say:next', () => sayNext());
+  ipcMain.handle('smart:toggle', () => {
+    session.smartMode = !session.smartMode;
+    pushState('smart');
+    return session.smartMode;
+  });
+  ipcMain.handle('ambient:toggle', () => {
+    session.ambientMode = !session.ambientMode;
+    // Ambient Chat is Cluely's "no recording, pure desktop chat" mode.
+    if (session.ambientMode && session.listening) stopListening();
+    pushState('ambient');
+    return session.ambientMode;
+  });
+  ipcMain.handle('languages:set', (_event, langs) => {
+    session.languages = { ...session.languages, ...(langs || {}) };
+    pushState('languages');
+    return session.languages;
+  });
+  ipcMain.handle('context:clear', () => {
+    session.context.reset();
+    session.transcript = { entries: [], live: session.listening };
+    session.insights = [];
+    session.insight = null;
+    session.answer = '';
+    session.answeredEntryIds.clear();
+    session.lastSearchResults = [];
+    session.question = '';
+    session.actionItems = [];
+    session.notes = '';
+    session.audioOffset = 0;
+    pushState('context-cleared');
+    return true;
+  });
+  ipcMain.handle('session:get', (_event, id) => sessionGet(id));
+  ipcMain.handle('session:delete', (_event, id) => sessionDelete(id));
+  ipcMain.handle('session:resume', (_event, id) => loadSessionById(id));
+  ipcMain.handle('window:drag', (_event, delta) => moveOverlay(delta));
+  ipcMain.handle('window:move', (_event, delta) => moveOverlay(delta));
   ipcMain.handle('clipboard:write', (_event, text) => {
     if (typeof text === 'string') {
       clipboardWrite(text);
@@ -1519,6 +1713,23 @@ function handleCommand(command) {
       if (!windows.gallery || windows.gallery.isDestroyed()) windows.gallery = createGalleryWindow();
       windows.gallery.show();
       break;
+    case COMMANDS.QUIT:
+      app.quit();
+      break;
+    case COMMANDS.CLEAR_CONTEXT:
+      session.context.reset();
+      session.transcript = { entries: [], live: session.listening };
+      session.insights = [];
+      session.insight = null;
+      session.answer = '';
+      session.answeredEntryIds.clear();
+      session.lastSearchResults = [];
+      session.question = '';
+      session.actionItems = [];
+      session.notes = '';
+      session.audioOffset = 0;
+      pushState('context-cleared');
+      break;
     default:
       break;
   }
@@ -1580,6 +1791,7 @@ if (!app.requestSingleInstanceLock()) {
 
   app.on('before-quit', () => {
     stopListening();
+    if (session.transcript.entries.length) saveSession();
     stopScreenMonitor();
     engineStop();
     if (commandWatcher) commandWatcher.close();

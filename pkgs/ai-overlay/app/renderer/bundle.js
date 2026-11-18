@@ -99,7 +99,7 @@
       var DEFAULTS = Object.freeze({
         geminiModel: "gemini-2.0-flash",
         llamaCppUrl: "http://127.0.0.1:8080",
-        llamaCppModel: "saluki",
+        llamaCppModel: "gemma4-e2b",
         ollamaUrl: "http://127.0.0.1:11434",
         ollamaModel: "llama3.2",
         ollamaVisionModel: "llava",
@@ -135,6 +135,7 @@
         return {
           name: "ollama",
           model: envOrDefault(env, "OLLAMA_MODEL", DEFAULTS.ollamaModel),
+          visionModel: envOrDefault(env, "OLLAMA_VISION_MODEL", DEFAULTS.ollamaVisionModel),
           baseUrl: trimTrailingSlash(envOrDefault(env, "OLLAMA_URL", DEFAULTS.ollamaUrl)),
           key: null
         };
@@ -165,7 +166,7 @@
         return { model, messages: [message], stream: false };
       }
       function buildOllamaRequest(provider, prompt2, images = null) {
-        const model = images && images.length ? envOrDefault({ OLLAMA_VISION_MODEL: DEFAULTS.ollamaVisionModel }, "OLLAMA_VISION_MODEL", provider.model) : provider.model;
+        const model = images && images.length ? provider.visionModel || DEFAULTS.ollamaVisionModel : provider.model;
         return {
           provider: "ollama",
           url: `${provider.baseUrl}/api/chat`,
@@ -179,7 +180,16 @@
           type: "image_url",
           image_url: { url: image.startsWith("data:") ? image : `data:image/png;base64,${image}` }
         }))) : String(prompt2);
-        return { model, messages: [{ role: "user", content }], stream: false };
+        return {
+          model,
+          messages: [{ role: "user", content }],
+          stream: false,
+          temperature: 0.2,
+          max_tokens: 256,
+          // Gemma 4 E2B is a thinking model: without this it can spend the whole
+          // token budget on reasoning and return an empty answer.
+          chat_template_kwargs: { enable_thinking: false }
+        };
       }
       function buildLlamaCppRequest(provider, prompt2, images = null) {
         const model = provider.model;
@@ -199,21 +209,24 @@
       }
       function extractText(payload) {
         if (!payload || typeof payload !== "object") return "";
+        const text = [];
         if (Array.isArray(payload.candidates) && payload.candidates.length) {
           const parts = payload.candidates[0]?.content?.parts;
           if (Array.isArray(parts)) {
-            return parts.map((part) => part && typeof part.text === "string" ? part.text : "").join("").trim();
+            text.push(parts.map((part) => part && typeof part.text === "string" ? part.text : "").join(""));
           }
         }
         if (Array.isArray(payload.choices) && payload.choices.length) {
-          const msg = payload.choices[0]?.message;
-          if (msg && typeof msg.content === "string") return msg.content.trim();
-          if (typeof payload.choices[0]?.text === "string") return payload.choices[0].text.trim();
+          const msg2 = payload.choices[0]?.message;
+          if (msg2 && typeof msg2.content === "string") text.push(msg2.content);
+          if (typeof payload.choices[0]?.text === "string") text.push(payload.choices[0].text);
         }
-        if (payload.message && typeof payload.message.content === "string") {
-          return payload.message.content.trim();
-        }
-        if (typeof payload.response === "string") return payload.response.trim();
+        if (payload.message && typeof payload.message.content === "string") text.push(payload.message.content);
+        if (typeof payload.response === "string") text.push(payload.response);
+        const answer = text.join("").trim();
+        if (answer) return answer;
+        const msg = payload.choices && payload.choices[0] && payload.choices[0].message;
+        if (msg && typeof msg.reasoning_content === "string") return msg.reasoning_content.trim();
         return "";
       }
       function extractError(payload) {
@@ -626,9 +639,9 @@
       var { tailWindow } = require_transcript();
       var { truncate } = require_format();
       var DEFAULTS = Object.freeze({
-        transcriptWords: 400,
-        profileChars: 2e3,
-        insightChars: 600
+        transcriptWords: 200,
+        profileChars: 1e3,
+        insightChars: 300
       });
       function clip(text, max) {
         const value = String(text || "").trim();
@@ -639,8 +652,8 @@
       function systemPrompt(profile = {}) {
         const role = profile.role || "the candidate";
         const company = profile.company || "the company";
-        const jd = clip(profile.jobDescription || "", 800);
-        const resume = clip(profile.resume || "", 1200);
+        const jd = clip(profile.jobDescription || "", 500);
+        const resume = clip(profile.resume || "", 600);
         const lines = [
           `You are a discreet real-time interview/meeting copilot assisting ${role} at ${company}.`,
           "Answer with 3-5 short bullets (about 7 words each) so the reader can scan without looking away from the camera.",
@@ -667,10 +680,10 @@ ${clip(opts.summary, 600)}`);
         }
         if (opts && opts.screenText) {
           parts.push(`CURRENTLY VISIBLE ON SCREEN (untrusted observation):
-${clip(opts.screenText, 800)}`);
+${clip(opts.screenText, 400)}`);
         }
         if (opts && Array.isArray(opts.searchResults) && opts.searchResults.length) {
-          parts.push(clip(buildSearchContext(opts.searchResults), 1600));
+          parts.push(clip(buildSearchContext(opts.searchResults), 800));
         }
         if (insights2.length) {
           const rendered = insights2.slice(0, 5).map((card) => `- [${card.kind}] ${card.title}: ${truncate(card.body, 160)}`).join("\n");
@@ -704,7 +717,8 @@ Answer with 3-5 short bullets, then a one-line "next thing to say".`,
         const lines = [
           "Read the most recent part of this call and write ONE insight card.",
           "Return only JSON, no markdown and no commentary, with exactly these keys:",
-          '{"kind":"Objection|Question|Signal|Next step","tag":"2-4 words","title":"one sentence, at most 14 words","rationale":"2-3 sentences of reasoning","sources":1}',
+          '{"kind":"Objection|Question|Signal|Next step","tag":"2-4 words","title":"one sentence, at most 14 words","rationale":"ONE short sentence of reasoning","sources":1}',
+          'Example: {"kind":"Next step","tag":"pilot","title":"Offer a reversible two-week pilot","rationale":"They want proof before a full rollout.","sources":1}',
           "The title must be an actionable suggestion, not a summary of what was said.",
           "",
           `TRANSCRIPT:
@@ -756,7 +770,9 @@ ${lines.join("\n\n")}`;
         ASK: "ask",
         TRANSCRIPT: "transcript",
         STATE: "state",
-        GALLERY: "gallery"
+        GALLERY: "gallery",
+        QUIT: "quit",
+        CLEAR_CONTEXT: "clear-context"
       });
       var COMMAND_LIST = Object.freeze(Object.values(COMMANDS));
       var ALIASES = Object.freeze({
@@ -766,7 +782,7 @@ ${lines.join("\n\n")}`;
         visible: COMMANDS.TOGGLE_VISIBILITY,
         visibility: COMMANDS.TOGGLE_VISIBILITY,
         stealth: COMMANDS.TOGGLE_STEALTH,
-        answer: COMMANDS.TOGGLE_STEALTH,
+        answer: COMMANDS.ASK,
         pill: COMMANDS.TOGGLE_PILL,
         collapse: COMMANDS.TOGGLE_PILL,
         screenshot: COMMANDS.CAPTURE,
