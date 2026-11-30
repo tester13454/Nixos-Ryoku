@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# ssh-win — a self-healing interactive shell on the Windows peer.
+#
+# WHY THIS EXISTS
+# `ssh win-pc` in the tmux hub does not survive the peer rebooting, sleeping,
+# or the wifi dropping. With `remain-on-exit on` the window then holds a dead
+# pane, and the operator has to notice and re-run the ssh by hand. This
+# wrapper keeps the pane alive instead: it reconnects with exponential
+# backoff until the peer answers again.
+#
+# It is deliberately NOT a "keep a session running" trick. Nothing is
+# preserved across the reconnect: the remote side is a fresh PowerShell, so
+# work in progress on the Windows box dies with the connection, exactly as it
+# would with a plain ssh. What the wrapper removes is the *manual* step.
+#
+# EXIT BEHAVIOUR — the whole design in one paragraph
+# ssh's exit status is the switch. 0 means the operator typed `exit`/Ctrl-D
+# (or the remote shell ended normally), which is deliberate, so the pane
+# closes and the window goes back to being recreated on demand by C-b g.
+# 255 means ssh itself failed — refused, timed out, link dropped, key
+# rejected — so retry. Anything else is a local signal (Ctrl-C on the retry
+# sleep), which means "stop trying" rather than "reconnect".
+#
+# USAGE
+#   ssh-win                       # the win-pc alias from ~/.ssh/config
+#   WIN_HOST=192.168.1.108 ssh-win
+#   RETRY_MIN_SECONDS=2 ssh-win   # tighter loop while testing
+#
+# Wired into: dotfiles/tmux/tmux.conf (C-b g / Alt-g), home.nix (hub window),
+# dotfiles/fish/conf.d/persistent-shell.fish (tw). See
+# docs/PERSISTENT-SHELL.md.
+
+set -u
+
+TARGET="${WIN_HOST:-win-pc}"
+RETRY_MIN="${RETRY_MIN_SECONDS:-5}"
+RETRY_MAX="${RETRY_MAX_SECONDS:-60}"
+# A session that stood up for at least this long counts as "a new outage"
+# rather than "the peer is still booting", and starts the backoff over.
+STABLE_AFTER="${STABLE_SECONDS:-60}"
+
+SSH_OPTS=(
+  # Never sit in a password prompt: this channel is key-only, so a prompt
+  # would just be a key that is gone, and looping visibly is the honest
+  # report of that.
+  -o BatchMode=yes
+  # A refused port answers at once; a filtered/blackholed one hangs until
+  # this expires. Short, because the wrapper is doing the retrying.
+  -o ConnectTimeout=8
+  # Notice a dead link in ~45s rather than the 180s the global
+  # ServerAliveInterval 60 / CountMax 3 would take. On wifi the session
+  # otherwise looks alive long after the peer stopped answering.
+  -o ServerAliveInterval=15
+  -o ServerAliveCountMax=3
+  -o TCPKeepAlive=yes
+)
+
+# A Windows console that died mid-session can leave bracketed paste and mouse
+# reporting switched ON in this pane; turn them back off before printing, or
+# every later line arrives wrapped in escape codes.
+restore_term() { printf '\033[?2004l\033[?1000l\033[?1002l\033[?1006l'; }
+note() { printf '\033[2m[ssh-win] %s\033[0m\n' "$*"; }
+
+delay="$RETRY_MIN"
+attempt=0
+
+while :; do
+  attempt=$((attempt + 1))
+  if [ "$attempt" -eq 1 ]; then
+    note "connecting to $TARGET (this pane reconnects by itself if the peer reboots)"
+  else
+    # Deliberately not "reconnected": ssh may still fail on this attempt, and
+    # claiming success before the PowerShell banner appears would be a lie.
+    note "reconnecting to $TARGET (attempt $attempt)"
+  fi
+
+  started=$(date +%s)
+  ssh "${SSH_OPTS[@]}" "$TARGET"
+  rc=$?
+  restore_term
+  lasted=$(( $(date +%s) - started ))
+
+  if [ "$rc" -eq 0 ]; then
+    note "session closed normally after ${lasted}s; leaving the window (C-b g comes back)"
+    exit 0
+  fi
+
+  if [ "$rc" -ne 255 ]; then
+    note "ssh exited with status $rc; not reconnecting"
+    exit "$rc"
+  fi
+
+  if [ "$lasted" -ge "$STABLE_AFTER" ]; then
+    delay="$RETRY_MIN"
+  fi
+
+  note "peer unreachable (ssh 255 after ${lasted}s); retrying in ${delay}s — Ctrl-C to stop"
+  # Ctrl-C during the wait kills this sleep; treat that as "stop", not as a
+  # peer failure to keep retrying.
+  if ! sleep "$delay"; then
+    note "stopped"
+    exit 0
+  fi
+
+  delay=$((delay * 2))
+  if [ "$delay" -gt "$RETRY_MAX" ]; then delay="$RETRY_MAX"; fi
+done
