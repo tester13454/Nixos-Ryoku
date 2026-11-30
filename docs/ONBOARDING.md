@@ -18,12 +18,10 @@ Without `/swap` (nodatacow subvolume hosting `/swap/swapfile`), the template
 host file already sets `swapDevices = lib.mkForce [ ];` — remove that line
 once the subvolume exists. zram swap covers you either way.
 
-## 2. Clone and name the host
+## 2. Clone the repository
 
 ```
 git clone https://github.com/tester13454/Nixos-Ryoku.git ~/nixos && cd ~/nixos
-cp hosts/_generic.nix hosts/<name>.nix
-git add hosts/<name>.nix
 ```
 
 Use `git clone`, **not** GitHub's "Download ZIP" or a release tarball: `.gitattributes`
@@ -40,34 +38,78 @@ ls scripts/setup.sh hosts/_generic.nix   # both must exist
 If `ls` shows nothing but `.git`, the checkout never happened (e.g. `git init` +
 `git fetch` without a checkout) — run `git checkout -f main` in that directory.
 
-Edit `hosts/<name>.nix` (or just run `sudo ./scripts/setup.sh <name>`, which now
-auto-fills hostname, username, CPU vendor and architecture from this machine):
-
-- `networking.hostName` — the machine's hostname
-- `ryoku.host.username` — the primary user; home defaults to `/home/<username>`
-- `myHost.cpuVendor` — `"amd"` or `"intel"`
-- `myPlatform.corsOrigins` — leave `[]` until tailscale gives you a MagicDNS name
-- `swapDevices = lib.mkForce [ ];` — delete the line once `/swap/swapfile` exists
-
-**No flake.nix edit is needed**: hosts are auto-discovered from
-`hosts/*.nix` (the `*-hardware.nix` files are skipped by the discovery
-convention), and the flake attr is the filename — `programs.nixified.flakeAttr`
-is derived from it, so it can never drift.
-
-## 3. Run setup (does hardware + secrets + first switch)
+## 3. Run the guided setup
 
 ```
 sudo ./scripts/setup.sh <name>
 ```
 
-It generates `hosts/<name>-hardware.nix` from this machine's actual disks
-(UUIDs are never copied between machines), wires the import, provisions
-secret placeholders, and runs `nixos-rebuild switch --flake .#<name>`.
+`setup.sh` creates `hosts/<name>.nix` from `hosts/_generic.nix` (it never
+overwrites an existing host file) and walks through:
+
+1. **Identity** — hostname, primary user, home directory, CPU vendor.
+2. **Features** — a preset (`minimal`, `desktop`, `gaming`, `full`, `keep`),
+   then optionally every individual `my.features.*` toggle.
+3. **Optional downloads/services** — the preflight flags that match the
+   features you enabled, plus the persistent terminal hub.
+4. **Hardware** — generates `hosts/<name>-hardware.nix` from this machine's
+   actual disks.
+5. **Swap** — offers a swapfile when no disk swap is active (recommended on
+   ≤16 GiB machines; zram does not count).
+6. **Build** — provisions secrets, evaluates, builds without activating, then
+   runs `nixos-rebuild switch --flake .#<name>`.
+
+The generated profile lists **every** toggle from `modules/features.nix` and
+`modules/preflight.nix`, so it is a complete base instead of a one-flag stub.
+Hosts are auto-discovered from `hosts/*.nix`; no `flake.nix` edit is needed.
+
+### Memory-safe first build
+
+Ryoku's Quickshell/Qt compile is the memory peak of a fresh install. The setup
+script provisions swap when needed, builds one derivation at a time
+(`max-jobs=1`) with a RAM-based `--cores` value, builds the toplevel **without
+activating**, and only then runs `nixos-rebuild switch`. If the build still
+runs out of memory, retry tighter:
+
+```
+sudo ./scripts/setup.sh --host <name> --jobs 1 --cores 1
+```
+
+The generated host file also sets `nix.settings.max-jobs = 1` and
+`nix.settings.cores = 2` for future rebuilds; raise them on a larger machine.
+
+### Unattended / scripted use
+
+```
+sudo ./scripts/setup.sh <name> --yes --preset minimal
+sudo ./scripts/setup.sh <name> --yes --preset gaming --jobs 1 --cores 2
+```
+
+`--yes` keeps an existing host's toggles and uses `minimal` for a new host.
+Other flags: `--customize`, `--swap 16G`, `--no-swap`, `--skip-build`.
+
+### Manual alternative
+
+```
+cp hosts/_generic.nix hosts/<name>.nix
+git add hosts/<name>.nix
+```
+
+Edit `hosts/<name>.nix`:
+
+- `networking.hostName` — the machine's hostname
+- `ryoku.host.username` — the primary user; home defaults to `/home/<username>`
+- `myHost.cpuVendor` — `"amd"` or `"intel"`
+- `my.features.*` — every toggle is already present; flip what you want
+- `myPlatform.corsOrigins` — leave `[]` until tailscale gives you a MagicDNS name
+- `swapDevices = lib.mkForce [ ];` — delete the line once `/swap/swapfile` exists
 
 ## 4. Fill the secrets
 
-`scripts/provision-secrets.sh` (called by setup) creates what is missing;
-fill the placeholders it reports:
+`scripts/provision-secrets.sh` (called by setup) creates what is missing.
+Setup offers to pause so you can fill them, and can continue building with
+placeholders — the affected services fail until the files are filled.
+Fill the placeholders it reports:
 
 | File | Used by | Example |
 |---|---|---|
