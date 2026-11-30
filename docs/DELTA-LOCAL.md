@@ -144,7 +144,7 @@ The solver can own the model itself. With
 ```nix
 my.deltaLocal.solver.brain = {
   enable = true;
-  model = "/home/mst/AI/models/saluki/Underdog-Saluki-27B-1.0-IQ2-mix.gguf";
+  model = "${config.ryoku.host.homeDirectory}/AI/models/saluki/Underdog-Saluki-27B-1.0-IQ2-mix.gguf";
   # port = 20131; ctxSize = 8192; gpuLayers = 999; tools = true;
   # llamaCpp = pkgs.llama-cpp-vulkan;
 };
