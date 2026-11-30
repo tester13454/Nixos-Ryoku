@@ -79,9 +79,20 @@ expect it.
 - **UEFI.** `configuration.nix` uses limine with `biosSupport = false`, so the
   installed machine must boot in UEFI mode. The stick itself boots either way;
   the installer warns when it is not in UEFI mode.
-- **Network.** The install fetches the flake inputs and builds the system. It
-  is the long step — a first Ryoku build can take hours on a laptop. The live
-  image has NetworkManager; `nmtui` is available on tty2 (or a second shell).
+- **Network — wired or Wi-Fi, no cable needed.** The install fetches the
+  flake inputs and builds the system, so it needs the internet, and it is the
+  long step (a first Ryoku build can take hours on a laptop). The image ships
+  NetworkManager with the wpa_supplicant backend, `nmtui`/`nmcli`, `iw` and
+  the full `linux-firmware` set, so a laptop's Wi-Fi card associates with no
+  extra packages.
+
+  The installer checks `cache.nixos.org` **before it touches the disk**. If the
+  machine is offline it lists the Wi-Fi devices it found and offers `nmtui` on
+  the same console — Enter, pick the network, type the password, come back —
+  then re-checks. It refuses to partition unless you explicitly choose
+  "install anyway" (or pass `--force`), so the worst case is a refused
+  install rather than a wiped disk with nothing on it. tty2 is a root shell if
+  you would rather run `nmtui` there.
 - **RAM.** `nixos-install` builds into the live store, which is RAM-backed;
   zram is enabled to soften that. 8 GiB is workable, 16 GiB comfortable.
 
@@ -92,7 +103,8 @@ expect it.
     install-to-disk.sh --device /dev/nvme0n1 --host myhost --user me \
       --hostname myhost --password '…' --yes --force
 
-`--yes` on a non-loop device additionally requires `--force`;
+`--yes` on a non-loop device additionally requires `--force`, and `--yes`
+without a working network is refused unless `--force` is also given;
 `--skip-install` stops after partitioning, mounting and writing the profiles.
 
 ## 4. After the first boot

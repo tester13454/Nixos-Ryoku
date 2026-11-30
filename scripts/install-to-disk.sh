@@ -31,7 +31,8 @@
 #   --mount-point DIR   where the target is mounted while installing (/mnt)
 #   --yes               no prompts; also needs --force unless the target is a
 #                       loop device (so tests cannot wipe a real disk by typo)
-#   --force             allow --yes on a non-loop device
+#   --force             allow --yes on a non-loop device, and skip the
+#                       network preflight that refuses to wipe a disk offline
 #   --skip-install      partition, format, mount and write the profiles, then
 #                       stop (leaves the target mounted at /mnt)
 #   --help, -h          this text
@@ -312,6 +313,76 @@ prepare_flake() {
   info "Checkout copied to $WORK (writable; the image itself is read-only)."
 }
 
+# --- network preflight ------------------------------------------------------
+# cache.nixos.org is where nixos-install gets everything it does not build, so
+# reaching it is the actual requirement. The bash /dev/tcp probe needs nothing
+# installed beyond the shell that is already running.
+network_ok() {
+  ( exec 3<>/dev/tcp/cache.nixos.org/443 ) 2>/dev/null
+}
+
+wait_for_network() {
+  local i
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    network_ok && return 0
+    sleep 1
+  done
+  return 1
+}
+
+wifi_devices() {
+  command -v nmcli >/dev/null 2>&1 || return 0
+  nmcli -t -f DEVICE,TYPE device status 2>/dev/null | awk -F: '$2 == "wifi" { print $1 }'
+}
+
+# Runs before the disk is touched: an offline install leaves a wiped machine
+# and no system, which is the worst outcome this installer can produce.
+ensure_network() {
+  section "Network"
+  if wait_for_network; then
+    info "Online: cache.nixos.org is reachable."
+    return 0
+  fi
+  warn "No internet. nixos-install downloads this flake's inputs and builds from cache.nixos.org, so it cannot finish offline."
+  if [ "$ASSUME_YES" -eq 1 ]; then
+    [ "$FORCE" -eq 1 ] || die "no network; refusing to wipe the disk (pass --force to install anyway)."
+    warn "--force given: continuing without a network; nixos-install will fail."
+    return 0
+  fi
+
+  local wifi reply
+  wifi=$(wifi_devices | tr '\n' ' ')
+  if [ -n "$wifi" ]; then
+    info "Wi-Fi hardware: ${wifi% }"
+  else
+    warn "No Wi-Fi device detected. If this machine has an ethernet port, a cable works too; otherwise check the card's firmware with: dmesg | grep -i firmware"
+  fi
+  cat <<'EOF'
+Connect with NetworkManager's text UI: choose your network, type the Wi-Fi
+password, then Back/Quit to come back here. The connection stays up for the
+whole install; this installer and nmtui share the console.
+EOF
+  while :; do
+    printf '\n[Enter] open nmtui   [r] check again   [s] install anyway   [q] quit: '
+    read -r reply || reply=q
+    case "${reply,,}" in
+      ""|n|nmtui) nmtui || true ;;
+      r) ;;
+      s)
+        ask_yn "Install without a network? nixos-install will not be able to finish" n || continue
+        return 0
+        ;;
+      q) die "aborted; nothing was written." ;;
+      *) warn "answer Enter, r, s or q."; continue ;;
+    esac
+    if wait_for_network; then
+      info "Online: cache.nixos.org is reachable."
+      return 0
+    fi
+    warn "Still offline (has the association finished? try again in a moment)."
+  done
+}
+
 # --- partitioning / formatting ----------------------------------------------
 part_dev() {
   local dev="$1" n="$2"
@@ -537,6 +608,7 @@ main() {
 
   asked_identity
   prepare_flake
+  ensure_network
   if [ -z "$DEVICE" ]; then choose_disk; fi
   [ -b "$DEVICE" ] || die "$DEVICE is not a block device."
   show_target "$DEVICE"

@@ -47,7 +47,24 @@
               util-linux
               git
               vim
+              # Wi-Fi: most laptops have no ethernet port and the install
+              # needs the network, so nmtui/nmcli and the supplicant are on
+              # the image itself, not something to install later.
+              networkmanager
+              wpa_supplicant
+              iw
+              curl
             ];
+
+            # Wi-Fi association on the live medium. The installer profile
+            # ships NetworkManager, but pin the backend explicitly so the
+            # image never depends on iwd (this file also has to work when the
+            # operator's own configuration.nix is not in scope).
+            networking.networkmanager.wifi.backend = lib.mkDefault "wpa_supplicant";
+
+            # iwlwifi, rtw88/rtw89, ath10k/ath11k, brcmfmac and the regulatory
+            # database: without these a card enumerates and never associates.
+            hardware.enableRedistributableFirmware = lib.mkDefault true;
 
             # scripts/install-to-disk.sh, `nix build` and `nixos-rebuild
             # --flake` all need flakes; the minimal installer leaves them off.
