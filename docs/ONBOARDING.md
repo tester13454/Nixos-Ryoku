@@ -99,7 +99,9 @@ Edit `hosts/<name>.nix`:
 
 - `networking.hostName` — the machine's hostname
 - `ryoku.host.username` — the primary user; home defaults to `/home/<username>`
-- `myHost.cpuVendor` — `"amd"` or `"intel"`
+- `myHost.cpuVendor` — `"amd"` or `"intel"` (microcode + the kvm module)
+- `myHost.gpuVendor` — `"amd"` (mesa only) or `"intel"` (adds the iHD VA-API
+  driver and the oneVPL runtime, needed for hardware video decode/encode)
 - `my.features.*` — every toggle is already present; flip what you want
 - `myPlatform.corsOrigins` — leave `[]` until tailscale gives you a MagicDNS name
 - `swapDevices = lib.mkForce [ ];` — delete the line once `/swap/swapfile` exists
@@ -237,6 +239,33 @@ A LAN client that arrives after an idle period waits for the model to
 load (~74s measured) rather than getting a refused connection. Check
 what is resident with `cat /sys/class/drm/card1/device/mem_info_vram_used`
 and what the models are doing with `ollama ps`.
+
+## The live desktop medium (`hosts/live.nix`)
+
+`hosts/live.nix` is a bootable Ryoku desktop, not an installer: a squashfs
+root with a tmpfs overlay, the `live` user auto-logged into the desktop session
+(Ryoku's niri session) with home-manager already applied, no password, no disk
+writes.
+
+```
+nix build .#nixosConfigurations.live.config.system.build.isoImage
+# → result/iso/ryoku-live-*.iso
+sudo dd if=result/iso/ryoku-live-*.iso of=/dev/sdX bs=4M status=progress conv=fsync
+```
+
+It is deliberately a *separate machine* rather than `.#nixos` aimed at an ISO
+builder. A live medium has no disk UUIDs, no `/swap/swapfile`, no EFI
+variables worth writing, no `/etc/secrets` and no `/var/lib/ryoku`, so
+`hosts/live.nix` forces those installed-system defaults off; what remains is
+the real desktop (`configuration.nix` + `ryoku.nix` + `home.nix`). Everything
+comes from the binary cache — nothing under `modules/` is compiled for the
+image itself.
+
+The image is large (a Ryoku closure is several GiB) because it carries the
+Quickshell/Qt stack the installed system compiles. If the goal is a *faster
+install* rather than a portable desktop, `nixos-anywhere --flake .#<host>
+root@machine` pushes the config over SSH from a rescue system and needs no ISO
+at all.
 
 ## What is intentionally NOT portable
 
