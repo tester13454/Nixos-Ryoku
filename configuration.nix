@@ -205,12 +205,24 @@
     }
   ];
 
+  # zram tuning (swappiness/watermarks/page-cluster) follows the Arch Wiki
+  # zram guidance: swap anonymous pages into the compressed device first and
+  # keep dentries/inodes cached. The writeback limits below are the missing
+  # half: the ratio-based defaults scale with RAM (20%/10% of 15G = 3G/1.5G
+  # dirty), so one large copy can dirty gigabytes before anything is flushed
+  # and then stall every app on the SSD while it drains. Absolute limits keep
+  # writeback steady and bounded regardless of how much RAM a workload maps.
   boot.kernel.sysctl = {
     "vm.swappiness" = 180;
     "vm.vfs_cache_pressure" = 50;
     "vm.watermark_boost_factor" = 0;
     "vm.watermark_scale_factor" = 125;
     "vm.page-cluster" = 0;
+    "vm.dirty_background_bytes" = 268435456; # 256 MiB: start background writeback
+    "vm.dirty_bytes" = 1073741824; # 1 GiB: hard cap before writers throttle
+    # The stock ~66 MiB is thin for 12 threads on a 15 GiB box; leave ~1%
+    # reserved so zram compression and reclaim never hit allocation stalls.
+    "vm.min_free_kbytes" = 131072; # 128 MiB
   };
 
   boot.tmp.useTmpfs = false;
@@ -233,6 +245,7 @@
     wl-clipboard
     pins # pins.nix registry toolkit: check/apply/resolve (runs in `nixified update`)
     check-updates # upstream version checker for pkgs/* (also runs in `nixified update`)
+    mergerfs # two-disk union for /mnt/pool (see the mergerfs-pool unit below)
   ];
 
   programs.nixified = {
@@ -307,4 +320,102 @@
   # already RequiresMountsFor=%f (hard failure); this turns that into a clean
   # skip.
   systemd.services."btrfs-scrub@".unitConfig.ConditionPathIsMountPoint = "%f";
+
+  # --- Two-disk data pool -------------------------------------------------
+  # /home (nvme0n1p6) and /mnt/data (nvme1n1p2) are separate btrfs filesystems
+  # on separate physical SSDs. mergerfs unions two branches into one mount so
+  # newly written data lands on whichever disk has the most free space instead
+  # of always hitting /home -- which reached 100% (5 MB free) on 2026-11-17
+  # while the second SSD sat 99% empty.
+  #
+  #   /mnt/data/pool   branch 1, the WDC 500G (data disk)
+  #   /home/pool       branch 2, the PCIe SSD (home partition)
+  #   /mnt/pool        the union, symlinked into the home directory as ~/pool
+  #
+  # `category.create=mfs` = "most free space": the branch with the most room
+  # gets new files. `minfreespace=20G` stops mergerfs from writing to a branch
+  # that is nearly full, so /home can no longer be the only write target.
+  # `statfs=base` keeps df/statvfs reporting the combined capacity of both
+  # branches (~791G here), so apps see one drive. Balancing is per file: each
+  # new file is created on the emptier branch, and if that branch fills
+  # mid-write `moveonenospc=mfs` relocates it. Files are not striped across
+  # the two SSDs -- that is what keeps either drive from being overloaded.
+  #
+  # Steam is deliberately NOT in the pool. Steam relocates files between its
+  # own libraries and a union filesystem makes that unreliable; it lives at
+  # /mnt/data/Steam with a symlink from ~/.local/share/Steam.
+
+  systemd.tmpfiles.rules = lib.mkIf (config.fileSystems ? "/mnt/data") [
+    # /mnt and /home are root-owned, so the union's mount point and both
+    # branches need creating. The mergerfs unit repeats this in ExecStartPre:
+    # tmpfiles runs before the data disk is mounted, so a fresh @data
+    # subvolume would not yet have its /mnt/data/pool branch.
+    "d /mnt/pool 0755 root root -"
+    "d /home/pool 0755 ${config.ryoku.host.username} users -"
+  ];
+
+  # mergerfs is a FUSE filesystem, so it is started explicitly rather than
+  # through fileSystems: the nixpkgs package ships mount.mergerfs in bin/, not
+  # sbin/, so mount(8) would not find the helper for fsType = "mergerfs".
+  systemd.services.mergerfs-pool = lib.mkIf (config.fileSystems ? "/mnt/data") {
+    description = "mergerfs union of /home/pool and /mnt/data/pool";
+    documentation = [ "man:mergerfs(1)" ];
+    after = [ "local-fs.target" "home.mount" "mnt-data.mount" ];
+    wants = [ "mnt-data.mount" ];
+    unitConfig.ConditionPathIsMountPoint = "/mnt/data";
+    serviceConfig = {
+      # Run mergerfs in the foreground (-f) so systemd tracks the real
+      # process instead of guessing the pid of a libfuse daemon.
+      Type = "exec";
+      # Both branches must exist before the union mounts. Doing it here (not
+      # only in tmpfiles) covers /mnt/data/pool, which lives on the data disk
+      # and cannot be created until that disk is mounted.
+      ExecStartPre = "${pkgs.coreutils}/bin/install -d -m 0755"
+        + " -o ${config.ryoku.host.username} -g users"
+        + " /mnt/data/pool /home/pool /mnt/pool";
+      ExecStart = "${pkgs.mergerfs}/bin/mergerfs -f"
+        + " -o defaults,allow_other,use_ino,fsname=pool"
+        + ",statfs=base"          # df/statvfs report both branches combined
+        + ",category.create=mfs"  # new files go to the branch with most free space
+        + ",minfreespace=20G"     # keep 20G headroom on each branch
+        + ",moveonenospc=mfs"     # relocate a file that runs out mid-write
+        + ",posix-acl=true"       # let apps use setfacl on pool files
+        + " /mnt/data/pool:/home/pool /mnt/pool";
+      # /run/wrappers/bin/fusermount3 is the setuid wrapper, so unmounting does
+      # not need the service to keep privileges.
+      ExecStop = "/run/wrappers/bin/fusermount3 -u /mnt/pool";
+      Restart = "on-failure";
+      RestartSec = "5s";
+      TimeoutStartSec = "30";
+      TimeoutStopSec = "30";
+    };
+    wantedBy = [ "multi-user.target" ];
+  };
+
+  # /mnt/data is a separate btrfs subvolume (@data). Its root directory is
+  # owned by root (uid 0, shown as "nobody" in this containerised/namespace
+  # view) with mode 0755, so only root can create entries there -- that is
+  # why an ordinary user gets EACCES even though the mount is rw. The mount
+  # options (nosuid,nodev,noatime) are not the blocker.
+  #
+  # Treat the mounted filesystem as a shared, second home area: make its root
+  # world-writable with the sticky bit (like /tmp) so any account can create
+  # its own files/directories but cannot remove someone else's. The oneshot
+  # only runs when /mnt/data is actually a mount point, so a nofail/absent
+  # data disk never creates a stray world-writable directory on the root fs.
+  systemd.services.mnt-data-world-writable = lib.mkIf (config.fileSystems ? "/mnt/data") {
+    description = "Make /mnt/data writable by any user";
+    after = [ "local-fs.target" ];
+    wants = [ "local-fs.target" ];
+    wantedBy = [ "multi-user.target" ];
+    unitConfig.ConditionPathIsMountPoint = "/mnt/data";
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+    };
+    script = ''
+      ${pkgs.coreutils}/bin/chown root:root /mnt/data
+      ${pkgs.coreutils}/bin/chmod 1777 /mnt/data
+    '';
+  };
 }
