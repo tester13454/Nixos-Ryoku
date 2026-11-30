@@ -20,6 +20,33 @@
 
   myHost.cpuVendor = "amd";
 
+  # amd_pstate reports a 2.385 GHz floor in scaling_min_freq on this APU (the
+  # CPPC lowest non-linear point), while the hardware minimum is 421 MHz. The
+  # value is not set anywhere in this repository (no scaling_min_freq, no
+  # governor override), and it is identical across all 12 policies, so it comes
+  # from power-profiles-daemon re-applying the curve on its amd_pstate driver.
+  # The effect is that no core ever drops below 2.4 GHz, so an otherwise idle
+  # desktop still burns boost-range voltage and sits in the mid 60s C. This
+  # lowers the floor to the hardware minimum once PPD is up and again whenever
+  # PPD restarts (partOf). scaling_max_freq is left alone, so single-core boost
+  # and all-core clocks are unchanged; only the idle end of the range moves.
+  systemd.services.amd-pstate-min-freq = {
+    description = "Allow the CPU to idle at its hardware minimum frequency";
+    wantedBy = [ "multi-user.target" ];
+    after = [ "power-profiles-daemon.service" ];
+    partOf = [ "power-profiles-daemon.service" ];
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+    };
+    script = ''
+      min=$(cat /sys/devices/system/cpu/cpufreq/policy0/cpuinfo_min_freq)
+      for f in /sys/devices/system/cpu/cpufreq/policy*/scaling_min_freq; do
+        echo "$min" > "$f"
+      done
+    '';
+  };
+
   # Pull the Saluki 27B GGUF (~7.9 GB) and register it with Ollama as the
   # repair agent's main local model. Runs only when my.features.aiRepair
   # is on (see modules/preflight.nix + modules/ai-repair.nix).
@@ -229,6 +256,9 @@
     "192.168.1.108" = [ "win-pc" ];
   };
 
-  # programs.nixified.flakeAttr is derived from the flake attr name by
-  # parts/hosts.nix — no longer set here.
+  # What `nixified switch/update` rebuilds by default (NIXIFIED_FLAKE).
+  # parts/hosts.nix defaults it to the host file name ("nixos") even when
+  # this machine is built through the `Dramatis` alias; name another attr
+  # here (e.g. "Dramatis") if that is what you want to type.
+  programs.nixified.flakeAttr = "nixos";
 }

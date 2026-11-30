@@ -25,3 +25,5 @@ character platform, local inference stack, and the declarative pin system.
   integration.
 - [Onboarding a fresh NixOS machine](docs/ONBOARDING.md) — multi-host flake,
   hardware files, secrets provisioning, preflight downloads.
+- [Bootable USB](docs/USB.md) — `nix build .#usb`, the installer image that
+  carries this checkout, and the `dd` / `nixos-install` steps.

@@ -11,7 +11,9 @@ the one rule to remember.
 
 ## 1. Install NixOS (any profile)
 
-Install with the minimal installer. Disk layout does not need to match the
+Install with the minimal installer — or with the installer USB this repo
+builds, which also carries the checkout (`nix build .#usb`, see
+[docs/USB.md](USB.md)). Disk layout does not need to match the
 operator machine, but if you want the same btrfs subvolume layout
 (`@`, `@nix`, `@swap`, `@snapshots`, `@home`), partition accordingly.
 Without `/swap` (nodatacow subvolume hosting `/swap/swapfile`), the template
@@ -45,7 +47,10 @@ sudo ./scripts/setup.sh <name>
 ```
 
 `setup.sh` creates `hosts/<name>.nix` from `hosts/_generic.nix` (it never
-overwrites an existing host file) and walks through:
+overwrites an existing host file) and writes
+`programs.nixified.flakeAttr = "<name>"`, so `nixified switch/update`
+rebuild `.#<name>` — the host just created, not whichever attr the machine
+(or an installer image) was built from. It walks through:
 
 1. **Identity** — hostname, primary user, home directory, CPU vendor.
 2. **Features** — a preset (`minimal`, `desktop`, `gaming`, `full`, `keep`),

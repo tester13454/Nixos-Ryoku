@@ -131,7 +131,7 @@ Passthrough to the pin toolkit — everything in
 | Variable | Default | What it does |
 |---|---|---|
 | `NIXIFIED_DIR` | `$HOME/nixos` | Flake checkout to operate on |
-| `NIXIFIED_FLAKE` | `nixos` | Flake attr to build (`nixos`/`Dramatis`/`generic` on this repo) |
+| `NIXIFIED_FLAKE` | this host | Flake attr to build; the system exports `programs.nixified.flakeAttr`, which defaults to the host file name (`nixos` here, `generic` on the template) |
 | `NIXIFIED_NO_COMMIT` | `0` | `1` = skip commit+push entirely |
 | `NIXIFIED_NO_PUSH` | `0` | `1` = commit but don't push |
 | `NIXIFIED_NO_CLEAN` | `0` | `1` = skip the prune/gc/optimise step |
@@ -164,15 +164,20 @@ Examples:
 programs.nixified = {
   enable = true;               # installs it and sets defaults
   directory = ~/nixos;         # NIXIFIED_DIR (shell env still wins at runtime)
-  flakeAttr = "nixos";         # NIXIFIED_FLAKE; this host also answers to "Dramatis"
+  flakeAttr = "nixos";         # NIXIFIED_FLAKE; defaults to the host file name
   autoPush = true;             # NIXIFIED_NO_PUSH=1 to skip per-run
   clean = true;                # NIXIFIED_NO_CLEAN=1 to skip per-run
   keepGenerations = 3;         # NIXIFIED_KEEP_GENERATIONS
 };
 ```
 
-The host files (`hosts/<name>.nix`) set `flakeAttr` per machine — a host
-must set the attr that matches its key in `nixosConfigurations`.
+The target follows the machine, not the alias used to build it:
+`parts/hosts.nix` defaults `flakeAttr` to the host **file** name, so a
+system built as `.#Dramatis` still runs `nixified switch` against
+`.#nixos`. Set `programs.nixified.flakeAttr` in `hosts/<name>.nix` to
+change it — `scripts/setup.sh` writes the host name it created there, so
+`nixified` targets the new machine rather than whichever attr built the
+installer.
 
 ---
 

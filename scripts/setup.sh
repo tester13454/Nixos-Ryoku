@@ -869,6 +869,14 @@ main() {
     info "Created $HOST_FILE."
   fi
 
+  # `nixified` rebuilds `--flake <dir>#<attr>` from NIXIFIED_FLAKE, which the
+  # running system exports. An image built through an alias (this repo's
+  # `.#Dramatis`) would otherwise make every shell on the new machine default
+  # to that alias. Write the attr this script just created, so the first
+  # switch and every later `nixified` run target the new host.
+  set_string programs.nixified.flakeAttr "$HOST"
+  info "nixified target: .#$HOST (programs.nixified.flakeAttr in $HOST_FILE)."
+
   if grep -qE '^[[:space:]]*my\.features[[:space:]]*=[[:space:]]*\{' "$HOST_FILE"; then
     HAS_FEATURES_BLOCK=1
   fi

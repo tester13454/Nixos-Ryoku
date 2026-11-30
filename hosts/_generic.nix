@@ -48,6 +48,11 @@
   # CPU vendor selects the right microcode + KVM module. Pick "amd" or "intel".
   myHost.cpuVendor = "amd";
 
+  # Flake attr `nixified` rebuilds by default. setup.sh writes the host name
+  # it created here; without the line, parts/hosts.nix falls back to this
+  # file's name. Uncomment and point elsewhere to rebuild a different attr.
+  # programs.nixified.flakeAttr = "<host>";
+
   # ---------------------------------------------------------------------
   # Feature toggles (modules/features.nix)
   # ---------------------------------------------------------------------
