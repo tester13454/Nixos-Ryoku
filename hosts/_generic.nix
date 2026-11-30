@@ -1,11 +1,16 @@
 # Template for a new machine — the leading underscore keeps it OUT of
 # host discovery (import-tree skips /_ paths), so the placeholder
 # assertions can never be evaluated by flake check or built by accident.
-# Copy to hosts/<name>.nix (dropping the underscore), edit the values,
-# git add — the host is then auto-discovered; no flake edit needed.
 #
-# Setup helper: ./scripts/setup.sh <name> walks through the rest
-# (hardware file, provision-secrets.sh, tailscale up).
+# You normally do not copy this by hand: `sudo ./scripts/setup.sh <name>`
+# creates hosts/<name>.nix from it, asks for identity + features + build
+# limits, generates the hardware file, provisions secrets, then builds.
+# Copying it manually still works — set ryoku.host.username and
+# myHost.cpuVendor, `git add`, and switch.
+#
+# Every option from modules/features.nix and modules/preflight.nix is
+# listed below, so the generated host is a complete base instead of a
+# one-flag stub. All toggles default to false except nixified.
 { config, lib, ... }:
 {
   imports = [ ./_generic-hardware.nix ];
@@ -17,7 +22,7 @@
   assertions = [
     {
       assertion = config.ryoku.host.username != "CHANGE_ME";
-      message = "hosts/generic.nix: ryoku.host.username is still the CHANGE_ME placeholder — copy this file to hosts/<name>.nix and set a real user (or run scripts/setup.sh <name>).";
+      message = "hosts/_generic.nix: ryoku.host.username is still the CHANGE_ME placeholder — copy this file to hosts/<name>.nix and set a real user (or run scripts/setup.sh <name>).";
     }
   ];
 
@@ -28,6 +33,7 @@
   # (see modules/host-identity.nix); override ryoku.host.homeDirectory too
   # if your homes live elsewhere.
   ryoku.host.username = "CHANGE_ME";
+  # ryoku.host.homeDirectory = "/home/CHANGE_ME";
 
   # Private operator checkout (mystuff builds from local source) vs public
   # install (signed release tarballs from configuration.nix myPlatform.release).
@@ -42,20 +48,103 @@
   # CPU vendor selects the right microcode + KVM module. Pick "amd" or "intel".
   myHost.cpuVendor = "amd";
 
-  # Feature selection is per-host; every flag defaults to OFF
-  # (modules/features.nix). This template enables only the management
-  # helper — opt into the desktop stack (gaming/waydroid/genymotion/...)
-  # by flipping the flags you want here.
-  my.features.nixified = true;
+  # ---------------------------------------------------------------------
+  # Feature toggles (modules/features.nix)
+  # ---------------------------------------------------------------------
+  # All default off; setup.sh turns on the ones you choose. Comment blocks
+  # are only for readability — every flag is an independent toggle.
 
-  # Opt-in asset downloads (modules/preflight.nix) — all default-off because
-  # they are multi-GB. Uncomment what you want:
-  # my.preflight.languagetoolNgrams = true;   # en is ~8.9G compressed
-  # my.preflight.agevisionModels = true;      # public ONNXs; gated FaceAge stays manual
-  # my.preflight.waydroidImages = true;       # headless `waydroid init`
+  # Desktop / daily driver
+  my.features.nixified = true;
+  my.features.spellChecker = false;
+  my.features.wallpaperEngine = false;
+  my.features.flatpak = false;
+  my.features.appImage = false;
+  my.features.alarmClock = false;
+  my.features.cloudflareWarp = false;
+
+  # Gaming
+  my.features.gaming = false;
+  my.features.steam = false;
+  my.features.obs = false;
+  my.features.moonlightSunshine = false;
+  my.features.vader3Pro = false;
+  my.features.bedrock = false;
+  my.features.epicGamesLauncher = false;
+  my.features.fortniteReady = false;
+  my.features.fightplanner = false;
+
+  # Android / virtual machines
+  my.features.waydroid = false;
+  my.features.genymotion = false;
+  my.features.blissos = false;
+
+  # Media / downloads
+  my.features.cobalt = false;
+  my.features.tiktok = false;
+  my.features.ttOffline = false;
+
+  # Network / privacy
+  my.features.spectrumBypass = false;
+
+  # AI gateways and local tooling
+  my.features.aiRouter = false;
+  my.features.freellmapi = false;
+  my.features.aiVram = false;
+  my.features.needleShell = false;
+  # supportAi needs a peer address in myLlamaRpc (see hosts/nixos.nix).
+  my.features.supportAi = false;
+  my.features.inference = false;
+  my.features.aiRepair = false;
+  my.features.deltaLocal = false;
+  # deltaLocalSolver expects a local GGUF under ~/AI/models (docs/DELTA-LOCAL.md).
+  my.features.deltaLocalSolver = false;
+  my.features.omphoria = false;
+  my.features.strata = false;
+  my.features.rea = false;
+  my.features.breezeTts = false;
+
+  # Platform / accounts
+  my.features.dramatis = false;
+  my.features.aegis = false;
+  my.features.guardian = false;
+  my.features.studyos = false;
+
+  # Persistent terminal hub: server-side tmux + sshd so terminal work
+  # survives closed windows and device switches (docs/PERSISTENT-SHELL.md).
+  my.persistentShell.enable = false;
+
+  # ---------------------------------------------------------------------
+  # Opt-in asset downloads (modules/preflight.nix)
+  # ---------------------------------------------------------------------
+  # All default-off because they are multi-GB. setup.sh only asks about the
+  # ones that match the features you enabled.
+  my.preflight.languagetoolNgrams = false;
+  my.preflight.agevisionModels = false;
+  my.preflight.waydroidImages = false;
+  my.preflight.breezeTtsModels = false;
+  my.preflight.salukiModel = false;
+  # my.preflight.ngramLanguages = [ "en" ];
+  # my.preflight.agevisionSources = [ ... ];
+
+  # ---------------------------------------------------------------------
+  # Build resources
+  # ---------------------------------------------------------------------
+  # Ryoku's Quickshell/Qt compile is the memory peak of a fresh install.
+  # One derivation at a time (max-jobs = 1) with two compiler jobs keeps that
+  # peak inside an 8–16 GiB machine; building many derivations at once is
+  # what triggered the OOM. Raise these on a larger box, e.g.
+  #   nix.settings.max-jobs = 2;
+  #   nix.settings.cores = 8;
+  # scripts/setup.sh passes the same limits explicitly for the first build.
+  nix.settings = {
+    max-jobs = lib.mkDefault 1;
+    cores = lib.mkDefault 2;
+  };
 
   # No btrfs @swap subvolume on a fresh disk until you create one
-  # (see hosts/generic-hardware.nix header). Until then, zram covers swap.
-  # Delete this line once /swap/swapfile exists.
+  # (see hosts/_generic-hardware.nix header). setup.sh offers to create
+  # /swap/swapfile and removes this line when it does; until then zram
+  # covers swap.
   swapDevices = lib.mkForce [ ];
 }
