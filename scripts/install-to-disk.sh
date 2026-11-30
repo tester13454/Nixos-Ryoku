@@ -227,15 +227,41 @@ confirm_target() {
   ask_yn "Last chance: wipe /dev/$name and install?" n || die "aborted; nothing was written."
 }
 
+# Default host name: the live image's hostname, bumped past any host file the
+# checkout already carries. Every image carries hosts/nixos.nix, so the plain
+# hostname "nixos" would collide on the first Enter press.
+default_host_name() {
+  local base candidate n=1
+  base=$(hostname -s 2>/dev/null || echo ryoku)
+  base=$(printf '%s' "$base" | tr -c 'A-Za-z0-9_-' '-' | sed 's/^-*//; s/-*$//')
+  [ -n "$base" ] || base=ryoku
+  candidate="$base"
+  while [ -e "$FLAKE_SRC/hosts/$candidate.nix" ]; do
+    n=$((n + 1))
+    candidate="${base}-${n}"
+  done
+  printf '%s' "$candidate"
+}
+
 asked_identity() {
-  local default_host default_user
-  default_host=$(hostname -s 2>/dev/null || echo ryoku)
-  default_host=$(printf '%s' "$default_host" | tr -c 'A-Za-z0-9_-' '-' | sed 's/^-*//; s/-*$//')
-  [ -n "$default_host" ] || default_host=ryoku
+  local default_host
 
   if [ -z "$HOST" ]; then
-    ask "Flake host name (hosts/<name>.nix)" "$default_host"
-    HOST="$REPLY"
+    default_host=$(default_host_name)
+    while :; do
+      ask "Flake host name (hosts/<name>.nix)" "$default_host"
+      HOST="$REPLY"
+      if ! valid_name "$HOST" || [ "$HOST" = "_generic" ]; then
+        warn "Use letters, digits, _ or - (not _generic)."
+        continue
+      fi
+      if [ -e "$FLAKE_SRC/hosts/$HOST.nix" ]; then
+        warn "hosts/$HOST.nix already exists in this checkout; pick another name."
+        default_host=$(default_host_name)
+        continue
+      fi
+      break
+    done
   fi
   valid_name "$HOST" || die "invalid host name '$HOST' (letters, digits, _ and -, not _generic)."
   [ "$HOST" != "_generic" ] || die "'_generic' is the template, not a host."
