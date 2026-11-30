@@ -71,8 +71,17 @@ in
   # Two-disk data pool (see the mergerfs-pool unit in configuration.nix).
   # ~/pool is the union of /home/pool and /mnt/data/pool, so anything written
   # there goes to whichever SSD has the most free space.
-  home.file."pool".source = lib.mkIf (osConfig.fileSystems ? "/mnt/data")
-    (config.lib.file.mkOutOfStoreSymlink "/mnt/pool");
+  #
+  # The gate wraps the whole entry, not just its `source`. Writing
+  #   home.file."pool".source = lib.mkIf cond ...
+  # still defines the attribute *name*, so on a host without /mnt/data the
+  # entry exists with neither source nor text and evaluation dies with
+  #   error: The option `home.file.pool.source' was accessed but has no value
+  #   defined
+  # which breaks the entire rebuild, not just the ~/pool link.
+  home.file."pool" = lib.mkIf (osConfig.fileSystems ? "/mnt/data") {
+    source = config.lib.file.mkOutOfStoreSymlink "/mnt/pool";
+  };
 
   # Epic Games Launcher — Epic's first-party native Linux client (Preview
   # since 2026-10-14) and the expected delivery vehicle for Fortnite on
