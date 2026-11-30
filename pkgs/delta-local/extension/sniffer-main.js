@@ -20,11 +20,27 @@
  * Read-only: it never modifies any request, response, or page behaviour.
  * It holds no chrome.* APIs (the main world has none), posts only to the
  * same window and origin, and stops at the first patch.
+ *
+ * v0.7.12 INTEGRITY LIMIT, stated plainly: a script already running in this
+ * world can read everything this file does and can postMessage its own
+ * __dlocal:"net" messages — no secret placed in the MAIN world is safe from
+ * the page. The sid handshake therefore cannot authenticate the sender; it
+ * only defeats replay/foreign-window confusion, and the receiving side
+ * additionally allowlists the URL shapes it accepts. The residual risk is a
+ * page fabricating a payload that the HUD displays — the extension never
+ * synthesizes input events, so nothing is submitted automatically, and every
+ * answer is still faced with the platform's released answer by the trust
+ * flywheel.
  */
 (function () {
   "use strict";
   if (window.__dlocalMainPatched) return;
-  window.__dlocalMainPatched = true;
+  /* non-enumerable: the flag must not show up in the page's global
+   * namespace scans (Object.keys(window), for..in) — it is our own bookkeeping,
+   * not something the page has any business iterating over. */
+  try {
+    Object.defineProperty(window, "__dlocalMainPatched", { value: true, enumerable: false });
+  } catch (e) { window.__dlocalMainPatched = true; return; }
 
   var post = function (msg) {
     try {
@@ -32,12 +48,42 @@
     } catch (e) { /* never touch the page */ }
   };
 
-  var postBody = function (url, body) {
-    post({
+  /* v0.7.12: session id handed over by the isolated world at install time.
+   * Every mirrored message carries it, so the receiving side can tell our own
+   * bridge traffic from a stale/replayed or foreign-window message. NOTE:
+   * this is NOT an authentication secret — anything in the MAIN world is
+   * readable by page scripts. It blocks replay/cross-window confusion only;
+   * see the header comment for the honest limit. */
+  var SID = null;
+
+  var postBody = function (url, body, auth) {
+    var m = {
       __dlocal: "net",
       url: String(url || ""),
       body: String(body == null ? "" : body).slice(0, 2000000)
-    });
+    };
+    if (SID) m.sid = SID;
+    /* the app's own Authorization header rides along so the isolated world
+     * can harvest the FRESH token (it cannot see these calls itself) */
+    if (auth) m.auth = String(auth);
+    post(m);
+  };
+
+  var authFromInit = function (init) {
+    try {
+      if (!init) return null;
+      var h = init.headers;
+      if (!h) return null;
+      if (typeof h.get === "function") return h.get("Authorization") || h.get("authorization") || null;
+      if (Array.isArray(h)) {
+        for (var i = 0; i < h.length; i++) {
+          if (String(h[i][0]).toLowerCase() === "authorization") return h[i][1];
+        }
+        return null;
+      }
+      if (typeof h === "object") return h.Authorization || h.authorization || null;
+    } catch (e) {}
+    return null;
   };
 
   /* ---- 1. mirror the page's own responses -------------------------------- */
@@ -46,9 +92,11 @@
     window.fetch = function () {
       var args = arguments;
       var url = (args[0] && args[0].url) || args[0];
+      var auth = null;
+      try { auth = authFromInit(args[1]); } catch (e) {}
       return origFetch.apply(this, arguments).then(function (resp) {
         try {
-          resp.clone().text().then(function (t) { postBody(url, t); }).catch(function () {});
+          resp.clone().text().then(function (t) { postBody(url, t, auth); }).catch(function () {});
         } catch (e) {}
         return resp;
       });
@@ -57,15 +105,22 @@
 
   var origOpen = XMLHttpRequest.prototype.open;
   var origSend = XMLHttpRequest.prototype.send;
+  var origSetHeader = XMLHttpRequest.prototype.setRequestHeader;
   XMLHttpRequest.prototype.open = function (m, u) {
-    try { this.__dlocalUrl = u; } catch (e) {}
+    try { this.__dlocalUrl = u; this.__dlocalAuth = null; } catch (e) {}
     return origOpen.apply(this, arguments);
+  };
+  XMLHttpRequest.prototype.setRequestHeader = function (k, v) {
+    try {
+      if (String(k).toLowerCase() === "authorization") this.__dlocalAuth = String(v);
+    } catch (e) {}
+    return origSetHeader.apply(this, arguments);
   };
   XMLHttpRequest.prototype.send = function () {
     var xhr = this;
     try {
       xhr.addEventListener("load", function () {
-        try { postBody(xhr.__dlocalUrl, xhr.responseText); } catch (e) {}
+        try { postBody(xhr.__dlocalUrl, xhr.responseText, xhr.__dlocalAuth); } catch (e) {}
       });
     } catch (e) {}
     return origSend.apply(this, arguments);
@@ -121,29 +176,36 @@
     } catch (e) {}
     /* the client-side components that hold the task.
      * Vue 2 puts __vue__ on the element; Vue 3 puts __vueParentComponent
-     * (and __vnode) there — read both. */
+     * (and __vnode) there — read both.
+     * v0.7.11: mount points FIRST. The expando sits on the mount root (and
+     * a handful of tree nodes), so the walk starts with the usual app roots
+     * and only falls back to the whole-DOM walk when none of them carried a
+     * component. Same result, a fraction of the per-element property reads. */
     try {
-      var nodes = document.querySelectorAll("*");
-      for (var i = 0; i < nodes.length && out.vue.length < 160; i++) {
-        var vm = null;
-        try { vm = nodes[i].__vueParentComponent || nodes[i].__vue__ || null; } catch (e) {}
-        if (!vm) continue;
-        /* Vue 3: the element carries the parent component instance */
-        var inst = vm;
-        try {
-          if (vm.$ && vm.$ && vm.$.subTree && vm.$.subTree.component) inst = vm.$.subTree.component.proxy || vm.$.subTree.component;
-        } catch (e) {}
-        if (!inst) continue;
-        out.hasVue = true;
-        var where = nodes[i].tagName.toLowerCase() + "." + (String(nodes[i].className || "").split(" ")[0] || "");
-        out.vue.push(vueItem(inst, where));
-        var kids = [];
-        try { kids = inst.$children || []; } catch (e) {}
-        for (var c = 0; c < kids.length && out.vue.length < 160; c++) {
-          if (!kids[c]) continue;
-          out.vue.push(vueItem(kids[c], where + " > child"));
+      var scanVue = function (nodes) {
+        for (var i = 0; i < nodes.length && out.vue.length < 160; i++) {
+          var vm = null;
+          try { vm = nodes[i].__vueParentComponent || nodes[i].__vue__ || null; } catch (e) {}
+          if (!vm) continue;
+          /* Vue 3: the element carries the parent component instance */
+          var inst = vm;
+          try {
+            if (vm.$ && vm.$ && vm.$.subTree && vm.$.subTree.component) inst = vm.$.subTree.component.proxy || vm.$.subTree.component;
+          } catch (e) {}
+          if (!inst) continue;
+          out.hasVue = true;
+          var where = nodes[i].tagName.toLowerCase() + "." + (String(nodes[i].className || "").split(" ")[0] || "");
+          out.vue.push(vueItem(inst, where));
+          var kids = [];
+          try { kids = inst.$children || []; } catch (e) {}
+          for (var c = 0; c < kids.length && out.vue.length < 160; c++) {
+            if (!kids[c]) continue;
+            out.vue.push(vueItem(kids[c], where + " > child"));
+          }
         }
-      }
+      };
+      scanVue(document.querySelectorAll("body > div, #app, #root, main, [data-v-app]"));
+      if (!out.hasVue) scanVue(document.querySelectorAll("*"));
     } catch (e) {}
     /* every script the page loaded — the task often arrives as one */
     try {
@@ -178,7 +240,9 @@
     window.addEventListener("message", function (e) {
       try {
         var d = e.data;
-        if (!d || d.__dlocal !== "probe-request") return;
+        if (!d) return;
+        if (d.__dlocal === "hello" && d.sid) { SID = String(d.sid); return; }
+        if (d.__dlocal !== "probe-request") return;
         if (e.source !== window || e.origin !== location.origin) return;
         var world = null;
         try { world = collectWorld(); } catch (err) { world = { error: String(err && err.message || err) }; }

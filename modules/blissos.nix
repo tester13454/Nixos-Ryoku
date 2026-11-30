@@ -69,7 +69,9 @@ in {
 
     programs.virt-manager.enable = true;
 
-    users.users.mst.extraGroups = [ "libvirtd" "kvm" ];
+    # Primary user comes from the host identity (hosts/<name>.nix), not a
+    # hardcoded account name, so the VM works on any machine.
+    users.users.${config.ryoku.host.username}.extraGroups = [ "libvirtd" "kvm" ];
 
     environment.systemPackages = [
       pkgs.qemu_kvm

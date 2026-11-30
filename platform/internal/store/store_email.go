@@ -182,3 +182,12 @@ UPDATE mail_outbox
 	}
 	return nil
 }
+
+// SetEmailVerified marks an account's address as verified at the given time.
+func (s *Store) SetEmailVerified(ctx context.Context, userID string, at time.Time) error {
+	_, err := s.pool.Exec(ctx, `UPDATE users SET email_verified_at = $2 WHERE id = $1`, userID, at)
+	if err != nil {
+		return fmt.Errorf("set email verified: %w", err)
+	}
+	return nil
+}

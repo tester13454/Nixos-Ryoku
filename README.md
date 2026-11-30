@@ -11,8 +11,12 @@ character platform, local inference stack, and the declarative pin system.
 - [AI-assisted update repair](docs/REPAIR.md) — failure-log capture, the
   shadow-worktree repair agent, the verification harness, and the
   human-gated switch.
+- [AI Router](docs/AI-ROUTER.md) — the local 9Router gateway: one
+  OpenAI-compatible endpoint over Antigravity/Claude Code/Codex/Copilot,
+  free tiers, and API-key providers.
 - [REA Studio](docs/REA-STUDIO.md) — the loopback reverse-engineering UI:
-  REA MCP + Ghidra + JDK 21, routed through OmniRoute and opencode.
+  REA MCP + Ghidra + JDK 21, routed through a local model endpoint and
+  opencode.
 - [delta-local](docs/DELTA-LOCAL.md) — the local truth-first study assistant:
   answers read from the platform's own payload, a local model that only
   labels complexity, writes wrong answers and teaches.

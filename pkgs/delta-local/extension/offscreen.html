@@ -1,0 +1,11 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>delta-local brain lane</title></head>
+<body>
+  <!-- The brain lane host. It exists only to hold one long loopback request:
+       a model answer may take minutes, and a service worker's fetch() is
+       terminated after 30 s. Nothing is rendered, nothing is persisted. -->
+  <script src="relay-core.js"></script>
+  <script src="offscreen.js"></script>
+</body>
+</html>

@@ -2,6 +2,7 @@
 # `Dramatis` both resolve to this host — see flake.nix).
 # Shared defaults live in configuration.nix; only machine-specific
 # identity lives here so new hosts can be added without touching it.
+{ config, ... }:
 {
   imports = [ ./nixos-hardware.nix ];
 
@@ -34,13 +35,14 @@
   # modules/features.nix). This is the full operator profile:
   my.features = {
     dramatis = false; # platform stack off while not in use
+    supportAi = true; # support model + Funnel gateway, independent of dramatis
     inference = false;
     breezeTts = false;
     gaming = true;
     steam = true;
     obs = true;
     moonlightSunshine = true;
-    spellChecker = false;
+    spellChecker = true;
     wallpaperEngine = true;
     # This machine owns the Vader 3 Pro (MAC default in modules/vader3-pro.nix
     # — override `hardware.vader3-pro.mac` if the controller changes).
@@ -57,8 +59,8 @@
     blissos = true;    cobalt = true;
     flatpak = true;
     appImage = true;
-    cloudflareWarp = false;
-    spectrumBypass = true;
+    cloudflareWarp = true;
+    spectrumBypass = false;
     tiktok = true;
     studyos = false;
     nixified = true;
@@ -68,11 +70,22 @@
     # TT-Offline downloader CLI (`tt`) — source ships in pkgs/tt-offline/app.
     ttOffline = true;
     # AI-assisted update repair: failure-log capture, shadow-worktree agent,
-    # verified harness, human-gated switch. OmniRoute = provider layer.
-    aiRepair = true;
-    aiRepairOmniroute = true;
+    # verified harness, human-gated switch. Models come from the local Ollama
+    # daemon.
+    aiRepair = false;
+    # 9Router: one loopback endpoint for subscription/CLI providers
+    # (Antigravity, Claude Code, Codex, Copilot), free tiers and API keys.
+    # Dashboard on 127.0.0.1:20128; connect providers in the UI after the
+    # first switch (see docs/AI-ROUTER.md).
+    aiRouter = true;
+    # FreeLLMAPI: a second loopback gateway, this one over free-tier
+    # providers (Groq, Cerebras, Gemini, OpenRouter, NVIDIA, …) with
+    # routing, failover and per-key quota tracking. Dashboard on
+    # 127.0.0.1:3001; add provider keys after the first switch
+    # (see docs/FREELLMAPI.md).
+    freellmapi = true;
     # delta-local — the local truth-first browser study assistant. Its brain
-    # (the local model) talks to the OmniRoute gateway above; the extension
+    # (the local model) talks to the local Ollama daemon; the extension
     # itself is vendored in pkgs/delta-local and synced by
     # pkgs/delta-local/sync.sh.
     deltaLocal = true;
@@ -84,14 +97,16 @@
     aiVram = true;
     # needle_shell: offline NL->CLI (lighter than opencode repair agent).
     needleShell = true;
+    alarmClock = true;
     # omphoria: desktop chat client over the omp harness (live token/tool
     # streaming; interactive sibling of the headless repair agent).
-    omphoria = true;
+    omphoria = false;
     # Strata: HIP-backend inference engine, built from source (docs/AMD_HIP.md).
-    strata = true;
+    strata = false;
     # REA reverse-engineering stack: rea-agents MCP + Ghidra/JDK 21 +
-    # Rea Studio (loopback web UI, desktop entry) using OmniRoute/opencode.
-    rea = true;
+    # Rea Studio (loopback web UI, desktop entry) using the local model
+    # endpoint and opencode.
+    rea = false;
     # Guardian: child accounts with their own homes, screen-time limits, a
     # curfew, usage accounting and the owner dashboard. Off = nothing is
     # created. Add children like this:
@@ -104,6 +119,24 @@
     #   };
     guardian = true;
   };
+
+  # Persistent terminal hub: server-side tmux + sshd so terminal work survives
+  # closed windows and device switches (docs/PERSISTENT-SHELL.md).
+  my.persistentShell.enable = true;
+
+  # delta-local's brain is BUNDLED into the solver: no separate inference
+  # stack (my.features.inference stays off). On its first model request the
+  # solver spawns llama-server with this GGUF and serves /proxy/ollama*
+  # itself; the extension reaches it through the loopback solver, and the
+  # model can call the solver's exact SymPy engine back through math_solve.
+  # The user service reads $HOME read-only, so the GGUF can live there.
+  my.deltaLocal.solver.brain = {
+    enable = true;
+    # Resolved from the host identity, so the path follows the home directory
+    # instead of naming this machine's user.
+    model = "${config.ryoku.host.homeDirectory}/AI/models/saluki/Underdog-Saluki-27B-1.0-IQ2-mix.gguf";
+  };
+
   my.spectrumBypass.warpKeepAlive = false;
 
   # English ngram data is already on disk (15G, /var/lib/languagetool/ngrams/en)
@@ -132,40 +165,64 @@
   # sidecar fleet (features.nix defaults it on with dramatis).
   myInference.sidecar.enable = false;
 
-  # Distributed llama.cpp. llama-server runs here and offloads layers to the
-  # second machine's GPU over the LAN (RPC, port 47613) whenever that
-  # machine answers on that port; otherwise it runs local-only. See
-  # modules/llama-rpc.nix for why the launcher has to decide this at startup.
+  # Distributed llama.cpp. llama-server runs here and offloads the whole
+  # model to the second machine's GPU over the LAN (RPC, port 47613)
+  # whenever that machine answers on that port. The local card is not used
+  # at all in that mode (remoteOnly = true); the process here is only the
+  # RPC client and the HTTP front door. See modules/llama-rpc.nix.
   #
-  # TEMP: disabled — pkgs.llama-cpp-rpc (Vulkan+RPC) is a multi-hour C++
-  # compile and the long pole of every build. Flip back to true when the
-  # distributed model server is needed again (nothing else depends on it).
+  # The build is the upstream prebuilt release (pkgs/llama-cpp-rpc), not a
+  # local C++ compile. Its RPC protocol is 8.0.1: the peer's
+  # ggml-rpc-server must come from the same b12110 release.
+  # Enabled by my.features.supportAi, not by my.features.dramatis.
   myLlamaRpc = {
-    enable = false;
     rpcHost = "192.168.1.108";
     rpcPort = 47613;
     port = 38417;
-    # Ornith 1.5 35B-A3B, Q4_K_M: 20.4GB of weights, which fits on neither
-    # card alone (16GB local, 10GB on the peer), so it runs split across the
-    # two machines. Unsloth publishes no GGUF for the 1.5 35B, so bartowski's
-    # imatrix-calibrated build is the mirror used.
-    model = "/var/lib/llama-rpc/Ornith-1.5-35B-A3B-Q4_K_M.gguf";
-    modelUrl = "https://huggingface.co/bartowski/Ornith-1.5-35B-A3B-GGUF/resolve/main/Ornith-1.5-35B-A3B-Q4_K_M.gguf";
-    # "auto" lets llama.cpp fit the model to the memory that is actually
-    # free on both cards, instead of being told to offload everything and
-    # hoping. The fit fills the remote device first, so the peer gets the
-    # larger share of the two -- as far as its 10GB of VRAM allows.
-    gpuLayers = "auto";
-    # Free VRAM to leave on each device, in the order llama.cpp enumerates
-    # them: the remote GPU first, then the remote CPU (only present once
-    # the peer exposes its RAM over RPC), then the local card. The local
-    # card keeps the largest margin because it is shared with the other
-    # models on this machine.
-    extraFlags = [ "--fit-target" "512,1024,1024" ];
+    # The model server listens on the loopback only -- the front door is what
+    # faces the LAN -- so this does not have to be the public port + 1 (the
+    # module default). It must NOT be 38418: the E-Comerence/VANTAGE stack
+    # owns that. windows-model-tunnel.service runs
+    # `ssh -L 127.0.0.1:38418:127.0.0.1:38418 win-pc` (enabled at login) and
+    # model-gateway.service fronts it on 127.0.0.1:8010, so with the module
+    # default llama-server died on every start with
+    #   E srv start: couldn't bind HTTP server socket, hostname: 127.0.0.1, port: 38418
+    # and restart-looped every 5s. Worse, it failed quietly: the front door
+    # proxied the public port into that tunnel, so requests were answered by
+    # the Windows llama-server (model path C:\AI\...) instead of by the RPC
+    # client here, which looked like a working RPC setup. Verified free
+    # (nothing else listens in 38400-38599 except 38417/38418).
+    modelPort = 38419;
+    # LiquidAI LFM3 1.7B, Q8_0 (~1.8GB). Small enough that the whole model
+    # and its KV cache fit on the peer's 10GB card, which is why it is not
+    # layer-split across both machines any more.
+    model = "/var/lib/llama-rpc/LFM3-1.7B-Q8_0.gguf";
+    modelUrl = "https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/resolve/main/LFM3-1.7B-Q8_0.gguf";
+    # Backwards compatibility for an un-upgraded Windows peer (RPC protocol
+    # 7.0.0) is a switch, not a negotiation: set rpcProtocol = "7" to use
+    # pkgs/llama-cpp-rpc-legacy (b11429 / v0.6.0). That build predates LFM3
+    # support, so the model has to change too, e.g.:
+    #   rpcProtocol = "7";
+    #   model = "/var/lib/llama-rpc/Qwen3-1.7B-Q8_0.gguf";
+    #   modelUrl = "https://huggingface.co/Qwen/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q8_0.gguf";
+    # The clean fix is to upgrade the Windows ggml-rpc-server with
+    # scripts/win-pc-upgrade-llama-rpc.ps1 and leave rpcProtocol at "8".
+    # All layers off the local machine: --device RPC0 restricts llama.cpp
+    # to the peer's GPU, so nothing is placed on this card.
+    gpuLayers = "99";
+    remoteOnly = true;
+    # LFM3 ships its chat template in the GGUF; --jinja makes the server
+    # apply it instead of the built-in default.
+    extraFlags = [ "--jinja" ];
     # The API and web UI are served on the LAN, not to the whole world.
     openFirewall = true;
-    firewallInterface = "wlp8s0";
+    # Current kernel names the wifi interface wlan0 (verified with
+    # `ip -brief addr`); the old wlp8s0 name no longer exists.
+    firewallInterface = "wlan0";
   };
+
+  # my.features.supportAi owns the llama-rpc server and its authenticated
+  # Tailscale Funnel gateway. The storefront (my.features.dramatis) stays off.
 
   # The RPC peer, so the address is readable in logs and the config.
   networking.hosts = {

@@ -176,6 +176,12 @@ in
       description = "Platform API port. Loopback by default; the browser reaches it through tailscale serve.";
     };
 
+    publicBaseUrl = lib.mkOption {
+      type = lib.types.str;
+      default = "https://nixos.unicorn-mixolydian.ts.net";
+      description = "Public URL used in verification emails and other externally reachable links.";
+    };
+
     openFirewall = lib.mkOption {
       type = lib.types.bool;
       default = false;
@@ -442,7 +448,7 @@ in
       fastLandingSecs = lib.mkOption { type = lib.types.int; default = 15; description = "Start-to-landing interval below which the expensive proof applies"; };
       landDwellSeconds = lib.mkOption { type = lib.types.int; default = 20; description = "Minimum seconds between first callback landing and completion"; };
       powAttemptsMax = lib.mkOption { type = lib.types.int; default = 10; description = "Failed proof submissions allowed per session before it dies"; };
-      requireHash = lib.mkOption { type = lib.types.bool; default = false; description = "Strict mode: only a verified Linkvertise anti-bypass hash credits (disables the PoW fallback). Enable only with the API token configured."; };
+      requireHash = lib.mkOption { type = lib.types.bool; default = true; description = "Strict mode: only a verified Linkvertise anti-bypass hash credits (disables the PoW fallback). Enable only with the API token configured."; };
       sessionTTLMinutes = lib.mkOption { type = lib.types.int; default = 10; description = "Session TTL in minutes"; };
       rateLimitHour = lib.mkOption { type = lib.types.int; default = 3; description = "Max sessions per hour per user"; };
       rateLimitDay = lib.mkOption { type = lib.types.int; default = 10; description = "Max sessions per day per user"; };
@@ -1024,7 +1030,7 @@ in
           ++ lib.optional (cfg.remoteModel.apiKeyFile != null) cfg.remoteModel.apiKeyFile;
         Environment = [
           "PLATFORM_ADDR=${cfg.bindAddress}:${toString cfg.port}"
-          "PLATFORM_BASE_URL=https://${cfg.bindAddress}:${toString cfg.port}"
+          "PLATFORM_BASE_URL=${cfg.publicBaseUrl}"
           "PLATFORM_DB_URL=postgres:///${dbName}?host=/run/postgresql&user=${dbUser}"
           "PLATFORM_ADAPTER_ADS=mock"
           "PLATFORM_ADAPTER_PAYMENTS=mock"

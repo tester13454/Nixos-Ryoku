@@ -7,6 +7,7 @@
 in {
   options.my.features = {
     dramatis = lib.mkEnableOption "the Dramatis web stack: platform, web client, Anubis, Linkvertise, model stack, age sidecars, and remote access";
+    supportAi = lib.mkEnableOption "the self-hosted support AI: the llama-rpc model server and its authenticated Tailscale Funnel gateway, independent of the Dramatis storefront";
     inference = lib.mkEnableOption "local inference without Dramatis";
     breezeTts = lib.mkEnableOption "the Breeze TTS 2 text-to-speech stack (BreezeBlue open-weight TTS: voice design / voice clone / voice direction) served locally from the operator's weights and the official inference runtime";
     gaming = lib.mkEnableOption "GameMode/GameScope and gaming tooling";
@@ -33,13 +34,15 @@ in {
     guardian = lib.mkEnableOption "the guardian: child accounts with their own homes, screen-time limits, a curfew, usage accounting and the owner dashboard (loopback web + CLI). Off = nothing is created; the per-child policy is declared per host";
     ttOffline = lib.mkEnableOption "the TT-Offline downloader CLI (tt): TikTok FYP scraping + yt-dlp/Cobalt video + Spotify/YouTube music, with its dev python env and CLI media toolchain (source ships in pkgs/tt-offline/app)";
     aiRepair = lib.mkEnableOption "the AI-assisted update repair stack: failure-log capture on nixified update/switch, the nix-repair orchestrator (shadow worktree + verification harness), and the opencode agent. Root exists only at the final human-approved switch";
-    aiRepairOmniroute = lib.mkEnableOption "the OmniRoute model-router gateway (loopback podman container) as the repair agent's provider layer; upstream provider keys come from /etc/secrets/omniroute.env";
-    rea = lib.mkEnableOption "the REA reverse-engineering stack: rea-agents MCP, Ghidra + JDK 21, and the Rea Studio local web UI (uses the existing OmniRoute gateway and opencode)";
+    aiRouter = lib.mkEnableOption "the local AI gateway (9Router): one OpenAI-compatible loopback endpoint over subscription/CLI providers (Antigravity, Claude Code, Codex, Copilot, Gemini CLI), free tiers, and API-key providers";
+    freellmapi = lib.mkEnableOption "FreeLLMAPI: one OpenAI-compatible loopback endpoint over the free tiers of ~87 LLM providers (smart routing, automatic failover, per-key quota tracking, encrypted keys)";
+    rea = lib.mkEnableOption "the REA reverse-engineering stack: rea-agents MCP, Ghidra + JDK 21, and the Rea Studio local web UI (local model endpoint + opencode)";
     aegis = lib.mkEnableOption "the Aegis security watcher: a signing sensor, an append-only watcher with rule + anomaly detection, and signed checkpoints for the Dramatis host";
     deltaLocal = lib.mkEnableOption "the delta-local browser extension: a local truth-first study assistant whose correct answers are read from the platform's own payload and whose local model only labels complexity, writes wrong answers and teaches (brain defaults to the local Ollama daemon)";
     deltaLocalSolver = lib.mkEnableOption "the delta-local solver: a loopback-only SymPy user service that computes exact answers (fractions, complex numbers, equations, systems, radicals — no model, no network) for problems the platform has not released yet, with a per-skill trust flywheel that verifies every answer against the platform once it releases its own";
     aiVram = lib.mkEnableOption "VRAM-aware model management: the ai-vram CLI plus automatic LRU eviction when the card is full";
     needleShell = lib.mkEnableOption "needle_shell: offline natural-language to CLI command layer (lighter than the opencode repair agent)";
+    alarmClock = lib.mkEnableOption "the Loud Alarm Clock (Rust + iced): daemon + GUI, replaces loud-alarm.sh";
     omphoria = lib.mkEnableOption "omphoria: the desktop chat client over the omp agent harness (live token/tool streaming, local ollama models)";
     strata = lib.mkEnableOption "Strata: the Strata inference engine (HIP backend for AMD Radeon) built from source per docs/AMD_HIP.md";
   };
@@ -53,6 +56,11 @@ in {
     myPlatform.ageServe.enable = lib.mkDefault cfg.dramatis;
     myPlatform.ageVision.enable = lib.mkDefault cfg.dramatis;
     myRemoteAccess.enable = lib.mkDefault cfg.dramatis;
+
+    # Support AI is its own stack: the model server and its public gateway do
+    # not require the storefront, Anubis, Linkvertise or the Dramatis web client.
+    myLlamaRpc.enable = lib.mkDefault cfg.supportAi;
+    myRemoteAccess.modelGateway.enable = lib.mkDefault cfg.supportAi;
 
     myInference.enable = lib.mkDefault (cfg.inference || cfg.dramatis);
     myInference.sidecar.enable = lib.mkDefault (cfg.inference || cfg.dramatis);
@@ -75,6 +83,10 @@ in {
     my.aiVram.enable = lib.mkDefault cfg.aiVram;
 
     my.needleShell.enable = lib.mkDefault cfg.needleShell;
+
+    my.freellmapi.enable = lib.mkDefault cfg.freellmapi;
+
+    my.alarmClock.enable = lib.mkDefault cfg.alarmClock;
 
     my.spectrumBypass.enable = lib.mkDefault cfg.spectrumBypass;
 

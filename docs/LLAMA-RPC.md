@@ -6,8 +6,83 @@ Two machines on the LAN, one model, one API. The NixOS workstation runs
 
 | Role        | Host              | Address       | Port   |
 |-------------|-------------------|---------------|--------|
-| API client  | NixOS (Dramatis)  | 192.168.1.112 | 38417  |
+| API client  | NixOS (Dramatis)  | 192.168.1.31  | 38417  |
+| model server (loopback only) | NixOS (Dramatis) | 127.0.0.1 | 38419 |
 | RPC server  | Windows           | 192.168.1.108 | 47613  |
+
+The NixOS address is DHCP: `.100` in old notes, `.112` after that, `.31`
+now; some firewall examples below still use the older ones. Pin it with a
+DHCP reservation, or update the Windows rules with `Set-NixosClient.ps1`.
+
+### Port 38418 belongs to another project — do not use it
+
+`myLlamaRpc.modelPort` is loopback-only and here is **38419**, not the
+module default of `port + 1`. Loopback 38418 is owned by the
+E-Comerence/VANTAGE stack (`~/Projects/E-Comerence/split`), which solves
+the same problem the other way round: its `windows-model-tunnel.service`
+forwards loopback 38418 to a llama-server *on the Windows box* over SSH,
+and `model-gateway.service` puts an authenticated proxy on
+`127.0.0.1:8010` in front of it. It never speaks the RPC protocol.
+
+Using 38418 here fails in two ways at once, both seen on 2026-11-12:
+
+- `llama-server` cannot bind and restart-loops every 5s:
+  `E srv start: couldn't bind HTTP server socket, hostname: 127.0.0.1, port: 38418`.
+- The failure is masked. The front door still accepts on 38417 and proxies
+  to 38418, which is the tunnel, so requests succeed — answered by the
+  *Windows* model. The tell is the model path in the reply: a
+  `C:\AI\models\...` path means the tunnel, `/var/lib/llama-rpc/...` means
+  this RPC client.
+
+A quick check that the RPC path is really the one serving, on a spare port
+that no other service owns:
+
+```sh
+BIN=$(systemctl show -p ExecStart --value llama-server | grep -o '/nix/store/[^ ]*-llama-cpp-rpc[^ ]*/bin/llama-server' || true)
+# or take it from the launcher script the unit points at
+"$BIN" --rpc 192.168.1.108:47613 --list-devices    # expect RPC0 (peer GPU) + RPC1 (peer RAM)
+```
+
+## Current build (2026-11): prebuilt binaries, protocol 8
+
+The Nix side no longer compiles llama.cpp. `pkgs/llama-cpp-rpc` fetches
+upstream's prebuilt release archive (`b12110`, llama.cpp v0.9.0, Vulkan +
+RPC). `pkgs/llama-cpp-rpc-legacy` fetches `b11429` (v0.6.0) for old peers.
+The model is LiquidAI LFM3 1.7B Q8_0, and `remoteOnly = true` keeps every
+layer and the KV cache on the peer.
+
+Both ends must agree on the RPC **major** protocol version:
+
+| Build  | llama.cpp | RPC protocol | Notes |
+|--------|-----------|--------------|-------|
+| b11429 | v0.6.0    | 7.0.0        | old Windows installs; predates LFM3 |
+| b11450 | --        | 8.0.0        | first 8.x build |
+| b12110 | v0.9.0    | 8.0.1        | current default |
+
+Use `myLlamaRpc.rpcProtocol = "7"` to run the old client against an
+un-upgraded Windows server. That path cannot load LFM3 (support landed
+upstream on 2026-10-27, after v0.6.0), so it also needs an older model.
+The real fix is to update the Windows side.
+
+## Upgrading the Windows peer
+
+`ggml-rpc-server` on port 47613 is a **tensor-compute protocol only**. It
+has no file transfer, no command execution and no self-update, so it
+cannot be used to push its own upgrade. Ollama's HTTP API is a different
+thing: `/api/pull` can fetch a model on a remote Ollama, but it cannot
+replace an installed binary either.
+
+To replace the Windows `ggml-rpc-server`, use a real management channel
+(RDP, OpenSSH Server, WinRM, or SMB) and run
+`scripts/win-pc-upgrade-llama-rpc.ps1` there. It stops the task, backs up
+the current binaries, downloads the matching release, copies it in,
+optionally fixes the firewall allowance and restarts the task. `-ClientIP` is
+optional: it defaults to this machine's current address, resolved from
+`dramatis.local` (the address is DHCP and the MAC randomised, so a hardcoded
+value rots). The rule should admit only that address, because the RPC server
+has no authentication. The SSH rule on win-pc is different: it is scoped to
+`192.168.1.0/24`, not to one address, so an address change can never lock the
+admin tunnel out again.
 
 ## The model
 
@@ -70,7 +145,8 @@ That is 70% of the model on the peer, `42/42 layers offloaded to GPU`, and
 
 | Where | What |
 |-------|------|
-| `pkgs/llama-cpp-rpc/default.nix` | llama.cpp **v0.6.0** built with `vulkanSupport = true` **and** `rpcSupport = true` |
+| `pkgs/llama-cpp-rpc/default.nix` | prebuilt llama.cpp **b12110** (v0.9.0), Vulkan + RPC, protocol 8.0.1 |
+| `pkgs/llama-cpp-rpc-legacy/default.nix` | prebuilt llama.cpp **b11429** (v0.6.0), protocol 7.0.0, for un-upgraded peers |
 | `modules/llama-rpc.nix` | the module: launcher, systemd units, watcher, firewall, options |
 | `hosts/nixos.nix` | the host's settings (peer address, ports, firewall interface) |
 
@@ -165,22 +241,30 @@ so below that the offload report is suppressed entirely.
 
 ## Plan B: the Windows side
 
-The two ends must speak the same RPC protocol. This build speaks
-**RPC protocol 7.0.0** (`ggml/include/ggml-rpc.h`: `RPC_PROTO_MAJOR_VERSION 7`).
+The two ends must speak the same RPC protocol. The default build
+(`b12110`) speaks **RPC protocol 8.0.1**; the legacy build (`b11429`)
+speaks **7.0.0**.
 
-> **The rolling release builds are NOT compatible.** The protocol was bumped
-> to 8.0.0 after the v0.6.0 tag: `b11449` is the last build on 7.0.0 and
-> `b11450` is the first on 8.0.0. A mismatched major version makes the
-> client abort with `RPC server version mismatch`.
+> **The rolling release builds are NOT cross-compatible across the 7/8
+> boundary.** `b11429` is the last build on 7.0.0 and `b11450` is the first
+> on 8.0.0. A mismatched major version makes the client abort with
+> `RPC server version mismatch`.
 
 ### The exact build to use
 
-    https://github.com/ggml-org/llama.cpp/releases/download/b11429/llama-b11429-bin-win-vulkan-x64.zip
-    https://github.com/ggml-org/llama.cpp/releases/download/b11429/llama-b11429-bin-win-sycl-x64.zip
+    https://github.com/ggml-org/llama.cpp/releases/download/b12110/llama-b12110-bin-win-vulkan-x64.zip
+    https://github.com/ggml-org/llama.cpp/releases/download/b12110/llama-b12110-bin-win-sycl-x64.zip
 
-`b11429` is the build number of the `v0.6.0` tag
-(commit `d81235049384534c167caea52b85a694f6103d14`), i.e. exactly the
-version built on the Nix side.
+`b12110` is the build number of the `v0.9.0` tag
+(commit `cd959bae9`), i.e. exactly the version fetched by
+`pkgs/llama-cpp-rpc`, and it speaks RPC protocol 8.0.1.
+
+An un-upgraded peer still runs `b11429` (v0.6.0, protocol 7.0.0); that pair
+only works with `myLlamaRpc.rpcProtocol = "7"`, and not with LFM3.
+
+The complete, ready-to-paste instruction set for the Windows side — install,
+service, firewall and SSH administration — is
+[`docs/WINDOWS-PEER-PROMPT.md`](WINDOWS-PEER-PROMPT.md).
 
 The vulkan zip contains (verified, not assumed):
 
@@ -236,6 +320,33 @@ is in the release artifacts; only the *version* has to match.
 Run it headless (a scheduled task at startup, or `nssm`/`sc.exe`), not
 interactively: the client is the only thing that should ever connect.
 
+### Boot persistence and recovery
+
+The live peer uses the native Task Scheduler task `llama-rpc` (SYSTEM, boot
+trigger, restart 999x at one-minute intervals, no execution limit). That task
+already survives a reboot on its own.
+
+`scripts/win-pc-persist-llama-rpc.ps1` adds the second layer. Run it elevated
+on the Windows PC (or copy it to `C:\llama-rpc\tools` and run it there):
+
+    powershell -ExecutionPolicy Bypass -File .\win-pc-persist-llama-rpc.ps1
+
+It installs and starts these pieces:
+
+* `llama-rpc` is re-registered with explicit `StartWhenAvailable` and
+  battery settings while keeping its boot trigger and action.
+* `llama-rpc-watchdog` is a SYSTEM task that runs at boot and every five
+  minutes. It checks the `ggml-rpc-server.exe` process **and** the listening
+  socket, and restarts `llama-rpc` if either disappears. It waits up to 30
+  seconds during a boot start, so a slow bind is not mistaken for a crash.
+  Its log is `C:\llama-rpc\logs\watchdog.log`.
+* `sshd` gets Windows service recovery actions, so the management channel is
+  restarted if it crashes.
+
+The watchdog deliberately does not use a bare TCP connect as its health
+check: `ggml-rpc-server` has a one-connection backlog, so a connected
+`llama-server` can make a probe time out while the peer is healthy.
+
 > **One client at a time.** `ggml-rpc-server` serves a single client at a
 > time and listens with a backlog of one. Nothing else may connect to it.
 
@@ -259,6 +370,74 @@ cycles) and restarts `llama-server` into RPC mode:
     llama-rpc-watch: peer state changed: local -> rpc
     llama-rpc-watch: mode mismatch: running=local desired=rpc; restarting llama-server.service
     llama-rpc-watch: server reached the requested mode (rpc)
+
+## Verified peer state (2026-11-11)
+
+Installed and tested end to end from this machine over SSH:
+
+| | |
+|---|---|
+| OS | Windows 11 Pro build 26200 |
+| CPU / GPU / RAM | Ryzen 7 3700X (16 threads), Arc B570, 15.9 GB |
+| Backend | SYCL, llama.cpp `b12110` (0.9.0-dev), GPU device `SYCL0` |
+| Task | `llama-rpc`, SYSTEM, AtStartup, restart 999x/1 min, no time limit |
+| Persistence | `llama-rpc` boot task + `llama-rpc-watchdog` every 5 min; `sshd` service recovery |
+| Command | `ggml-rpc-server.exe -H 0.0.0.0 -p 47613 -d SYCL0,CPU -t 16` |
+| Network | Wi-Fi, DHCP — hence `0.0.0.0` plus a firewall scoped to .100/.112 |
+| SSH | `jakep`, key-only, admin (High integrity), `AllowUsers jakep` |
+
+`-H 0.0.0.0` rather than a literal address is deliberate while the peer is on
+DHCP: binding a lease address makes the service fail to start after a lease
+change. The firewall rule is then the only control, which is why it lists
+exactly two addresses and not a subnet.
+
+Measured with LFM3-1.7B-Q8_0, `--device RPC0`, 4K context:
+
+| | |
+|---|---|
+| Model load | 138 s (1.8 GB GGUF uploaded over Wi-Fi) |
+| Peer VRAM used | 1998 MiB of the B570 — weights and KV, nothing local |
+| Generation | 14.7–17.4 tok/s |
+| Prompt eval | 10–29 tok/s |
+
+Those numbers are **latency-bound, not bandwidth-bound**: every layer's
+matrices round-trip to the peer per token, so ~67 ms/token is roughly 32
+layers of Wi-Fi round trip. Wired Ethernet to the Windows box is the single
+biggest improvement available; a 1.7B model on a B570 should be an order of
+magnitude faster locally.
+
+### The GPU is shared with the owner's own model
+
+`C:\AI\llama.cpp\llama-server.exe` may be running the owner's 27B
+`Underdog-Saluki-27B-1.0-IQ2-mix.gguf` on `127.0.0.1:20131`, holding ~6.6 GB
+of the B570. With `--device RPC0` this client only uses the peer's **GPU**, so
+the two cannot be resident at once: with saluki loaded the RPC model has
+~2.8 GB and its load fails. Stop saluki first:
+
+    ssh jakep@192.168.1.108 'Stop-Process -Name llama-server -Force'
+
+or restart it afterwards with its original command line:
+
+    C:\AI\llama.cpp\llama-server.exe --model C:\AI\models\saluki\Underdog-Saluki-27B-1.0-IQ2-mix.gguf --host 127.0.0.1 --port 20131 --ctx-size 8192 --threads 14 --n-gpu-layers 999 --no-webui
+
+Keeping it off the GPU permanently (or using a smaller quant/context) would
+let the two coexist; otherwise the RPC load fails and the watcher counts it as
+an RPC failure.
+
+### Remote upgrade, tested
+
+`scripts/win-pc-upgrade-llama-rpc.ps1` was run against the live peer over SSH
+and replaces the binaries, restarts the task and re-points the firewall. Two
+bugs found that way, both fixed:
+
+* current Windows release zips are **flat** (no `llama-<build>/` directory),
+  so the script now falls back to the extraction root;
+* `-File` passes `a,b` as one string, so `-ClientIP` is split on commas, and
+  the task is restarted *before* the firewall update so a firewall error can
+  never leave the peer down.
+
+    scp scripts/win-pc-upgrade-llama-rpc.ps1 jakep@192.168.1.108:C:/llama-rpc/tools/
+    ssh jakep@192.168.1.108 'powershell -File C:\llama-rpc\tools\Update-LlamaRpc.ps1 -Build b12110 -Backend sycl -ClientIP 192.168.1.100,192.168.1.112'
 
 and the launcher log shows which mode it started in:
 

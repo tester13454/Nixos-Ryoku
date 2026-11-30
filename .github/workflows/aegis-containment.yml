@@ -64,7 +64,7 @@ jobs:
       RISK: ${{ github.event.client_payload.risk || inputs.risk }}
       REASONS: ${{ toJSON(github.event.client_payload.reasons) }}
       HOLD_SECONDS: "600"
-      UPSTREAM: ${{ vars.AEGIS_UPSTREAM || 'http://127.0.0.1:8088' }}
+      UPSTREAM: ${{ vars.AEGIS_UPSTREAM || 'http://127.0.0.1:8092' }}
       TS_API_KEY: ${{ secrets.TS_API_KEY }}
       AUDIT_WEBHOOK: ${{ secrets.AEGIS_AUDIT_WEBHOOK }}
     steps:
@@ -135,7 +135,7 @@ jobs:
           set -euo pipefail
           target="${{ steps.device.outputs.dns }}"
           ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20 \
-            "root@${target}" 'tailscale funnel reset; tailscale serve reset'
+            "root@${target}" 'systemctl stop tailscale-serve.service; systemctl mask tailscale-serve.service'
           echo "ACTION=cut_funnel" >> "$GITHUB_ENV"
 
       - name: Hold before restore (tier1)
@@ -155,7 +155,7 @@ jobs:
           # If a tier2 dispatch arrived, concurrency cancelled this run before
           # we got here, so the edge stays closed.
           ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20 \
-            "root@${target}" "tailscale funnel --https=443 --bg --yes ${UPSTREAM}"
+            "root@${target}" "systemctl unmask tailscale-serve.service; systemctl start tailscale-serve.service"
           echo "ACTION=restored_funnel" >> "$GITHUB_ENV"
 
       - name: Record the action

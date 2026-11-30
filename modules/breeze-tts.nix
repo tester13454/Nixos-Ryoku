@@ -93,7 +93,7 @@ in
         # an unprovisioned runtime must not take the system switch down with
         # it: a missing checkpoint or a venv whose interpreter was garbage
         # collected skips the unit instead of failing it (same pattern as the
-        # OmniRoute unit and the secret-gated units).
+        # other secret-gated units).
         ConditionPathExists = [
           "${cfg.weightsDir}/config.json"
           venvPython

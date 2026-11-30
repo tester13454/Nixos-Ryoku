@@ -9,9 +9,9 @@
 # THE BRAIN
 #   The extension never asks the model for the correct answer. The model may
 #   only label complexity, write a realistic WRONG answer for a planned miss,
-#   and teach through the Learn button. Default endpoint is the local
-#   OmniRoute gateway (http://127.0.0.1:20128/v1) with the gemma4 family:
-#   gemma4:e2b for the tiny classifier, gemma4:e4b for the reasoner.
+#   and teach through the Learn button. Default endpoint is the local Ollama
+#   daemon (http://127.0.0.1:11434/v1) with the gemma4 family: gemma4:e2b for
+#   the tiny classifier, gemma4:e4b for the reasoner.
 #
 # THE SOLVER (v0.5)
 #   DeltaMath withholds the correct answer until a problem instance is
@@ -52,9 +52,9 @@ in
 
     brain = {
       provider = lib.mkOption {
-        type = lib.types.enum [ "omni" "ollama" "custom" ];
+        type = lib.types.enum [ "ollama" "custom" ];
         default = "ollama";
-        description = "Which local model endpoint the extension talks to. omni = the OmniRoute gateway, ollama = a local Ollama daemon, custom = anything OpenAI-compatible.";
+        description = "Which local model endpoint the extension talks to. ollama = a local Ollama daemon, custom = anything OpenAI-compatible.";
       };
 
       baseUrl = lib.mkOption {
@@ -103,7 +103,7 @@ in
         model = lib.mkOption {
           type = lib.types.str;
           default = "";
-          example = "/home/mst/AI/models/saluki/Underdog-Saluki-27B-1.0-IQ2-mix.gguf";
+          example = "/var/lib/saluki/Underdog-Saluki-27B-1.0-IQ2-mix.gguf";
           description = "Path to the GGUF model file the solver loads (read-only; the service may read $HOME).";
         };
 
@@ -179,12 +179,8 @@ in
   config = lib.mkIf cfg.enable {
     assertions = [
       {
-        assertion = cfg.brain.provider != "omni" || config.my.features.aiRepairOmniroute;
-        message = "my.deltaLocal.brain.provider = \"omni\" needs the OmniRoute gateway: set my.features.aiRepairOmniroute = true, or point my.deltaLocal.brain at another local endpoint.";
-      }
-      {
-        assertion = cfg.solver.port != 20128 && cfg.solver.port != 20129;
-        message = "my.deltaLocal.solver.port collides with the OmniRoute gateway (20128/20129) — pick another loopback port.";
+        assertion = cfg.solver.port != 11434;
+        message = "my.deltaLocal.solver.port collides with the local Ollama daemon (11434) — pick another loopback port.";
       }
       {
         assertion = !cfg.solver.brain.enable || cfg.solver.brain.model != "";
@@ -192,10 +188,8 @@ in
       }
       {
         assertion = !cfg.solver.brain.enable
-          || (cfg.solver.brain.port != cfg.solver.port
-            && cfg.solver.brain.port != 20128 && cfg.solver.brain.port != 20129
-            && cfg.solver.brain.port != 11434);
-        message = "my.deltaLocal.solver.brain.port collides with the solver / OmniRoute / ollama ports — pick another loopback port.";
+          || (cfg.solver.brain.port != cfg.solver.port && cfg.solver.brain.port != 11434);
+        message = "my.deltaLocal.solver.brain.port collides with the solver / ollama port — pick another loopback port.";
       }
     ];
 

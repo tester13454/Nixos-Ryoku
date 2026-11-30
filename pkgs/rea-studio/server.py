@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Rea Studio: local, loopback-only web UI for REA + OmniRoute + opencode."""
+"""Rea Studio: local, loopback-only web UI for REA + a local model endpoint + opencode."""
 
 from __future__ import annotations
 
@@ -74,18 +74,18 @@ class Config:
         self.ghidra_dir = env_path("REA_STUDIO_GHIDRA_DIR", "")
         self.java_home = env_path("REA_STUDIO_JAVA_HOME", "")
         self.skills_dir = env_path("REA_STUDIO_SKILLS_DIR", "")
-        self.omniroute_url = env_path(
-            "OMNIROUTE_URL", "http://127.0.0.1:20128/v1"
+        self.base_url = env_path(
+            "REA_STUDIO_BASE_URL", "http://127.0.0.1:11434/v1"
         ).rstrip("/")
-        self.provider = env_path("REA_STUDIO_PROVIDER", "omniroute")
-        self.default_model = env_path("REA_STUDIO_MODEL", "kr/claude-sonnet-4.5")
+        self.provider = env_path("REA_STUDIO_PROVIDER", "ollama")
+        self.default_model = env_path("REA_STUDIO_MODEL", "saluki")
         self.job_timeout = int(env_path("REA_STUDIO_JOB_TIMEOUT", "3600"))
         self.host = env_path("REA_STUDIO_HOST", "127.0.0.1")
         self.port = int(env_path("REA_STUDIO_PORT", "8733"))
         self.key_file = Path(
             env_path(
-                "REA_STUDIO_OMNIROUTE_KEY_FILE",
-                str(self.home / ".config/rea-studio/omniroute.key"),
+                "REA_STUDIO_API_KEY_FILE",
+                str(self.home / ".config/rea-studio/api-key"),
             )
         ).expanduser()
         self.api_key = self.load_api_key()
@@ -94,7 +94,7 @@ class Config:
 
 
     def load_api_key(self) -> str:
-        env_key = os.environ.get("OMNIROUTE_API_KEY", "").strip()
+        env_key = os.environ.get("REA_STUDIO_API_KEY", "").strip()
         if env_key:
             return env_key
         try:
@@ -168,7 +168,7 @@ def run_version(binary: str) -> tuple[bool, str]:
 
 
 def probe_models(timeout: float = 4.0) -> tuple[bool, list[str], str | None]:
-    url = f"{CFG.omniroute_url}/models"
+    url = f"{CFG.base_url}/models"
     headers = {"Accept": "application/json"}
     if CFG.api_key:
         headers["Authorization"] = f"Bearer {CFG.api_key}"
@@ -186,7 +186,7 @@ def probe_models(timeout: float = 4.0) -> tuple[bool, list[str], str | None]:
         return True, sorted(set(ids)), None
     except urllib.error.HTTPError as exc:
         if exc.code == 401:
-            return False, [], "authentication required — add the OmniRoute API key in Setup"
+            return False, [], "authentication required — add the API key in Setup"
         return False, [], f"HTTP {exc.code}"
     except (OSError, ValueError) as exc:
         return False, [], str(exc)
@@ -211,7 +211,7 @@ def health() -> dict:
         and os.access(ghidra / "support" / "analyzeHeadless", os.X_OK)
     )
     java_ok = bool(CFG.java_home and (Path(CFG.java_home) / "bin" / "java").is_file())
-    omni_ok, models, omni_error = probe_models()
+    endpoint_ok, models, endpoint_error = probe_models()
 
     result = {
         "ok": rea_ok and oc_ok and ghidra_ok and java_ok,
@@ -222,13 +222,13 @@ def health() -> dict:
             "opencode": {"ok": oc_ok, "detail": oc_version},
             "ghidra": {"ok": ghidra_ok, "detail": CFG.ghidra_dir or "not configured"},
             "java": {"ok": java_ok, "detail": CFG.java_home or "not configured"},
-            "omniroute": {
-                "ok": omni_ok,
-                "detail": omni_error or f"{len(models)} models",
+            "modelEndpoint": {
+                "ok": endpoint_ok,
+                "detail": endpoint_error or f"{len(models)} models",
             },
         },
         "models": models[:300],
-        "omniroute_url": CFG.omniroute_url,
+        "base_url": CFG.base_url,
         "default_model": CFG.default_model,
         "provider": CFG.provider,
     }
@@ -307,7 +307,7 @@ def _first_working_model() -> str:
                 {"model": candidate, "messages": [{"role": "user", "content": "ok"}], "max_tokens": 1}
             ).encode()
             req = urllib.request.Request(
-                f"{CFG.omniroute_url}/chat/completions",
+                f"{CFG.base_url}/chat/completions",
                 data=body,
                 headers={
                     "Authorization": f"Bearer {CFG.api_key}",
@@ -325,11 +325,11 @@ def _first_working_model() -> str:
 
 
 def resolve_model(raw: str | None = None) -> str:
-    """Resolve a requested model id to one the gateway actually serves.
+    """Resolve a requested model id to one the endpoint actually serves.
 
-    ``auto`` (and an empty/missing value) is not a real model on OmniRoute
-    for this key, so fall back to the first model that answers a chat
-    request. A requested id that the gateway rejects is also replaced.
+    ``auto`` (and an empty/missing value) is not a real model id, so fall
+    back to the first model that answers a chat request. A requested id
+    that the endpoint rejects is also replaced.
     """
     model = (raw if raw is not None else CFG.default_model or "").strip()
     if model.startswith(CFG.provider + "/"):
@@ -342,7 +342,7 @@ def resolve_model(raw: str | None = None) -> str:
             {"model": model, "messages": [{"role": "user", "content": "ok"}], "max_tokens": 1}
         ).encode()
         req = urllib.request.Request(
-            f"{CFG.omniroute_url}/chat/completions",
+            f"{CFG.base_url}/chat/completions",
             data=body,
             headers={
                 "Authorization": f"Bearer {CFG.api_key}",
@@ -434,10 +434,10 @@ def make_opencode_config(info: dict, model: str, run_dir: Path) -> dict:
         "provider": {
             provider: {
                 "npm": "@ai-sdk/openai-compatible",
-                "name": "OmniRoute",
+                "name": provider.capitalize(),
                 "options": {
-                    "baseURL": CFG.omniroute_url,
-                    "apiKey": CFG.api_key or "omniroute-local",
+                    "baseURL": CFG.base_url,
+                    "apiKey": CFG.api_key or "local",
                 },
                 "models": {model: {"name": model}},
             }
@@ -739,7 +739,6 @@ class Manager:
                 {
                     "OPENCODE_CONFIG": str(job.config_path),
                     "OPENCODE_CONFIG_DIR": str(CFG.opencode_config_dir),
-                    "OMNIROUTE_URL": CFG.omniroute_url,
                 }
             )
             if CFG.ghidra_dir:
@@ -1094,7 +1093,7 @@ class Handler(BaseHTTPRequestHandler):
                 {
                     "default_model": CFG.default_model,
                     "provider": CFG.provider,
-                    "omniroute_url": CFG.omniroute_url,
+                    "base_url": CFG.base_url,
                     "job_timeout": CFG.job_timeout,
                     "has_api_key": bool(CFG.api_key),
                     "key_file": str(CFG.key_file),

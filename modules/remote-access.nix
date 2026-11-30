@@ -14,6 +14,9 @@
 #     Funnel (not plain serve) is deliberate: serve is tailnet-only, while
 #     funnel exposes the same hostname on the public internet, which is what
 #     external validators such as Linkvertise require.
+#   * an independent Funnel mount for the authenticated model gateway. This
+#     is deliberately separate from `enable`: the model endpoint must be
+#     reachable from Vercel, while the storefront stack can stay off.
 #
 # What it deliberately does NOT do:
 #   * add the platform to networking.firewall.allowedTCPPorts. That is
@@ -25,6 +28,10 @@
 let
   cfg = config.myRemoteAccess;
   platformPort = config.myPlatform.port;
+  anubisCfg = config.myPlatform.anubis;
+  # When Anubis is enabled it is the actual front door; funnel to it instead
+  # of straight to the platform. Otherwise the platform stays directly reachable.
+  upstreamPort = if anubisCfg.enable then anubisCfg.port else platformPort;
 in
 {
   options.myRemoteAccess = {
@@ -37,11 +44,26 @@ in
     servePort = lib.mkOption {
       type = lib.types.port;
       default = 443;
-      description = "HTTPS port tailscale serve listens on, on tailscale0 only.";
+      description = "HTTPS port tailscale funnel listens on, on tailscale0 only.";
+    };
+
+    modelGateway = {
+      enable = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = "Expose the authenticated model gateway through Tailscale Funnel at https://<magicDNS>.";
+      };
+
+      port = lib.mkOption {
+        type = lib.types.port;
+        default = 8010;
+        description = "Loopback port of scripts/model-gateway.mjs.";
+      };
     };
   };
 
-  config = lib.mkIf cfg.enable {
+  config = lib.mkMerge [
+    (lib.mkIf cfg.enable {
     services.tailscale = {
       enable = true;
       # "client" mode: exit-node routing features off. This node serves the
@@ -53,7 +75,7 @@ in
     # Reachable from the tailnet only. Not allowedTCPPorts, which would open it
     # to every device on the local network.
     networking.firewall.interfaces."tailscale0" = {
-      allowedTCPPorts = [ cfg.servePort platformPort ];
+      allowedTCPPorts = [ cfg.servePort ] ++ lib.optionals (!anubisCfg.enable) [ platformPort ] ++ lib.optionals anubisCfg.enable [ anubisCfg.port ];
     };
 
     # tailscale serve config lives in tailscaled's own state, so this only has to
@@ -68,7 +90,7 @@ in
     systemd.services.tailscale-serve = {
       description = "Tailscale Funnel: expose the web app on the public internet over HTTPS";
       wantedBy = [ "multi-user.target" ];
-      after = [ "tailscaled.service" "platform.service" "network-online.target" ];
+      after = [ "tailscaled.service" "platform.service" "network-online.target" ] ++ lib.optionals anubisCfg.enable [ "anubis.service" ];
       wants = [ "network-online.target" ];
       serviceConfig = {
         Type = "oneshot";
@@ -76,12 +98,45 @@ in
         Restart = "on-failure";
         RestartSec = 10;
         ExecStart = [
-          "${lib.getExe pkgs.tailscale} funnel --https=${toString cfg.servePort} --bg --yes http://127.0.0.1:${toString platformPort}"
+          "${lib.getExe pkgs.tailscale} funnel --https=${toString cfg.servePort} --bg --yes http://127.0.0.1:${toString upstreamPort}"
         ];
         ExecStop = "${lib.getExe pkgs.tailscale} funnel reset";
       };
     };
 
-    environment.systemPackages = [ pkgs.tailscale ];
-  };
+      environment.systemPackages = [ pkgs.tailscale ];
+    })
+
+    # The model gateway is intentionally a separate opt-in. Vercel cannot join
+    # the tailnet, so this must use Funnel (public HTTPS), not Serve. The
+    # gateway still requires its bearer token; Funnel only provides transport.
+    (lib.mkIf cfg.modelGateway.enable {
+      services.tailscale = {
+        enable = true;
+        useRoutingFeatures = "client";
+        openFirewall = true;
+      };
+
+      networking.firewall.interfaces."tailscale0".allowedTCPPorts = [ cfg.modelGateway.port ];
+
+      systemd.services.tailscale-model-gateway = {
+        description = "Tailscale Funnel: expose the authenticated model gateway over HTTPS";
+        wantedBy = [ "multi-user.target" ];
+        after = [ "tailscaled.service" "network-online.target" ];
+        wants = [ "network-online.target" ];
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+          Restart = "on-failure";
+          RestartSec = 10;
+          ExecStart = "${lib.getExe pkgs.tailscale} funnel --https=${toString cfg.servePort} --bg --yes http://127.0.0.1:${toString cfg.modelGateway.port}";
+          # Remove only this HTTPS mount; `funnel reset` would also tear down
+          # the separate storefront mount if both features are ever enabled.
+          ExecStop = "${lib.getExe pkgs.tailscale} funnel --https=${toString cfg.servePort} off";
+        };
+      };
+
+      environment.systemPackages = [ pkgs.tailscale ];
+    })
+  ];
 }

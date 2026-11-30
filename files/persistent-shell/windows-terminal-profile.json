@@ -1,0 +1,7 @@
+{
+    "name": "Dramatis (tmux hub)",
+    "commandline": "ssh dramatis",
+    "startingDirectory": "%USERPROFILE%",
+    "colorScheme": "Campbell",
+    "antialiasing": "grayscale"
+}

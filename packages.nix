@@ -1,6 +1,16 @@
 # ~/nixos/packages.nix — add package names here, then:
 #   sudo nixos-rebuild switch --flake ~/nixos#nixos
-{ pkgs, lib, osConfig, ... }: {
+{ pkgs, lib, osConfig, inputs, ... }:
+
+let
+  # Easy Effects pinned to 8.3.0 built against Qt 6.11.2 (nixpkgs-ee in
+  # flake.nix). nixpkgs' 8.3.2 is built against Qt 6.12.0, whose QML engine
+  # segfaults during incubation (QTBUG-149933) as soon as the window opens on
+  # the Input page with more than a couple of plugins in the chain — the
+  # crash backtrace is QQmlVMEResolvedList -> list_count -> setInitialProperties.
+  easyeffectsPinned =
+    inputs.nixpkgs-ee.legacyPackages.${pkgs.stdenv.hostPlatform.system}.easyeffects;
+in {
   home.packages = with pkgs;
     [
       # Terminal & CLI
@@ -14,6 +24,10 @@
       bat
       delta
       minisign
+      # chafa — renders the fastfetch emblem (kitty-direct PNG) as block art on
+      # any terminal without the kitty graphics protocol: inside tmux and in
+      # Windows Terminal over ssh (ryoku-fastfetch picks chafa automatically).
+      chafa
 
       # Editors
       neovim
@@ -30,7 +44,17 @@
       eden
       zathura
       heroic
-      easyeffects
+      # Easy Effects: wrap to scrub Qt/QML import paths inherited from the
+      # Ryoku shell env (they point at Qt 6.12 modules, which must not shadow
+      # the pinned build's own Qt 6.11 ones). See easyeffectsPinned above.
+      (pkgs.writeShellApplication {
+        name = "easyeffects";
+        runtimeInputs = [ easyeffectsPinned ];
+        text = ''
+          unset QML2_IMPORT_PATH QML_IMPORT_PATH NIXPKGS_QT6_QML_IMPORT_PATH
+          exec ${easyeffectsPinned}/bin/easyeffects "$@"
+        '';
+      })
       webcord
       ghostty
       obsidian
@@ -119,5 +143,21 @@
     # local model endpoint + the gemma4 model ids).
     ++ lib.optionals osConfig.my.features.deltaLocal [
       osConfig.my.deltaLocal.package
+    ]
+    # Persistent terminal hub (modules/persistent-shell.nix): tmux in every
+    # login shell (also the first ssh login before HM has run), mosh for
+    # roaming/flaky links.
+    ++ lib.optionals osConfig.my.persistentShell.enable [
+      tmux
+      mosh
     ];
+  xdg.desktopEntries.easyeffects = {
+    name = "Easy Effects";
+    comment = "Audio effects for PipeWire applications";
+    exec = "easyeffects %U";
+    icon = "easyeffects";
+    terminal = false;
+    type = "Application";
+    categories = [ "AudioVideo" "Audio" ];
+  };
 }

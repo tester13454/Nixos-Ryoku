@@ -102,6 +102,7 @@ class BundledBrain:
     def __init__(self):
         self.proc = None
         self.spawn_attempts = 0
+        self.adopted = False
         self.lock = threading.Lock()
 
     def base_url(self):
@@ -112,7 +113,15 @@ class BundledBrain:
     def alive(self):
         if BRAIN_URL:
             return True                      # external server: not ours to manage
-        return self.proc is not None and self.proc.poll() is None
+        return self.adopted or (self.proc is not None and self.proc.poll() is None)
+
+    def _port_serving(self):
+        """Does something answer /health on the brain port right now?"""
+        try:
+            with urllib.request.urlopen(self.base_url() + "/health", timeout=2) as r:
+                return r.status == 200
+        except Exception:
+            return False
 
     def ensure(self):
         """Make sure a child llama-server is running. Returns the base URL,
@@ -120,7 +129,20 @@ class BundledBrain:
         if BRAIN_URL:
             return BRAIN_URL
         with self.lock:
+            if self.adopted:
+                if self._port_serving():
+                    return self.base_url()
+                self.adopted = False         # the adopted engine went away
             if self.alive():
+                return self.base_url()
+            # v0.7.11: adopt an engine that is ALREADY on the brain port. The
+            # child is spawned with start_new_session, so it can outlive this
+            # process (a nix switch, a crash, a manual restart): the next
+            # solver would otherwise lose the port race and stay brainless
+            # until a reboot. An engine already answering on our configured
+            # loopback port IS the bundled brain — own it, don't fight it.
+            if BRAIN_MODEL_FILE and self._port_serving():
+                self.adopted = True
                 return self.base_url()
             if self.spawn_attempts >= 3:
                 return None
@@ -197,7 +219,18 @@ MATH_TOOL = {
                 "expr": {"type": "string",
                          "description": "the expression/equation, e.g. \"3x^2-2x+8\", \"x^2-5x+6=0\", \"(3x^3-8x^2+12x-16)/(x-2)\", \"(3+2i)(3-2i)\""},
                 "kind": {"type": "string", "default": "auto",
-                         "description": "auto | arithmetic | equation | system | division | factor | simplify | polynomial | complex | squareconstant | quadprops | binomial | percent"},
+                         "description": "auto | arithmetic | equation | system | division | factor | simplify | polynomial | complex | squareconstant | quadprops | binomial | percent | completesquare | transform | endbehavior | regression | magicnumber | coordinate_plane | remainder | factorcheck"},
+                # v0.7.12: several engine families route on the SENTENCE, not
+                # just the expression (completesquare -> vertex form / vertex /
+                # axis / intermediate; division -> quotient vs remainder;
+                # quadprops -> which property is asked). Without the prompt a
+                # tool call can pick the right family but the wrong output.
+                "prompt": {"type": "string",
+                           "description": "the platform's own sentence for the problem, verbatim, when the question is worded (e.g. \"What is the axis of symmetry?\"). Pass it whenever the problem is phrased in words."},
+                "mathFrom": {"type": "string", "default": "qlines",
+                             "description": "where the expression came from: qlines | inline | prompt"},
+                "choices": {"type": "array", "items": {"type": "string"},
+                            "description": "multiple-choice option texts, for factor-theorem questions"},
             },
             "required": ["expr"],
         },
@@ -216,7 +249,13 @@ def math_tool_call(arguments):
     if not expr:
         return json.dumps({"ok": False, "error": "empty expr"})
     try:
-        out = do_solve({"expr": expr, "kind": kind, "mathFrom": "qlines"})
+        out = do_solve({
+            "expr": expr,
+            "kind": kind,
+            "mathFrom": str(args.get("mathFrom") or "qlines"),
+            "prompt": str(args.get("prompt") or ""),
+            "choices": args.get("choices") if isinstance(args.get("choices"), list) else [],
+        })
         return json.dumps({"ok": True, "answer": out.get("answer"),
                            "display": out.get("display"), "engine": out.get("engine")})
     except Exception as e:
@@ -738,6 +777,155 @@ def engine_quadratic_props(e, prompt):
     return [fmt_val(sp.simplify(r), True) for r in roots]
 
 
+# --------------------------------------------------------------------------
+# theorem questions ("If f(x)=..., what is the remainder when ... divided by
+# x-a?") are stated in prose, not as the "(A)/(B)" shape the division engine
+# needs. The client's line builder cannot split them reliably (both halves of
+# "f(x)=P ... divided by x-a" are references to the same function), so read
+# the dividend and the divisor out of the sentence itself. Exact, never a
+# guess: if either half does not parse as a univariate polynomial, this
+# declines and the normal cascade runs.
+# --------------------------------------------------------------------------
+_HTML_TAG = re.compile(r"</?[A-Za-z][^>]*>")
+
+
+def plain_math(s):
+    """LaTeX/HTML prompt -> plain math text (enough for f(x)=P and x-a)."""
+    s = _HTML_TAG.sub("", str(s or ""))
+    s = s.replace("\u2212", "-").replace("\u00a0", " ").replace("\u2009", " ")
+    s = re.sub(r"\\[()\[\]]", " ", s)
+    s = s.replace("\\cdot", "*").replace("\\times", "*").replace("\\div", "/")
+    s = s.replace("\\!", "").replace("\\,", " ").replace("\\;", " ")
+    for _ in range(6):
+        new = re.sub(r"\\frac\s*\{([^{}]*)\}\s*\{([^{}]*)\}", r"((\1)/(\2))", s)
+        if new == s:
+            break
+        s = new
+    s = re.sub(r"\\sqrt\s*\{([^{}]*)\}", r"sqrt(\1)", s)
+    s = s.replace("\\left", "").replace("\\right", "")
+    s = re.sub(r"\^\s*\{([^{}]*)\}", r"^(\1)", s)
+    s = re.sub(r"\{([^{}]*)\}", r"(\1)", s)
+    s = s.replace("\\", "")
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _fn_poly(text):
+    """`f(x)=<polynomial>` -> sympy expression (univariate), else None."""
+    m = re.search(r"f\s*\(\s*x\s*\)\s*=\s*([0-9A-Za-z^()+\-*/.\s]+)", text)
+    if not m:
+        return None
+    body = re.split(r"\s+(?:then|which|what|is|and|when|where|for)\b", m.group(1))[0].strip()
+    body = re.sub(r"[\s,;.]+$", "", body)
+    if not body:
+        return None
+    try:
+        v = sympify_safe(body.replace("^", "**"))
+    except SolveError:
+        return None
+    if not v.free_symbols:
+        return None
+    return v
+
+
+def _divisor_poly(text, x):
+    """`divided by <linear>` -> sympy expression, else None."""
+    m = re.search(
+        r"divid\w*\s+by\s+([0-9A-Za-z^()+\-*/.\s]+?)"
+        r"(?=\s*(?:\?|\.|,|;|$|\bif\b|\bthen\b|\bwhat\b|\bwhich\b))",
+        text, re.I)
+    if not m:
+        return None
+    try:
+        d = sympify_safe(m.group(1).strip().replace("^", "**"))
+    except SolveError:
+        return None
+    if d.free_symbols != {x} or sp.degree(d, x) != 1:
+        return None
+    return d
+
+
+def engine_theorem(prompt, choices):
+    """Exact remainder-theorem / factor-theorem answers read from the prompt.
+
+    Returns [answer] (a string) or None. Never guesses: declines unless the
+    dividend AND every candidate divisor parse exactly.
+    """
+    text = plain_math(prompt)
+    low = text.lower()
+    if "factor" not in low and "remainder" not in low:
+        return None
+    poly = _fn_poly(text)
+    if poly is None:
+        return None
+    x = sorted(poly.free_symbols, key=str)[0]
+    if sp.degree(poly, x) is None:
+        return None
+
+    # ---- remainder theorem: evaluate the dividend at the divisor's root ----
+    if "remainder" in low and "quotient" not in low \
+            and "in the form" not in low and "q(x)" not in low:
+        d = _divisor_poly(text, x)
+        if d is None:
+            return None
+        roots = sp.solve(d, x)
+        if len(roots) != 1:
+            return None
+        try:
+            rem = sp.expand(poly.subs(x, roots[0]))
+        except Exception:
+            return None
+        if rem.free_symbols:
+            return None
+        return [fmt_val(rem)]
+
+    # ---- factor theorem: test each candidate exactly ----------------------
+    if "factor" in low:
+        mc = []
+        for c in (choices or []):
+            c = _HTML_TAG.sub("", str(c)).strip()
+            # "Yes"/"No" choices describe the verdict, not a divisor; the
+            # divisor then has to come from the sentence ("Is x-3 a factor?").
+            if c and re.search(r"[0-9x]", c):
+                mc.append(c)
+        cands = list(mc)
+        if not cands:
+            # "Is x-3 a factor of ...?" — the sentence names the divisor.
+            m = re.search(r"\bis\s+\(?\s*([0-9x^+\-*/.\s]+?)\s*\)?\s+a\s+factor\b", text, re.I)
+            if m:
+                cands = [m.group(1).strip()]
+        if not cands:
+            cands = [c for c in re.findall(r"\(\s*([0-9x^+\-*/.\s]*x[0-9x^+\-*/.\s]*)\s*\)", text)
+                     if c.strip() != "x"]      # "(f(x)" is a reference, not a divisor
+        if not cands:
+            return None
+        negated = bool(re.search(r"\bnot\b", low))
+        factors, nonfactors = [], []
+        for c in cands:
+            try:
+                d = sympify_safe(plain_math(c).replace("^", "**"))
+            except SolveError:
+                continue
+            if d.free_symbols != {x} or sp.degree(d, x) != 1:
+                continue
+            try:
+                is_factor = sp.rem(sp.expand(poly), sp.expand(d), x) == 0
+            except Exception:
+                continue
+            (factors if is_factor else nonfactors).append(c)
+        pick = nonfactors if negated else factors
+        if mc:
+            if len(pick) == 1:
+                return [pick[0]]
+            return None
+        # free response: the question is a yes/no "is (x-a) a factor?"
+        if re.search(r"\bis\b", low) and "which" not in low and len(cands) == 1:
+            if len(factors) == 1:
+                return ["Yes"]
+            if len(nonfactors) == 1:
+                return ["No"]
+    return None
+
+
 def engine_division(e, prompt):
     """polynomial division / synthetic / remainder theorem. The client sends
     '(A) / (B)'. The prompt decides: quotient, remainder, or the combined
@@ -991,6 +1179,19 @@ def numeric_rationalize(e, kind):
 def do_solve(payload):
     kind = str(payload.get("kind") or "auto")
     raw_expr = str(payload.get("expr") or "")
+    # v0.7.10: theorem questions are prose ("If f(x)=P, what is the remainder
+    # when f(x) is divided by x-a?"). Read them from the prompt before the
+    # client's expression is parsed: the client's line builder cannot split
+    # those halves, and a junk expression must not mask a solvable problem.
+    try:
+        theorem = engine_theorem(payload.get("prompt"), payload.get("choices"))
+    except Exception:
+        theorem = None
+    if theorem:
+        engine_name = "sympy/factorTheorem" if "factor" in plain_math(payload.get("prompt")).lower() \
+            else "sympy/remainderTheorem"
+        return {"answer": theorem[0], "display": theorem[0], "engine": engine_name,
+                "converted": None, "alts": [], "steps": [engine_name]}
     # where the expression came from: the platform's structured math lines
     # (qlines) or inline LaTeX is math by construction; anything dug out of
     # the prompt text is prose-mined and still has to pass the prose guard
@@ -1124,6 +1325,14 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        # Chrome's Private Network Access: a public web origin asking the
+        # loopback is a preflighted case, and the preflight response carries
+        # this extra check. Without it the direct fetch dies under strict
+        # enforcement even though every other header was right (the relay
+        # path below does not need it — the answer path never broke). The
+        # solver only ever listens on 127.0.0.1, so this grants the page no
+        # reach it did not already have.
+        self.send_header("Access-Control-Allow-Private-Network", "true")
 
     def _json(self, code, obj, close=False):
         body = json.dumps(obj).encode()

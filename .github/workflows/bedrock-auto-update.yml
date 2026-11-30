@@ -1,0 +1,41 @@
+# Weekly BedrockOnLinux flake-input bump. Opens a PR instead of pushing to
+# main so the human-gated rebuild/switch in docs/NIXIFIED.md still applies.
+name: Bedrock auto-update
+
+on:
+  schedule:
+    - cron: "0 6 * * 1" # Mondays 06:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: bedrock-auto-update
+  cancel-in-progress: true
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+      - name: Update BedrockOnLinux input
+        run: nix flake update bedrock-on-linux
+      - uses: peter-evans/create-pull-request@v7
+        with:
+          branch: automation/bedrock-auto-update
+          commit-message: "chore(flake): update BedrockOnLinux input"
+          title: "chore(flake): update BedrockOnLinux input"
+          body: |
+            Automated weekly bump of the `bedrock-on-linux` flake input.
+
+            Review `flake.lock`, then run the normal `nixified` build/verify
+            pipeline before merging. Nothing is switched automatically.
+          labels: dependencies
+          delete-branch: true

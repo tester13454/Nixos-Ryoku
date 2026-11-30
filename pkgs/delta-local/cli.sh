@@ -7,13 +7,13 @@
 #   delta-local solver   run the local SymPy solver server (foreground)
 #   delta-local launch   start the browser with the extension loaded
 #
-# Everything here is local: the brain probe hits the loopback gateway only,
-# and the solver serves loopback exact math (no model, no network).
+# Everything here is local: the brain probe hits the loopback model endpoint
+# only, and the solver serves loopback exact math (no model, no network).
 set -euo pipefail
 
 ext="${DELTA_LOCAL_EXTENSION_DIR:-}"
-base="${DELTA_LOCAL_BRAIN_BASE_URL:-http://127.0.0.1:20128/v1}"
-provider="${DELTA_LOCAL_BRAIN_PROVIDER:-omni}"
+base="${DELTA_LOCAL_BRAIN_BASE_URL:-http://127.0.0.1:11434/v1}"
+provider="${DELTA_LOCAL_BRAIN_PROVIDER:-ollama}"
 reasoner="${DELTA_LOCAL_BRAIN_REASONER:-gemma4:e4b}"
 classifier="${DELTA_LOCAL_BRAIN_CLASSIFIER:-gemma4:e2b}"
 solver_port="${DELTA_LOCAL_SOLVER_PORT:-20130}"

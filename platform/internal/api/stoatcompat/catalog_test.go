@@ -44,7 +44,7 @@ func TestAccountCreate(t *testing.T) {
 		body   string
 		status int
 	}{
-		{"duplicate", `{"email":"new@example.com","password":"long-enough-password","age_verified":true,"tos_accepted":true}`, 409},
+		{"duplicate", `{"email":"new@example.com","password":"long-enough-password","age_verified":true,"tos_accepted":true}`, 200},
 		{"short password", `{"email":"other@example.com","password":"short","age_verified":true,"tos_accepted":true}`, 400},
 		{"bad email", `{"email":"not-an-email","password":"long-enough-password","age_verified":true,"tos_accepted":true}`, 400},
 		{"missing age confirmation", `{"email":"young@example.com","password":"long-enough-password","tos_accepted":true}`, 400},

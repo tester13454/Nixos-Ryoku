@@ -33,6 +33,15 @@ let
 
   remoteUnits = [ "tailscale-serve.service" ];
 
+  supportAiUnits = [
+    "tailscale-model-gateway.service"
+    "llama-server.service"
+    "llama-rpc-front.service"
+    "llama-rpc-fetch.service"
+    "llama-rpc-idle.service"
+    "llama-rpc-watch.service"
+  ] ++ [ "llama-rpc.socket" "llama-rpc-idle.timer" "llama-rpc-watch.timer" ];
+
   inferenceUnits = map (u: "${u}.service") [
     "ollama"
     "inference-models"
@@ -49,6 +58,7 @@ let
     ++ lib.optionals (!config.myPlatform.anubis.enable) anubisUnits
     ++ lib.optionals (!config.myPlatform.ageServe.enable) ageUnits
     ++ lib.optionals (!config.myRemoteAccess.enable) remoteUnits
+    ++ lib.optionals (!config.my.features.supportAi) supportAiUnits
     ++ lib.optionals (!config.myInference.enable) inferenceUnits;
 
   unitArgs = lib.concatStringsSep " " stopUnits;

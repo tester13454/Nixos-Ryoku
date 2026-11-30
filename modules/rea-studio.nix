@@ -18,13 +18,18 @@ in {
     };
     model = lib.mkOption {
       type = lib.types.strMatching "[A-Za-z0-9._:/+@-]+";
-      default = "kr/claude-sonnet-4.5";
-      description = "Default OmniRoute model id used by the analysis agent.";
+      default = "saluki";
+      description = "Default model id used by the analysis agent, as served by the local endpoint.";
     };
     provider = lib.mkOption {
-      type = lib.types.enum [ "omniroute" ];
-      default = "omniroute";
-      description = "Model provider. OmniRoute is the local gateway on 127.0.0.1:20128.";
+      type = lib.types.enum [ "ollama" "custom" ];
+      default = "ollama";
+      description = "Model provider. ollama = the local Ollama daemon; custom = any other OpenAI-compatible endpoint (set baseUrl).";
+    };
+    baseUrl = lib.mkOption {
+      type = lib.types.str;
+      default = "http://127.0.0.1:11434/v1";
+      description = "OpenAI-compatible base URL the analysis agent talks to.";
     };
     jobTimeout = lib.mkOption {
       type = lib.types.ints.positive;
@@ -41,12 +46,8 @@ in {
     (lib.mkIf cfg.enable {
       assertions = [
         {
-          assertion = cfg.provider != "omniroute" || config.my.features.aiRepairOmniroute;
-          message = "my.reaStudio.provider = \"omniroute\" requires my.features.aiRepairOmniroute = true (the local gateway on 127.0.0.1:20128).";
-        }
-        {
-          assertion = cfg.provider != "omniroute" || config.my.features.aiRepair;
-          message = "my.reaStudio.provider = \"omniroute\" currently requires my.features.aiRepair = true, because modules/ai-repair.nix gates the OmniRoute container on that feature.";
+          assertion = cfg.provider != "custom" || (builtins.match "https?://.*" cfg.baseUrl) != null;
+          message = "my.reaStudio.provider = \"custom\" needs my.reaStudio.baseUrl to be an http(s) URL.";
         }
       ];
 
@@ -64,7 +65,6 @@ in {
           GHIDRA_INSTALL_DIR = "${pkgs.ghidra}/lib/ghidra";
           JAVA_HOME = "${pkgs.jdk21}";
           REA_ANALYSIS_PROVIDER = "ghidra";
-          OMNIROUTE_URL = "http://127.0.0.1:20128/v1";
         };
 
         home.file.".local/share/applications/rea-studio.desktop".text = ''
@@ -72,7 +72,7 @@ in {
           Type=Application
           Name=REA Studio
           GenericName=Reverse-Engineering Studio
-          Comment=Analyze binaries and applications with REA, Ghidra, OmniRoute and opencode
+          Comment=Analyze binaries and applications with REA, Ghidra and opencode
           Exec=${pkgs.coreutils}/bin/env REA_STUDIO_PORT=${toString cfg.port} ${pkgs.rea-studio}/bin/rea-studio-open
           Icon=${pkgs.rea-studio}/share/icons/hicolor/scalable/apps/rea-studio.svg
           Terminal=false
@@ -99,12 +99,12 @@ in {
               "REA_STUDIO_PORT=${toString cfg.port}"
               "REA_STUDIO_MODEL=${cfg.model}"
               "REA_STUDIO_PROVIDER=${cfg.provider}"
+              "REA_STUDIO_BASE_URL=${cfg.baseUrl}"
               "REA_STUDIO_JOB_TIMEOUT=${toString cfg.jobTimeout}"
               "REA_STUDIO_STATE_DIR=${homeDir}/.local/state/rea-studio"
               "GHIDRA_INSTALL_DIR=${pkgs.ghidra}/lib/ghidra"
               "JAVA_HOME=${pkgs.jdk21}"
               "REA_ANALYSIS_PROVIDER=ghidra"
-              "OMNIROUTE_URL=http://127.0.0.1:20128/v1"
             ];
             StandardOutput = "journal";
             StandardError = "journal";

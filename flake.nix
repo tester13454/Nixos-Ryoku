@@ -12,6 +12,15 @@
     ryoku-nixpkgs = {
       url = "github:NixOS/nixpkgs/56c02bc00adcf003215cc4bd996d6efaf4cff188";
     };
+    # Easy Effects pin (used in packages.nix). nixpkgs' easyeffects 8.3.2 is
+    # built against Qt 6.12.0, which segfaults while incubating the QML UI
+    # (QTBUG-149933, same crash as KDE bug 527936; upstream wwmm/easyeffects
+    # #5456). 8.3.0 against Qt 6.11.2 is the last combination that opens
+    # reliably with a multi-plugin input chain. Drop this input once nixpkgs
+    # ships a Qt with the upstream fix and easyeffects no longer crashes.
+    nixpkgs-ee = {
+      url = "github:NixOS/nixpkgs/b198eebb471703e186c27ca44da4921f2c65eef6";
+    };
     nur.url = "github:nix-community/NUR";
     hermes-agent.url = "github:NousResearch/hermes-agent";
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -30,6 +39,10 @@
     # releases — it is a single pure-builtins default.nix.
     flake-parts.url = "github:hercules-ci/flake-parts";
     import-tree.url = "github:denful/import-tree/v0.3.0";
+    # Luciole — native Wayland file manager (Noctalia family, shell-agnostic).
+    # No nixpkgs.follows: the prebuilt Cachix binaries are keyed to its own
+    # nixpkgs (see modules/luciole.nix).
+    luciole.url = "github:noctalia-dev/luciole";
   };
 
   # Every non-entry-point .nix file under parts/ is a flake-parts module,

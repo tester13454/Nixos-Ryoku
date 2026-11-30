@@ -132,6 +132,7 @@ let
     WATCH_STATE="${watchStateFile}"
     IDLE_MARKER="${idleMarkerFile}"
     LAST_ACTIVITY="${lastActivityFile}"
+    REMOTE_ONLY="${if cfg.remoteOnly then "1" else "0"}"
     EXTRA_FLAGS=( ${lib.concatMapStringsSep " " (f: lib.escapeShellArg f) cfg.extraFlags} )
 
     # Starting on purpose (a request arrived, or an operator asked for it)
@@ -187,6 +188,15 @@ let
     fi
     if [ "$mode" = "rpc" ]; then
       args+=( --rpc "$RPC_HOST:$RPC_PORT" )
+      # Restrict offload to the peer's devices. The remote devices are
+      # registered by the --rpc option above (argument order matters: parse
+      # the server before naming a device), and ggml names them RPC0,
+      # RPC1, ... in the order the server exposes them. RPC0 is the peer's
+      # GPU (the rpc-server is started with "-d <card>,CPU"), so selecting
+      # it keeps every layer and the KV cache off the local card.
+      if [ "$REMOTE_ONLY" = "1" ]; then
+        args+=( --device RPC0 )
+      fi
     fi
     if [ ''${#EXTRA_FLAGS[@]} -gt 0 ]; then
       args+=( ''${EXTRA_FLAGS[@]+"''${EXTRA_FLAGS[@]}"} )
@@ -567,52 +577,74 @@ in
 
     package = lib.mkOption {
       type = lib.types.package;
-      default = pkgs.llama-cpp-rpc;
-      defaultText = lib.literalExpression "pkgs.llama-cpp-rpc (llama.cpp v0.6.0, Vulkan + RPC)";
+      default = if cfg.rpcProtocol == "7" then pkgs.llama-cpp-rpc-legacy else pkgs.llama-cpp-rpc;
+      defaultText = lib.literalExpression ''
+        if cfg.rpcProtocol == "7"
+        then pkgs.llama-cpp-rpc-legacy (upstream b11429 release binaries, protocol 7)
+        else pkgs.llama-cpp-rpc (upstream b12110 release binaries, protocol 8)
+      '';
       description = ''
         llama.cpp build. Must have both the Vulkan backend and the RPC backend
-        compiled in: the local GPU is used for the layers kept local, and the
-        remote device for the rest.
+        available: the prebuilt release archive provides both as dynamically
+        loaded libggml backends. The value is normally chosen by rpcProtocol,
+        but can be overridden with any compatible build.
+      '';
+    };
+
+    rpcProtocol = lib.mkOption {
+      type = lib.types.enum [ "8" "7" ];
+      default = "8";
+      description = ''
+        RPC protocol major version to speak, which selects the client build.
+
+        * "8" (default) uses pkgs/llama-cpp-rpc, build b12110 / llama.cpp
+          v0.9.0. This is the build that supports LFM3 and the current
+          upstream protocol (8.0.1).
+        * "7" uses pkgs/llama-cpp-rpc-legacy, build b11429 / llama.cpp
+          v0.6.0, which speaks 7.0.0. Use this only while the peer still
+          runs the old b11429 ggml-rpc-server.
+
+        The two ends must agree on the major version; a mismatch makes the
+        client abort with "RPC server version mismatch". Note that the old
+        build predates LFM3 support (added upstream after v0.6.0), so the
+        model must also be one the old build understands. This option is
+        the compatibility path; upgrading the peer is the real fix.
       '';
     };
 
     model = lib.mkOption {
       type = lib.types.str;
-      default = "${cfg.stateDir}/Ornith-1.5-35B-A3B-Q4_K_M.gguf";
-      defaultText = lib.literalExpression ''"${cfg.stateDir}/Ornith-1.5-35B-A3B-Q4_K_M.gguf"'';
+      default = "${cfg.stateDir}/LFM3-1.7B-Q8_0.gguf";
+      defaultText = lib.literalExpression ''"${cfg.stateDir}/LFM3-1.7B-Q8_0.gguf"'';
       description = ''
         Path to the GGUF to serve.
 
-        The default is Ornith 1.5 35B-A3B at Q4_K_M: a Mixture-of-Experts
-        model with 35B total parameters but only 3B active, in the
-        `qwen35moe` hybrid architecture (gated delta net plus full attention
-        every fourth layer). 20.4GB of weights.
+        The default is LiquidAI's LFM3 1.7B at Q8_0 from the official
+        LiquidAI/LFM3-1.7B-GGUF repository. LFM3 is Liquid's edge model
+        (1.7B parameters, 32k context); at Q8_0 it is about 1.8GB, small
+        enough that the whole thing -- layers and KV cache -- fits in the
+        peer's VRAM with room to spare.
 
-        That size is the point: it fits on neither card alone -- the local
-        card has 16GB, the peer 10GB -- so it only runs split across the two
-        machines. It stays fast because only the active experts are
-        computed, and the KV cache is cheap: only every fourth layer keeps
-        a KV cache at all, and it has just two KV heads.
-
-        Never go below a 4-bit quantisation here. The weights are what
-        dominates the split, and a 3-bit quantisation saves about 5GB, which
-        would fit on one card -- and would leave the whole point of the
-        distributed setup unused.
+        This replaces the Ornith 35B-A3B that motivated the original
+        two-machine split. With remoteOnly = true the model does not run
+        here at all: the local llama-server is only the RPC client and the
+        API front door, while the peer's GPU does the inference.
       '';
     };
 
     modelUrl = lib.mkOption {
       type = lib.types.str;
-      default = "https://huggingface.co/bartowski/Ornith-1.5-35B-A3B-GGUF/resolve/main/Ornith-1.5-35B-A3B-Q4_K_M.gguf";
+      default = "https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/resolve/main/LFM3-1.7B-Q8_0.gguf";
       description = ''
         Where the GGUF is fetched from. A plain https URL with no query
         string; it is fetched with curl by the llama-rpc-fetch unit, not by
         the Nix builder, so the file is not in the store.
 
-        bartowski's mirror rather than unsloth's: unsloth publishes no
-        GGUF for the 1.5 35B-A3B at all (only the 122B), and bartowski's
-        is imatrix-calibrated, which measures better than a plain quant at
-        the same bit width.
+        The official LiquidAI GGUF repository, not a third-party mirror:
+        the model card is https://huggingface.co/LiquidAI/LFM3-1.7B and
+        the quantised files live in the -GGUF sibling repo. Q8_0 is used
+        because the 1.7B is small enough that quality, not size, is the
+        binding constraint.
       '';
     };
 
@@ -643,6 +675,13 @@ in
       description = ''
         Port the model server binds on the loopback. The public port is
         proxied to it by systemd-socket-proxyd.
+
+        Override this when the default is already taken by another local
+        service. A collision is not obvious from the outside: llama-server
+        exits at startup with "couldn't bind HTTP server socket, hostname:
+        127.0.0.1, port: N" and restart-loops, while the front door keeps
+        accepting connections and proxies them into whatever else owns N --
+        so requests are answered by the wrong process instead of failing.
       '';
     };
 
@@ -748,6 +787,27 @@ in
       description = ''
         Value for --tensor-split, e.g. "1,1" to weight the two devices
         equally. Null leaves the default (llama.cpp splits by free memory).
+      '';
+    };
+
+    remoteOnly = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        In RPC mode, offload everything to the peer and leave the local GPU
+        alone.
+
+        This adds `--device RPC0` after `--rpc`, so llama.cpp considers only
+        the peer's GPU when placing layers. Combined with gpuLayers = "99"
+        that means all layers and the KV cache live on the peer; the local
+        card allocates nothing. The local llama-server process is then only
+        the RPC client and the HTTP front door.
+
+        This has no effect in local mode, where there is no RPC device: the
+        server falls back to whatever local devices exist. If the peer is
+        meant to be the only place the model may run, set idleTimeoutMinutes
+        to keep the local fallback short-lived, or leave this host's GPU out
+        of the picture by not reaching local mode.
       '';
     };
 

@@ -178,7 +178,7 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request, u
 			s.streamCompletionWith(w, r, u, userModel, creq, req, created, decision, checkpoint, true)
 			return
 		}
-		s.completeSyncWith(w, r, u, userModel, creq, req, created, checkpoint, true)
+		s.completeSyncWith(w, r, u, userModel, creq, req, created, nil, checkpoint, true)
 		return
 	}
 
@@ -196,7 +196,7 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request, u
 // a nil decision with a zeroed platform block.
 func (s *Server) completeSyncWith(w http.ResponseWriter, r *http.Request, u *domain.User,
 	model adapters.ModelPort, creq adapters.CompletionRequest, req chatCompletionRequest,
-	created int64, checkpoint *domain.AdCheckpoint, zeroLog bool) {
+	created int64, decision *domain.GateDecision, checkpoint *domain.AdCheckpoint, zeroLog bool) {
 	ctx := r.Context()
 	// Busy-hours priority turnstile: priority holders proceed
 	// immediately; standard requests queue behind them (bounded by
@@ -233,14 +233,14 @@ func (s *Server) completeSyncWith(w http.ResponseWriter, r *http.Request, u *dom
 			"completion_tokens": res.Usage.OutputTokens,
 			"total_tokens":      res.Usage.InputTokens + res.Usage.OutputTokens,
 		},
-		"platform": platformMeta(u, nil, checkpoint),
+		"platform": platformMeta(u, decision, checkpoint),
 	})
 }
 
 func (s *Server) completeSync(w http.ResponseWriter, r *http.Request, u *domain.User,
 	creq adapters.CompletionRequest, req chatCompletionRequest, created int64,
 	decision *domain.GateDecision, checkpoint *domain.AdCheckpoint) {
-	s.completeSyncWith(w, r, u, s.models, creq, req, created, checkpoint, false)
+	s.completeSyncWith(w, r, u, s.models, creq, req, created, decision, checkpoint, false)
 	if decision != nil {
 		// decision was already applied by the caller's gate; nothing
 		// further to do here. Kept in the signature for call-site parity.

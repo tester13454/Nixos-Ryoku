@@ -1,7 +1,7 @@
 {
   "name": "REA Studio",
   "short_name": "REA",
-  "description": "Local reverse-engineering studio for REA, Ghidra, OmniRoute, and opencode.",
+  "description": "Local reverse-engineering studio for REA, Ghidra, a local model endpoint, and opencode.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

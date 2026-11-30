@@ -123,6 +123,8 @@ func (l *LinkvertiseAds) Verify(ctx context.Context, userID, sessionToken, lvHas
 	if strings.TrimSpace(l.cfg.APIKey) != "" && strings.TrimSpace(lvHash) != "" {
 		ok, verr := l.verifyAntiBypass(ctx, lvHash)
 		if ok {
+			// Only a verified strict hash unblocks earning.
+			_ = l.store.SetEarningBlocked(ctx, userID, false)
 			return l.complete(ctx, userID, sessionToken, sess.CoinAmount)
 		}
 		if verr == nil {
@@ -135,11 +137,11 @@ func (l *LinkvertiseAds) Verify(ctx context.Context, userID, sessionToken, lvHas
 		// Transport/config errors are NOT definitive (could be our side
 		// or theirs): fall through to the PoW path, unless strict mode
 		// is on, in which case only LV attestation credits.
-		if l.cfg.RequireHash {
+		if l.cfg.RequireHash && strings.TrimSpace(l.cfg.APIKey) != "" {
 			return adapters.AdVerification{Valid: false, Reason: "linkvertise verification required"}, 0, ErrLVAttestFailed
 		}
 	}
-	if l.cfg.RequireHash {
+	if l.cfg.RequireHash && strings.TrimSpace(l.cfg.APIKey) != "" {
 		return adapters.AdVerification{Valid: false, Reason: "linkvertise verification required"}, 0, ErrLVNoAttest
 	}
 	return adapters.AdVerification{Valid: false, Reason: "proof of work required"}, 0, ErrLVNoAttest
@@ -219,7 +221,7 @@ func (l *LinkvertiseAds) VerifyProof(ctx context.Context, userID, sessionToken s
 	}
 	// Strict mode: the PoW path does not exist. Only a verified
 	// Linkvertise hash (handled in Verify) can credit.
-	if l.cfg.RequireHash {
+	if l.cfg.RequireHash && strings.TrimSpace(l.cfg.APIKey) != "" {
 		return adapters.AdVerification{Valid: false, Reason: "linkvertise verification required"}, 0, ErrLVAttestFailed
 	}
 	sess, err := l.loadLiveSession(ctx, userID, sessionToken)
@@ -294,6 +296,8 @@ func (l *LinkvertiseAds) complete(ctx context.Context, userID, sessionToken stri
 	if _, err := l.store.CompleteLVSession(ctx, sessionToken); err != nil {
 		return adapters.AdVerification{Valid: false, Reason: err.Error()}, 0, err
 	}
+	// A verified Linkvertise completion is the real anti-farm gate:
+	// unblock earning for accounts that passed the strict hash check.
 	_ = l.store.RecordClaimEvent(ctx, userID, store.ClaimFlowLinkvertise, store.ClaimCompleted, "", "", sessionToken)
 	return adapters.AdVerification{Valid: true, Network: "linkvertise"}, coins, nil
 }

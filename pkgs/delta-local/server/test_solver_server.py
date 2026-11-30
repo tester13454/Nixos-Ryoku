@@ -122,6 +122,20 @@ def main():
         with urllib.request.urlopen(r, timeout=5) as resp:
             check("cors preflight", resp.status == 204 and
                   resp.headers.get("Access-Control-Allow-Origin") == "*", str(resp.headers))
+        # v0.7.11: Chrome's Private Network Access — a public web origin -> the
+        # loopback is a preflighted case and the preflight response must carry
+        # this header, or Chrome kills the direct fetch with a console error.
+        with urllib.request.urlopen(r, timeout=5) as resp:
+            check("cors preflight carries the PNA answer",
+                  resp.headers.get("Access-Control-Allow-Private-Network") == "true",
+                  str(resp.headers))
+        r2 = urllib.request.Request(BASE + "/solve", data=json.dumps({"expr": "1+1", "kind": "arithmetic"}).encode(),
+                                    method="POST", headers={"Content-Type": "application/json",
+                                    "Origin": "https://www.deltamath.com"})
+        with urllib.request.urlopen(r2, timeout=5) as resp:
+            check("answers carry the PNA header too",
+                  resp.headers.get("Access-Control-Allow-Private-Network") == "true",
+                  str(resp.headers))
 
         cases = [
             # (name, payload, expected answer)
@@ -185,6 +199,16 @@ def main():
             # used to be answered with the bare remainder ("0").
             ("division: synthetic L2 combined form, exact", {"expr": "(3x^3-8x^2+12x-16)/(x-2)", "kind": "division", "prompt": "Use synthetic division to find the result when \\(3x^{3}-8x^{2}+12x-16\\) is divided by \\(x-2\\). If there is a remainder, express the result in the form \\(q(x)+\\frac{r(x)}{b(x)}\\)."}, "3x^2-2x+8"),
             ("division: combined form with remainder", {"expr": "(x^2+1)/(x-1)", "kind": "division", "prompt": "Divide. If there is a remainder, express the result in the form q(x)+r(x)/b(x)."}, "x+1+2/(x-1)"),
+            # v0.7.10: theorem questions are prose. The client used to join the
+            # two inline halves into "(f(x)=P) / (f(x))", so these died in the
+            # model tier. The server now reads f(x)=P and the divisor from the
+            # sentence and answers exactly.
+            ("remainder theorem: f(x)=4x^2-1 by x-5", {"expr": "(f(x)=4x^(2)-1)/(f(x))", "kind": "division", "prompt": "If \\(f(x)=4x^{2}-1\\), then what is the remainder when \\(f(x)\\) is divided by \\(x-5\\)?"}, "99"),
+            ("remainder theorem: free response", {"expr": "", "kind": "remainder", "prompt": "If \\(f(x)=2x^{3}+3x-1\\), what is the remainder when \\(f(x)\\) is divided by \\(x+2\\)?"}, "-23"),
+            ("factor theorem: multiple choice, not a factor", {"expr": "f(x)=x^3-3x^2-61x+63, f(x)", "kind": "division", "prompt": "If \\(f(x)=x^3-3x^2-61x+63\\), which of the following is <i>not</i> a factor of \\(f(x)\\)?", "choices": ["(x+7)", "(x+1)", "(x-1)", "(x-9)"]}, "(x+1)"),
+            ("factor theorem: yes", {"expr": "", "kind": "factorcheck", "prompt": "Is \\(x-3\\) a factor of \\(f(x)=x^2-9\\)?", "choices": ["Yes", "No"]}, "Yes"),
+            ("factor theorem: no", {"expr": "", "kind": "factorcheck", "prompt": "Is \\(x-4\\) a factor of \\(f(x)=x^2-9\\)?", "choices": ["Yes", "No"]}, "No"),
+            ("factor theorem: multiple choice, is a factor", {"expr": "", "kind": "factorcheck", "prompt": "If \\(f(x)=x^2-4\\), which of the following is a factor of \\(f(x)\\)?", "choices": ["(x-2)", "(x-1)", "(x+4)"]}, "(x-2)"),
             # v0.7.9: a family engine that cannot do its shape falls back to
             # the generic engine instead of erroring out to the model tier.
             ("generic fallback rescues a failed family", {"expr": "x^2", "kind": "transform", "prompt": "Write g(x)."}, "x^2"),
@@ -211,6 +235,81 @@ def main():
         # conversions reported for the numeric-rationalize path
         out = solve({"expr": "0.35*2", "kind": "arithmetic", "hints": {"ways": {"float→exact rational": 3}}})
         check("hinted conversion used", out.get("ok") and out.get("answer") == "7/10" and out.get("converted") == "float→exact rational", str(out))
+
+        # v0.7.12 CACHE-KEY ORACLE: the same expression, kind, skillcode,
+        # ansType, format, choices, lines and hints — only the PROMPT differs
+        # — must give different answers for prompt-routed families. This is
+        # the evidence that any answer cache keyed on anything less than the
+        # whole request body would serve the wrong output. (The relay's
+        # worker cache therefore hashes the entire body.)
+        shared = {"expr": "x^2+6x+5", "kind": "completesquare", "mathFrom": "qlines",
+                  "skillcode": "completesquareLevel1", "ansType": 1,
+                  "choices": [], "lines": [], "hints": {}, "format": {}}
+        prompt_answers = {}
+        for label, prompt in [
+            ("vertex form", "Complete the square. Write in vertex form."),
+            ("vertex", "What is the vertex of the parabola?"),
+            ("axis of symmetry", "What is the axis of symmetry?"),
+            ("intermediate", "What is the intermediate step in the form (x+a)^2=b?"),
+        ]:
+            body = dict(shared); body["prompt"] = prompt
+            out = solve(body)
+            prompt_answers[label] = out.get("answer") if out.get("ok") else None
+        check("prompt routing: vertex form", prompt_answers.get("vertex form") == "(x+3)^2-4", str(prompt_answers))
+        check("prompt routing: vertex", prompt_answers.get("vertex") == "(-3,-4)", str(prompt_answers))
+        check("prompt routing: axis of symmetry", prompt_answers.get("axis of symmetry") == "x=-3", str(prompt_answers))
+        check("prompt routing: one expr, several distinct answers (cache key must include prompt)",
+              len({v for v in prompt_answers.values() if v is not None}) >= 3,
+              str(prompt_answers))
+        # same for the other prompt-fed families: division quotient vs remainder
+        div_shared = {"expr": "(x^2+3x+1) / (x-2)", "kind": "division", "mathFrom": "qlines",
+                      "skillcode": "syntheticDivisionLevel2", "ansType": 1,
+                      "choices": [], "lines": [], "hints": {}, "format": {}}
+        outs = {}
+        for label, prompt in [("quotient", "What is the quotient?"),
+                              ("remainder", "What is the remainder when the polynomial is divided by x-2?")]:
+            body = dict(div_shared); body["prompt"] = prompt
+            o = solve(body)
+            outs[label] = o.get("answer") if o.get("ok") else None
+        check("prompt routing: division quotient vs remainder differ",
+              outs.get("quotient") == "x+5" and outs.get("remainder") == "11" and outs["quotient"] != outs["remainder"],
+              str(outs))
+        # and hints change the reported engine/conversion for the same
+        # expression (the client caches and displays the whole response)
+        h1 = solve({"expr": "0.35*2", "kind": "arithmetic", "hints": {}})
+        h2b = solve({"expr": "0.35*2", "kind": "arithmetic", "hints": {"ways": {"float→exact rational": 2}}})
+        check("hints change the response for the same expression (cache key must include hints)",
+              h1.get("answer") == "7/10" == h2b.get("answer") and
+              h1.get("engine") != h2b.get("engine") and h2b.get("converted") == "float→exact rational",
+              "%r vs %r" % (h1, h2b))
+
+        # v0.7.12: the model's math_solve tool must accept the PROMPT — the
+        # prompt-routed families (completesquare, quadprops, division, ...)
+        # choose their output from the sentence, so a tool call without it
+        # picks the wrong answer shape even with the right kind.
+        def tool_call(args):
+            mcp = req("POST", "/mcp", {"jsonrpc": "2.0", "id": 9, "method": "tools/call",
+                                       "params": {"name": "math_solve", "arguments": args}})[2]
+            txt = (mcp.get("result", {}).get("content") or [{}])[0].get("text", "")
+            try:
+                return json.loads(txt)
+            except Exception:
+                return {"raw": txt}
+        t1 = tool_call({"expr": "x^2+6x+5", "kind": "completesquare",
+                        "prompt": "What is the axis of symmetry?"})
+        check("mcp tool: prompt selects the axis of symmetry", t1.get("answer") == "x=-3", str(t1)[:200])
+        t2 = tool_call({"expr": "x^2+6x+5", "kind": "completesquare",
+                        "prompt": "What is the vertex of the parabola?"})
+        check("mcp tool: prompt selects the vertex", t2.get("answer") == "(-3,-4)", str(t2)[:200])
+        t3 = tool_call({"expr": "x^2+6x+5", "kind": "completesquare"})
+        check("mcp tool: without a prompt the default (vertex form) is used",
+              t3.get("answer") == "(x+3)^2-4", str(t3)[:200])
+        t4 = tool_call({"expr": "(x^2+3x+1) / (x-2)", "kind": "division",
+                        "prompt": "What is the remainder when the polynomial is divided by x-2?"})
+        t5 = tool_call({"expr": "(x^2+3x+1) / (x-2)", "kind": "division",
+                        "prompt": "What is the quotient?"})
+        check("mcp tool: division routes on the prompt (remainder vs quotient)",
+              t4.get("answer") == "11" and t5.get("answer") == "x+5", "%r / %r" % (t4, t5))
 
         # honest failure: garbage input must not crash the server
         out = solve({"expr": "hello world friends", "kind": "auto"})
@@ -335,6 +434,58 @@ def main():
         finally:
             stub.terminate()
             stub.wait(timeout=5)
+
+        # v0.7.11: ADOPTION. The solver spawns llama-server detached, so the
+        # child outlives a solver restart (a nix switch, a crash). The new
+        # solver must ADOPT an engine already answering on the brain port
+        # instead of losing the port race and staying brainless until a
+        # reboot. Here the stub plays the surviving llama-server: it is
+        # started FIRST, then the solver comes up pointing at its port with a
+        # model file set (the spawn path armed) and NO llama-server binary.
+        stub2_port = PORT + 5
+        stub2 = subprocess.Popen(
+            [sys.executable, "-c", STUB_ENGINE, str(stub2_port),
+             "/tmp/dlocal-stub-last-%d.json" % stub2_port],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            for _ in range(80):
+                try:
+                    with urllib.request.urlopen("http://127.0.0.1:%d/health" % stub2_port, timeout=2) as r:
+                        if r.status == 200:
+                            break
+                except Exception:
+                    time.sleep(0.25)
+            fake_gguf = "/tmp/dlocal-fake-%d.gguf" % PORT
+            open(fake_gguf, "w").close()
+            env = dict(os.environ,
+                       DELTA_LOCAL_BRAIN_MODEL=fake_gguf,
+                       DELTA_LOCAL_BRAIN_PORT=str(stub2_port),
+                       DELTA_LOCAL_BRAIN_NAME="adopted-stub")
+            env.pop("DELTA_LOCAL_BRAIN_URL", None)
+            adopter = subprocess.Popen(
+                [sys.executable, os.path.join(HERE, "solver_server.py"), "--port", str(PORT + 6)],
+                env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                for _ in range(80):
+                    try:
+                        with urllib.request.urlopen("http://127.0.0.1:%d/health" % (PORT + 6), timeout=2) as r:
+                            if r.status == 200:
+                                break
+                    except Exception:
+                        time.sleep(0.25)
+                b = "http://127.0.0.1:%d" % (PORT + 6)
+                out = req_json("POST", b + "/proxy/ollama",
+                               {"model": "whatever", "messages": [{"role": "user", "content": "hi"}],
+                                "temperature": 0.2})[2]
+                check("bundled: an engine already on the brain port is adopted",
+                      out.get("choices", [{}])[0].get("message", {}).get("content") == "stub-ok",
+                      str(out)[:200])
+            finally:
+                adopter.terminate()
+                adopter.wait(timeout=5)
+        finally:
+            stub2.terminate()
+            stub2.wait(timeout=5)
 
         print("\n%d PASS / %d FAIL" % (PASS, FAIL))
         sys.exit(1 if FAIL else 0)

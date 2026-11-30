@@ -367,3 +367,20 @@ func TestCountryShapeIsCheckedBeforeStoring(t *testing.T) {
 		}
 	}
 }
+
+func TestPeerIPHonoursTrustedProxy(t *testing.T) {
+	r := httptest.NewRequest("POST", "/api/auth/login", nil)
+	r.RemoteAddr = "127.0.0.1:12345"
+	r.Header.Set("X-Forwarded-For", "203.0.113.9, 100.87.196.108")
+	r.Header.Set("X-Forwarded-Proto", "https")
+	if got := peerIP(r); got != "100.87.196.108" {
+		t.Fatalf("peerIP last trusted entry: got %q", got)
+	}
+	r2 := httptest.NewRequest("POST", "/api/auth/login", nil)
+	r2.RemoteAddr = "100.80.0.1:12345"
+	r2.Header.Set("X-Forwarded-For", "198.51.100.7")
+	r2.Header.Set("X-Forwarded-Proto", "https")
+	if got := peerIP(r2); got != "198.51.100.7" {
+		t.Fatalf("peerIP CGNAT peer: got %q", got)
+	}
+}

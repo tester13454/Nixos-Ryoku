@@ -58,6 +58,7 @@ fill the placeholders it reports:
 | File | Used by | Example |
 |---|---|---|
 | `/etc/secrets/hermes.env` | hermes-agent | `secrets/hermes.env.example` |
+| `/etc/secrets/9router.env` | 9Router dashboard password | `secrets/9router.env.example` |
 | `/etc/secrets/platform.env` | platform token | `secrets/platform.env.example` |
 | `/etc/secrets/platform-training-pepper` | training HMAC | `openssl rand -hex 32` |
 | `/etc/secrets/platform-lv-api-key` | Linkvertise (dramatis) | — |
@@ -69,6 +70,10 @@ Verify: `./scripts/provision-secrets.sh --check`
 
 ## 5. Optional services
 
+- **Support AI**: `my.features.supportAi = true` starts the llama-rpc model
+  server and its authenticated Tailscale Funnel gateway. It is independent of
+  `my.features.dramatis`, so the storefront can stay off while the support AI
+  remains available to an external app such as Vercel.
 - **Tailscale/dramatis**: `sudo tailscale up`, then put your MagicDNS URL in
   `myPlatform.corsOrigins` (`hosts/<name>.nix`).
 - **FightPlanner**: drop the AppImage into `~/Downloads/aria2/` and re-switch;

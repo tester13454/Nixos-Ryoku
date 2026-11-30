@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -39,6 +40,8 @@ import (
 type CompatStore interface {
 	UserByEmail(ctx context.Context, email string) (*domain.User, error)
 	UserBySessionHash(ctx context.Context, tokenHash string) (*domain.User, error)
+	IssueEmailVerifyToken(ctx context.Context, userID string, ttl time.Duration) (string, error)
+	EnqueueMail(ctx context.Context, toEmail, template, subject, body string) (string, error)
 	PutSession(ctx context.Context, tokenHash, userID string, expiresAt time.Time) error
 	DeleteSession(ctx context.Context, tokenHash string) error
 	// Moderation surface: strikes, suspension, and attestation flags.
@@ -170,10 +173,11 @@ type ModelOption struct {
 
 // Facade serves the Stoat-compatible API under /api/stoat.
 type Facade struct {
-	store CompatStore
-	auth  *auth.Manager
-	log   *slog.Logger
-	now   func() time.Time
+	store   CompatStore
+	auth    *auth.Manager
+	log     *slog.Logger
+	baseURL string
+	now     func() time.Time
 	hub   *Hub
 	gen   Generator
 
@@ -239,6 +243,9 @@ func New(st CompatStore, am *auth.Manager, log *slog.Logger) *Facade {
 	return &Facade{store: st, auth: am, log: log, now: time.Now, hub: newHub(),
 		avatars: map[string]string{}, suspendDryRun: false}
 }
+
+// SetBaseURL configures the public base URL used for verification links.
+func (f *Facade) SetBaseURL(url string) { f.baseURL = strings.TrimRight(strings.TrimSpace(url), "/") }
 
 // SetReviewStore wires the human-review copy store. Nil (the default) is
 // valid: suspensions execute without a receipt when unprovisioned.
@@ -364,6 +371,11 @@ func (f *Facade) sessionUser(r *http.Request) (*domain.User, bool) {
 		return nil, false
 	}
 	if u.Suspended {
+		return nil, false
+	}
+	// Unverified accounts cannot use the facade: email verification is
+	// required before any access, matching the first-party gate.
+	if u.EmailVerifiedAt == nil {
 		return nil, false
 	}
 	// Device quarantine, mirroring the first-party middleware: a pending

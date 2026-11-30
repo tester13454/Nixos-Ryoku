@@ -1,0 +1,20 @@
+# Copy to C:\Users\jakep\.ssh\config on win-pc (192.168.1.108).
+# Gives `ssh dramatis` -> lands in the same tmux hub session as the Linux box.
+#
+# Before this works, authorize THIS Windows key on Dramatis — from win-pc run:
+#   ssh-copy-id -i ~/.ssh/id_ed25519 mst@dramatis.local
+# (or paste C:\Users\jakep\.ssh\id_ed25519.pub into ~/.ssh/authorized_keys
+#  on Dramatis). Dramatis' own sshd is key-only: PasswordAuthentication no.
+#
+# Dramatis' address is DHCP and its Wi-Fi MAC is randomised, so follow its
+# mDNS name rather than a literal IP: avahi advertises dramatis.local and
+# win-pc resolves it to whatever address DHCP just handed out (verified
+# 2026-11-16). For off-LAN use, switch to the Tailscale MagicDNS name once
+# remote-access is on:
+#   HostName dramatis.<tailnet>.ts.net
+Host dramatis
+    HostName dramatis.local
+    User mst
+    IdentityFile ~/.ssh/id_ed25519
+    ServerAliveInterval 60
+    ServerAliveCountMax 3

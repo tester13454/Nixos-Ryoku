@@ -125,10 +125,9 @@ Env knobs (all optional):
 | `NIXIFIED_REPAIR` | `1` | `0` = never offer the repair agent |
 | `NIXIFIED_REPAIR_AUTO` | `0` | `1` = launch without the [y/N] prompt |
 | `NIXIFIED_REPAIR_HARNESS` | `auto` | `omp` (default when installed), `opencode` fallback, or force either |
-| `NIXIFIED_REPAIR_MODEL` | `ollama/saluki` | harness `--model` (e.g. `omniroute/glm-5.2` via the gateway) |
+| `NIXIFIED_REPAIR_MODEL` | `ollama/saluki` | harness `--model` |
 | `NIXIFIED_REPAIR_THINKING` | `off` | omp `--thinking` for the main model (Saluki's template rejects omp's default `high`) |
 | `NIXIFIED_REPAIR_MAX_ROUNDS` | `3` | agent iterations before giving up |
-| `OMNIROUTE_URL` | unset (feature-wired) | the gateway endpoint; set → provider layer active |
 | `REPAIR_DOCTOR_BASE` | update-flow baseline | doctor baseline to compare post-switch |
 
 ## Models: local Saluki, local subagents
@@ -141,27 +140,7 @@ Env knobs (all optional):
   `needle-scout` — deterministic `needle-shell` NL→CLI router (no model),
   and `gemma-scout` — `ollama/gemma4:e2b` for tiny prose classification.
   Both are read-only by tool grant; see agent/subagents.md.
-- **OmniRoute (optional)** remains the provider layer for cloud reroutes
-  when you want them; the repair flow works fully without it.
 
-## OmniRoute provider layer (optional)
-
-`my.features.aiRepairOmniroute` runs the OmniRoute gateway as a
-loopback-only podman container (`127.0.0.1:20128`, version-pinned) and
-points the repair agent at it.
-
-Provision its upstream provider keys with **`sudo ./scripts/omniroute-setup.sh`**:
-it walks you through the providers that matter (51 quick picks), then the
-full OmniRoute API-key catalog (214 more, drawn from OmniRoute's own
-provider registry), then the OAuth/local/free ones — which need the
-dashboard rather than an env var — and finally a custom `KEY=VALUE` line.
-Keys are read with `read -s`, never echoed or logged, and land in
-`/etc/secrets/omniroute.env` (0600 root:root). The container's
-`ConditionPathExists` gate opens as soon as that file exists, and the
-script restarts and health-checks the gateway afterwards.
-
-The same variables are the providers' standard ones, so a key placed
-there also works directly in opencode.
-
-Without the gateway, the repair agent uses opencode's own configured
-auth — the repair flow works either way.
+The repair flow needs no gateway or cloud provider: every model it uses is
+served by the local Ollama daemon. opencode's own configured auth remains
+the fallback harness.

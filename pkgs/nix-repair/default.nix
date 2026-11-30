@@ -103,8 +103,6 @@ writeShellApplication {
     # omp's default "auto" classifier can request "high" and get 500s.
     # off = card-recommended direct tool calls; override when wanted.
     REPAIR_THINKING="''${NIXIFIED_REPAIR_THINKING:-off}"
-    OMNIROUTE_URL="''${OMNIROUTE_URL:-}"
-    OMNIROUTE_API_KEY="''${OMNIROUTE_API_KEY:-local}"
     REPAIR_MODEL="''${NIXIFIED_REPAIR_MODEL:-ollama/saluki}"
     # Hooks never legitimately run during a repair; a worktree's hooks
     # resolve into the MAIN repo's .git/hooks, so disabling is both
@@ -129,7 +127,6 @@ writeShellApplication {
          NIXIFIED_REPAIR_HARNESS (auto | omp | opencode, auto = omp if installed),
          NIXIFIED_REPAIR_MODEL (harness --model; default ollama/saluki),
          NIXIFIED_REPAIR_MAX_ROUNDS (3),
-         OMNIROUTE_URL / OMNIROUTE_API_KEY (provider layer when configured),
          REPAIR_DOCTOR_BASE (doctor baseline to compare after the switch)
     USAGE
     }
@@ -375,8 +372,8 @@ writeShellApplication {
     write_opencode_config() {
       local WT="$1"
       # Worktree-local opencode config: permission profile (deny rules hold
-      # under --auto), instruction globs, optional OmniRoute provider layer.
-      # Bash allows exclude every file-writing primitive: no cat/sed/find
+      # under --auto) and instruction globs. Bash allows exclude every
+      # file-writing primitive: no cat/sed/find
       # (opencode's own read/grep tools serve the agent), and impure or
       # --expr evaluation forms are denied — eval-time builtins.fetchurl is
       # a network exfiltration channel.
@@ -441,12 +438,6 @@ writeShellApplication {
       }
     }
     JSON
-      # Provider layer: the OmniRoute gateway on loopback when configured.
-      if [ -n "$OMNIROUTE_URL" ]; then
-        jq --arg url "$OMNIROUTE_URL" --arg key "$OMNIROUTE_API_KEY" \
-          '.provider = { omniroute: { npm: "@ai-sdk/openai-compatible", options: { baseURL: $url, apiKey: $key } } }' \
-          "$WT/opencode.json" > "$WT/opencode.json.tmp" && mv "$WT/opencode.json.tmp" "$WT/opencode.json"
-      fi
     }
 
     write_omp_config() {

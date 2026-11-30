@@ -45,7 +45,7 @@
    * CONFIG — every realism dial lives here
    * ==================================================================== */
   var CFG = {
-    version: "0.7.9",
+    version: "0.7.12",
     T0: 34,                 // base median read time (seconds)
     SIGMA: 0.46,            // log-space residual sd
     SIGMA_DRIFT: 0.13,      // per-assignment sd jitter (anti-fingerprint)
@@ -332,6 +332,25 @@
   function now() { return Date.now(); }
   function safeParse(t) { try { return JSON.parse(t); } catch (e) { return null; } }
 
+  /* v0.7.12 — DOM namespace hygiene. Every element the extension renders
+   * lives inside ONE closed shadow root (see ensureHud in 65_timer_hud.js),
+   * so the page's querySelector/querySelectorAll("*"), CSS and
+   * MutationObservers never see our ids, classes or data-* attributes — the
+   * only light-DOM trace is a single empty host element. hudQ() is the only
+   * way to reach our own UI; the page document is never queried for it. */
+  function hudRoot() {
+    try { return (state && state.hudRoot) || null; } catch (e) { return null; }
+  }
+  function hudQ(id) {
+    var r = hudRoot();
+    if (r && typeof r.getElementById === "function") {
+      var el = r.getElementById(id);
+      if (el) return el;
+      return null;                 // the shadow root exists: nothing outside it
+    }
+    return document.getElementById(id);   // no shadow root yet (first paint)
+  }
+
   function hash(str) {
     var h = 2166136261 >>> 0;
     for (var i = 0; i < str.length; i++) {
@@ -425,7 +444,9 @@
   }
 
   /* ======================================================================
-   * SETTINGS + PERSISTENCE (localStorage only — zero permissions)
+   * SETTINGS + PERSISTENCE (extension storage when the runtime is present —
+   * the page's localStorage is only the one-time migration source, then
+   * erased; see the v0.7.12 block below)
    * ---------------------------------------------------------------------
    * v0.5 M1: every key is namespaced by the signed-in user id, so several
    * people can use the same browser profile without mixing calibration,
@@ -452,27 +473,123 @@
   }
   function nsKey(k) { return k + ":" + storeUid(); }
 
+  /* =====================================================================
+   * v0.7.12 — STORAGE ISOLATION. A content script's localStorage IS the host
+   * page's storage area: any script on the platform origin can read every key
+   * we write there (settings incl. the brain API key, the School Cheats
+   * bridge key, the persisted debug trace). Chrome documents this. So when
+   * the extension runtime is present, our keys live in chrome.storage.local
+   * (extension-only, not exposed to the page) and the page's localStorage is
+   * used only as the one-time MIGRATION source, then erased.
+   *
+   * Reads stay synchronous through an in-memory mirror that is seeded from
+   * localStorage at boot and hydrated from chrome.storage.local as soon as
+   * the async load returns (the two copies are identical at migration time,
+   * so nothing the UI snapshotted at boot can diverge).
+   * ===================================================================== */
+  var memStore = {};                 // key -> JSON text (the sync read source)
+  var extStore = null;               // chrome.storage.local when available
+
+  function extStoreAvailable() {
+    try {
+      return !!(typeof chrome !== "undefined" && chrome && chrome.storage &&
+                chrome.storage.local && typeof chrome.storage.local.get === "function" &&
+                typeof chrome.storage.local.set === "function");
+    } catch (e) { return false; }
+  }
+
+  function storeSeedFromPage() {
+    try {
+      for (var i = 0; i < localStorage.length; i++) {
+        var k = localStorage.key(i);
+        if (k && k.indexOf("dlocal_") === 0) {
+          try { memStore[k] = localStorage.getItem(k); } catch (e) {}
+        }
+      }
+    } catch (e) {}
+  }
+
+  function storeMigrateToExtension() {
+    if (!extStoreAvailable()) return false;
+    extStore = chrome.storage.local;
+    try {
+      /* 1) hydrate from extension storage (authoritative) */
+      extStore.get(null, function (all) {
+        try {
+          if (chrome.runtime && chrome.runtime.lastError) return;
+          all = all || {};
+          var ks = Object.keys(all);
+          for (var i = 0; i < ks.length; i++) {
+            var k = ks[i];
+            if (k.indexOf("dlocal_") !== 0) continue;
+            memStore[k] = String(all[k]);
+            try { localStorage.removeItem(k); } catch (e) {}   // leave the page's storage
+          }
+          /* 2) anything still only in the page's localStorage: copy up, erase */
+          var toCopy = {};
+          for (var j = 0; j < localStorage.length; j++) {
+            var kk = localStorage.key(j);
+            if (kk && kk.indexOf("dlocal_") === 0 && !(kk in all)) toCopy[kk] = localStorage.getItem(kk);
+          }
+          var ck = Object.keys(toCopy);
+          for (var m = 0; m < ck.length; m++) {
+            memStore[ck[m]] = toCopy[ck[m]];
+            try { localStorage.removeItem(ck[m]); } catch (e) {}
+          }
+          if (ck.length) {
+            try { extStore.set(toCopy, function () { void (chrome.runtime && chrome.runtime.lastError); }); } catch (e) {}
+          }
+        } catch (e) {}
+      });
+    } catch (e) {}
+    return true;
+  }
+
   function lsGet(k, def) {
     try {
-      var v = localStorage.getItem(nsKey(k));
+      var nk = nsKey(k);
+      var v = (nk in memStore) ? memStore[nk] : localStorage.getItem(nk);
       if (v === null) {
-        var legacy = localStorage.getItem(k);          // pre-0.5.0 key
+        var legacy = localStorage.getItem(k);          // pre-0.5.0 key (page storage, read-only)
         if (legacy !== null) {
           var uid = storeUid();
-          if (uid !== "anon") {                         // migrate once, to a real user
-            try { localStorage.setItem(k + ":" + uid, legacy); localStorage.removeItem(k); } catch (e) {}
-            v = legacy;
-          } else {
-            v = legacy;                                 // anon still reads legacy in place
+          if (uid !== "anon") {
+            /* migrate once to the namespaced key — through the store rules, so
+             * the copy lands in EXTENSION storage and is erased from the
+             * page's localStorage, never the other way round */
+            try { localStorage.removeItem(k); } catch (e) {}
+            try { memStore[nk] = legacy; } catch (e) {}
+            if (extStore) {
+              try { var o = {}; o[nk] = legacy; extStore.set(o, function () { void (chrome.runtime && chrome.runtime.lastError); }); } catch (e) {}
+            } else {
+              try { localStorage.setItem(nk, legacy); } catch (e) {}
+            }
           }
+          v = legacy;                                   // anon still reads legacy in place
         }
       }
       return v ? JSON.parse(v) : def;
     } catch (e) { return def; }
   }
   function lsSet(k, v) {
-    try { localStorage.setItem(nsKey(k), JSON.stringify(v)); } catch (e) {}
+    var nk = nsKey(k);
+    var text = JSON.stringify(v);
+    try { memStore[nk] = text; } catch (e) {}
+    if (extStore) {
+      /* authoritative home: extension storage, invisible to the page */
+      try {
+        var o = {}; o[nk] = text;
+        extStore.set(o, function () { void (chrome.runtime && chrome.runtime.lastError); });
+      } catch (e) {}
+      try { localStorage.removeItem(nk); } catch (e) {}   // never leave a copy in the page
+    } else {
+      /* no extension runtime (JSDOM tests, a dev page): localStorage only */
+      try { localStorage.setItem(nk, text); } catch (e) {}
+    }
   }
+
+  storeSeedFromPage();
+  storeMigrateToExtension();
 
   var state = {
     tab: "session",
@@ -585,7 +702,7 @@
   function log(msg, cls) {
     state.logLines.push(new Date().toTimeString().slice(0, 8) + " " + msg);
     if (state.logLines.length > 300) state.logLines.shift();
-    var el = document.getElementById("dlocal-log");
+    var el = hudQ("dlocal-log");
     if (el) { el.textContent = state.logLines.join("\n"); el.scrollTop = el.scrollHeight; }
     console.log("%c[delta-local] " + msg, "color:#0ea5e9", cls || "");
     /* v0.7: the visible log is also part of the structured trace */
@@ -703,7 +820,8 @@
    *   session  question lifecycle (start, change, idle)
    *   state    a redacted snapshot of the live state
    *
-   * The trace survives a reload (localStorage), is filterable in the Debug
+   * The trace survives a reload (extension storage via the store layer,
+   * never the page storage), is filterable in the Debug
    * tab and exports as JSON (window.__dlocalDebug.export()).
    *
    * Secrets never reach the buffer: bearer tokens, id_tokens, cookies and
@@ -731,7 +849,11 @@
   };
 
   /* keys whose value is a credential — never recorded verbatim */
-  var DBG_SECRET_KEY = /^(authorization|auth|bearer|token|id_?token|access_?token|refresh_?token|password|passwd|secret|cookie|set-cookie|session_?id|sessionid|api_?key|x-api-key)$/i;
+  /* keys whose value is a credential — never recorded verbatim. Matched
+   * case-insensitively on the KEY NAME, at any depth, so a JSON body field
+   * like access_token / session_id / api_key is redacted even when its value
+   * is not a Bearer token or a JWT (the old string-only redactor missed those). */
+  var DBG_SECRET_KEY = /^(authorization|auth|bearer|token|id_?token|access_?token|refresh_?token|session_?token|password|passwd|passphrase|secret|client_?secret|private_?key|cookie|set-cookie|session_?id|sessionid|api_?key|x-api-key|csrf|xsrf|xsrf-?token|credentials?|otp|mfa_?secret)$/i;
 
   function dbgCfg() {
     var v = (typeof S !== "undefined" && S && S.debug) || {};
@@ -759,6 +881,15 @@
     var out = String(s);
     out = out.replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{10,}/gi, "Bearer «redacted»");
     out = out.replace(/\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}/g, "«jwt:redacted»");
+    /* v0.7.12: a JSON *string* body can still carry "access_token":"<value>".
+     * Redact any quoted key that looks like a credential, whatever the value
+     * shape — the object redactor does this by key name; this covers bodies
+     * that could not be parsed as a whole. */
+    out = out.replace(/("(?:[^"\\]|\\.)*"?)\s*:\s*("(?:[^"\\]|\\.){1,512}")/g, function (m, k, v) {
+      var name = String(k).replace(/^"|"$/g, "").replace(/\\"/g, '"');
+      if (DBG_SECRET_KEY.test(name)) return k + ':"«redacted»"';
+      return m;
+    });
     if (out.length > lim) out = out.slice(0, lim) + "…[+" + (out.length - lim) + " chars]";
     return out;
   }
@@ -837,19 +968,26 @@
       if (!cfg.captureBodies) return null;
       var u = String(url || "");
       if (!dbgWorthBody(u)) return null;
+      var raw = String(text == null ? "" : text);
+      var j = safeParse(raw);
+      var stored = raw;
+      var keys = null;
+      if (j && typeof j === "object") {
+        /* v0.7.12: a JSON body is redacted STRUCTURALLY (by key name, at any
+         * depth) before it is stored — not just by token shape. An
+         * access_token whose value is not a Bearer/JWT string still dies here. */
+        try { stored = JSON.stringify(dbgRedact(j, 0)); } catch (e) { stored = raw; }
+        try { keys = Object.keys(j); } catch (e) { keys = null; }
+      }
       var body = {
         t: Date.now(),
         clock: new Date().toTimeString().slice(0, 8),
         url: u,
-        size: text ? String(text).length : 0,
-        keys: null,
+        size: raw.length,
+        keys: keys,
         meta: meta || null,
-        text: dbgRedactString(String(text == null ? "" : text), DBG_MAX_BODY_CHARS)
+        text: dbgRedactString(stored, DBG_MAX_BODY_CHARS)
       };
-      var j = safeParse(text);
-      if (j && typeof j === "object") {
-        try { body.keys = Object.keys(j); } catch (e) { body.keys = null; }
-      }
       DBG.bodies.push(body);
       if (DBG.bodies.length > DBG_MAX_BODIES) {
         DBG.bodies.splice(0, DBG.bodies.length - DBG_MAX_BODIES);
@@ -1182,6 +1320,91 @@
     return report;
   }
 
+  /* ---- performance counters (v0.7.12) -----------------------------------
+   * The ring buffer above records decisions; these record COST. Every relayed
+   * request reports its own wait and run time, so the counters are updated
+   * in-line and never polled. Rates are derived on read.
+   *
+   * What is kept: counts, averages, maxima, and an error-code histogram.
+   * What is not kept: one event per successful request (that would flush the
+   * trace in seconds). Transport errors still land in the event stream with
+   * the exact code, URL, status and timing — that is the diagnostic that
+   * matters when a platform or a daemon changes shape.
+   */
+  var DBG_METRICS = {
+    since: now(),
+    counters: {},
+    relay: { n: 0, totalMs: 0, maxMs: 0, totalQms: 0, maxQms: 0, byLane: {} },
+    errors: {}
+  };
+
+  function dbgMetric(name, ms, extra) {
+    extra = extra || {};
+    var key = String(name || "event");
+    var c = DBG_METRICS.counters;
+    c[key] = (c[key] || 0) + 1;
+
+    if (key === "relay" || key === "relay_error" || key === "relay_bad_body") {
+      var r = DBG_METRICS.relay;
+      var msN = Number(ms) || 0;
+      var qN = Number(extra.qms) || 0;
+      r.n++;
+      r.totalMs += msN;
+      r.totalQms += qN;
+      if (msN > r.maxMs) r.maxMs = msN;
+      if (qN > r.maxQms) r.maxQms = qN;
+      var lane = String(extra.lane || "solve");
+      r.byLane[lane] = (r.byLane[lane] || 0) + 1;
+    }
+
+    var code = extra.code ? String(extra.code) : null;
+    if (code) {
+      DBG_METRICS.errors[code] = (DBG_METRICS.errors[code] || 0) + 1;
+      if (dbgCfg().enabled) {
+        dbg("warn", "solver", "transport error", {
+          code: code,
+          url: extra.url || null,
+          status: extra.status || 0,
+          retryInMs: extra.retryInMs == null ? null : extra.retryInMs,
+          ms: Number(ms) || 0
+        });
+      }
+    }
+    return DBG_METRICS;
+  }
+
+  function dbgMetricSummary() {
+    var m = DBG_METRICS;
+    var r = m.relay;
+    var counters = {};
+    Object.keys(m.counters).forEach(function (k) { counters[k] = m.counters[k]; });
+    var errors = {};
+    Object.keys(m.errors).forEach(function (k) { errors[k] = m.errors[k]; });
+    var byLane = {};
+    Object.keys(r.byLane).forEach(function (k) { byLane[k] = r.byLane[k]; });
+    var hit = counters.cache_hit || 0;
+    var miss = counters.cache_miss || 0;
+    return {
+      since: m.since,
+      counters: counters,
+      relay: {
+        n: r.n,
+        avgMs: r.n ? Math.round(r.totalMs / r.n) : 0,
+        maxMs: r.maxMs,
+        avgQms: r.n ? Math.round(r.totalQms / r.n) : 0,
+        maxQms: r.maxQms,
+        byLane: byLane
+      },
+      cache: {
+        hit: hit,
+        miss: miss,
+        /* evictions live worker-side now; they are reported by dlocal-metrics */
+        hitRate: (hit + miss) ? Number((hit / (hit + miss)).toFixed(3)) : null
+      },
+      errors: errors
+    };
+  }
+
   /* ---- export ------------------------------------------------------------ */
   function dbgExport() {
     return {
@@ -1191,6 +1414,7 @@
       page: (function () { try { return location.href; } catch (e) { return ""; } })(),
       user: (function () { try { return storeUid(); } catch (e) { return "anon"; } })(),
       counts: { events: DBG.events.length, bodies: DBG.bodies.length, probes: DBG.probes.length, seq: DBG.seq },
+      metrics: dbgMetricSummary(),
       snapshot: dbgBuildSnapshot("export"),
       events: DBG.events,
       bodies: DBG.bodies,
@@ -1289,14 +1513,21 @@
       if (!cfg.persist) return;
       var evs = DBG.events.slice(-DBG_PERSIST_EVENTS);
       var bods = DBG.bodies.slice(-DBG_PERSIST_BODIES).map(function (b) {
+        var t = String(b.text || "");
+        var pj = safeParse(t);
+        if (pj && typeof pj === "object") {
+          try { t = JSON.stringify(dbgRedact(pj, 0)); } catch (e) {}
+        }
         return {
           t: b.t, clock: b.clock, url: b.url, size: b.size, keys: b.keys,
-          text: dbgRedactString(String(b.text || ""), DBG_PERSIST_BODY_CHARS)
+          text: dbgRedactString(t, DBG_PERSIST_BODY_CHARS)
         };
       });
-      localStorage.setItem("dlocal_trace", JSON.stringify({
+      /* v0.7.12: the trace goes through the store layer, so in the extension
+       * it lives in chrome.storage.local — not in the page's localStorage */
+      lsSet("dlocal_trace", {
         v: CFG.version, at: Date.now(), seq: DBG.seq, events: evs, bodies: bods
-      }));
+      });
     } catch (e) {}
   }
 
@@ -1310,9 +1541,14 @@
 
   function dbgRestore() {
     try {
-      var raw = localStorage.getItem("dlocal_trace");
-      if (!raw) return false;
-      var j = safeParse(raw);
+      var j = null;
+      try { j = lsGet("dlocal_trace", null); } catch (e) { j = null; }
+      if (!j && typeof localStorage !== "undefined") {
+        /* a pre-0.7.12 trace still in the page's storage: read it once (the
+         * store migration moves/erases the key) */
+        try { j = safeParse(localStorage.getItem("dlocal_trace") || "null"); } catch (e) { j = null; }
+      }
+      if (!j) return false;
       if (!j || !Array.isArray(j.events)) return false;
       DBG.events = j.events.slice(-DBG_MAX_EVENTS);
       DBG.bodies = Array.isArray(j.bodies) ? j.bodies.slice(-DBG_MAX_BODIES) : [];
@@ -1326,11 +1562,11 @@
   function dbgFilter() {
     var f = { level: "all", cat: "all", q: "" };
     try {
-      var el = document.getElementById("dlocal-dbg-level");
+      var el = hudQ("dlocal-dbg-level");
       if (el && el.value) f.level = el.value;
-      var el2 = document.getElementById("dlocal-dbg-cat");
+      var el2 = hudQ("dlocal-dbg-cat");
       if (el2 && el2.value) f.cat = el2.value;
-      var el3 = document.getElementById("dlocal-dbg-q");
+      var el3 = hudQ("dlocal-dbg-q");
       if (el3 && el3.value) f.q = String(el3.value).toLowerCase();
     } catch (e) {}
     return f;
@@ -1361,7 +1597,7 @@
   }
 
   function loadDebugView() {
-    var pane = document.getElementById("dlocal-debug");
+    var pane = hudQ("dlocal-debug");
     if (!pane) return;
     var cfg = dbgCfg();
     var f = dbgFilter();
@@ -1492,7 +1728,7 @@
 
     /* wiring */
     var on = function (id, fn) {
-      var el = document.getElementById(id);
+      var el = hudQ(id);
       if (el) el.onclick = fn;
       return el;
     };
@@ -1524,17 +1760,17 @@
       dbgClear();
       loadDebugView();
     });
-    var lvl = document.getElementById("dlocal-dbg-level");
+    var lvl = hudQ("dlocal-dbg-level");
     if (lvl) lvl.onchange = function () { loadDebugView(); };
-    var cat = document.getElementById("dlocal-dbg-cat");
+    var cat = hudQ("dlocal-dbg-cat");
     if (cat) cat.onchange = function () { loadDebugView(); };
-    var q = document.getElementById("dlocal-dbg-q");
+    var q = hudQ("dlocal-dbg-q");
     if (q) q.oninput = function () { loadDebugView(); };
 
     /* restore the focus the re-render took away */
     try {
       if (active && active.id) {
-        var back = document.getElementById(active.id);
+        var back = hudQ(active.id);
         if (back && back !== active) {
           back.focus();
           if (back.setSelectionRange && typeof caret === "number") {
@@ -1554,9 +1790,12 @@
         ta.style.position = "fixed";
         ta.style.left = "-9999px";
         document.body.appendChild(ta);
-        ta.select();
-        document.execCommand("copy");
-        document.body.removeChild(ta);
+        try {
+          ta.select();
+          document.execCommand("copy");
+        } finally {
+          document.body.removeChild(ta);   // never leave the node behind
+        }
         done();
       } catch (err) {
         log("Could not copy: " + (e && e.message ? e.message : e), "dlocal-err");
@@ -2527,7 +2766,55 @@
     });
   }
 
+  /* v0.7.12 review fix: loopback detection must PARSE the URL, not regex the
+   * literal spelling — WHATWG normalization turns 0x7f000001, 2130706433,
+   * 127.1 and 127.0.0.1. into hostname "127.0.0.1", and those spellings must
+   * still be treated as loopback (routed to the relay, which refuses what it
+   * does not allow) instead of falling through to a page-origin fetch. */
+  function brainIsLoopback(url) {
+    try {
+      var u = new URL(String(url));
+      if (u.protocol !== "http:") return false;
+      var h = u.hostname;
+      return h === "127.0.0.1" || h === "localhost" || h === "[::1]" || h === "::1";
+    } catch (e) {
+      return false;
+    }
+  }
+
   function brainRequest(url, options) {
+    /* v0.7.12: a loopback brain endpoint is relayed when the relay's
+     * allowlist covers it (the ollama provider goes through the solver's
+     * /proxy/ollama* pipe, which IS allowlisted). Endpoints whose paths are
+     * NOT on the allowlist (omniroute's /v1/* on 20128, ollama's /api/* on
+     * 11434) are refused by the relay — and they keep the pre-0.7.12 route:
+     * the page fetch. The relay itself never falls back; this fallback is
+     * our own code, with a URL we build from our own settings, so the
+     * allowlist still bounds what a compromised content script can reach. */
+    var loopback = brainIsLoopback(url);
+    if (loopback && typeof solverRelayAvailable === "function" && solverRelayAvailable()) {
+      return solverRelayRaw(url, options, 300000, "brain").then(function (r) {
+        return {
+          ok: r.status >= 200 && r.status < 300,
+          status: r.status,
+          text: function () { return Promise.resolve(JSON.stringify(r.json)); },
+          json: function () { return Promise.resolve(r.json); }
+        };
+      }, function (err) {
+        /* v0.7.12 review fix: a loopback URL the allowlist refuses must FAIL,
+         * never fall back to a page-origin fetch — that would reintroduce the
+         * exact private-network request the relay exists to suppress (and the
+         * baseUrl comes from page-writable localStorage, so the fallback
+         * would let a page aim our own code at any loopback port). Non-loopback
+         * URLs never come through this branch. */
+        if (err && err.code === "blocked") {
+          dbg("warn", "brain", "the relay refused this loopback endpoint; refusing it (no page fetch)", {
+            url: String(url)
+          });
+        }
+        throw err;
+      });
+    }
     return fetch(url, options).catch(function () { return brainRelay(url, options); });
   }
 
@@ -3644,13 +3931,21 @@
    * ==================================================================== */
 
   function deltaToken() {
-    /* v0.5 M1: prefer the token sniffed from the app's own request headers
-     * (always fresh — the SPA mints it at boot); fall back to the localStorage
-     * cache, which can be hours stale but the server accepts it anyway. */
+    /* v0.7.12: the harvest path is now actually CONNECTED — the MAIN-world
+     * bridge (which sees the page's own fetch/XHR, where the isolated-world
+     * patch never does) forwards the Authorization header of every app
+     * request, and harvestBearer() keeps the fresh token in memory only.
+     * Order: harvested token (fresh, memory) -> the page's own id_token read
+     * live from the platform storage (last resort; only ever READ, never
+     * written by us). Nothing is persisted anywhere by this extension. */
     try {
       if (state.bearer && state.bearer.length > 40) return state.bearer;
     } catch (e) {}
-    try { return localStorage.getItem("id_token"); } catch (e) { return null; }
+    try {
+      var t = localStorage.getItem("id_token");
+      if (t) dbg("debug", "delta", "falling back to the page's own id_token (no harvested bearer yet)", {});
+      return t;
+    } catch (e) { return null; }
   }
 
   /* ---- page context: which assignment/skill is on screen ------------- */
@@ -5166,6 +5461,68 @@
     return (neg ? "-" : "") + d;
   }
 
+  function zearnPow10(k) {
+    var r = 1n, p = 10n;
+    while (k > 0) { if (k & 1) r *= p; p *= p; k >>= 1; }
+    return r;
+  }
+
+  /* exact decimal division a/b, rounded half-up to `places` decimals.
+   * places === null means: exact when the expansion terminates within 12
+   * places, otherwise NO answer (we never guess a rounding the task did
+   * not ask for). Returns a string, or null when b is zero / not exact. */
+  function zearnDecDiv(a, b, places) {
+    if (!a || !b || b.v === 0n) return null;
+    var neg = (a.v < 0n) !== (b.v < 0n);
+    var n = a.v < 0n ? -a.v : a.v;
+    var d = b.v < 0n ? -b.v : b.v;
+    /* a/b = (a.v/10^a.s)/(b.v/10^b.s) = a.v*10^b.s / (b.v*10^a.s) */
+    n = n * zearnPow10(b.s);
+    d = d * zearnPow10(a.s);
+    var k = (places == null) ? 12 : places;
+    var scaled = (n * zearnPow10(k)) / d;
+    var rem = (n * zearnPow10(k)) % d;
+    if (places == null && rem !== 0n) return null;      // non-terminating, no place asked
+    if (rem * 2n >= d) scaled += 1n;                     // round half up
+    var s = scaled.toString();
+    while (s.length <= k) s = "0" + s;
+    var out;
+    if (k > 0) {
+      var int = s.slice(0, s.length - k);
+      var frac = s.slice(s.length - k).replace(/0+$/, "");
+      out = int + (frac ? "." + frac : "");
+    } else {
+      out = s;
+    }
+    return (neg ? "-" : "") + out;
+  }
+
+  /* how many decimals the task asks for: "…to the hundredths place" */
+  function zearnPlacesFromStem(stem) {
+    var s = String(stem || "").toLowerCase();
+    if (/thousandths/.test(s)) return 3;
+    if (/hundredths/.test(s)) return 2;
+    if (/tenths/.test(s)) return 1;
+    if (/whole (number|integer)|nearest whole|ones place/.test(s)) return 0;
+    return null;
+  }
+
+  /* a quotient label: "Circumference ÷ Diameter", "circumference / diameter",
+   * "quotient of the circumference divided by the diameter" */
+  function zearnParseQuotientLabel(text) {
+    var t = String(text || "");
+    var m = t.match(/([a-z][a-z \-]*?)\s*[÷\/]\s*([a-z][a-z \-]*?)(?![a-z])/i);
+    if (m && m[1].trim() && m[2].trim()) {
+      return { num: m[1].replace(/\s+/g, " ").trim().toLowerCase(),
+               den: m[2].replace(/\s+/g, " ").trim().toLowerCase() };
+    }
+    m = t.match(/quotient of (?:the )?([a-z]+)[^a-z0-9]*(?:divided by|over|per|÷)[^a-z0-9]*(?:the )?([a-z]+)/i);
+    if (m) return { num: m[1].toLowerCase(), den: m[2].toLowerCase() };
+    m = t.match(/([a-z]+)\s+(?:divided by|÷)\s+(?:the )?([a-z]+)/i);
+    if (m) return { num: m[1].toLowerCase(), den: m[2].toLowerCase() };
+    return null;
+  }
+
   /* the table of the live task: its header, its columns and its rows.
    * The column the student fills in is the answer column; the column that
    * gives a side length is the given column. Everything else is noise. */
@@ -5245,6 +5602,7 @@
       return {
         header: header,
         rows: rowsOut,
+        data: data,              // v0.7.12: every data row (texts + input counts), not just side rows
         sideCol: sideCol,
         targetCol: targetCol,
         targetHeader: targetCol === -1 ? "" : String(header[targetCol] || ""),
@@ -5256,15 +5614,68 @@
   /* what the task asks for, and what we can compute from the table */
   function zearnComputeFromTable(task) {
     try {
-      var info = zearnTableInfo();
-      if (!info || !info.rows.length) return null;
       var type = String((task && task.taskType) || "");
       var stem = String((task && task.stem) || "");
       /* only the tasks where the STUDENT fills the value in — a graph or a
        * yes/no question about a table is not ours to compute */
       if (!/fill|input/i.test(type)) return null;
-      /* the answer column must be the one the student fills in */
-      if (info.targetCol === -1 || info.sideCol === -1) return null;
+      /* the prompt must ask for the value now, not recall it */
+      if (!/find|comput|calculat|determin|what is|how much|fill|enter|write|quotient|ratio/i.test(stem)) return null;
+      var got = null;
+      var info = zearnTableInfo();
+      if (info && info.header && info.targetCol !== -1) {
+        got = zearnComputeFromDomTable(info, stem);
+      }
+      /* v0.7.12: if the DOM table is missing or shaped differently, the
+       * task's own visible text still carries the header and the numbers */
+      if (!got) got = zearnComputeFromText(stem);
+      if (!got || !got.answers.length) return null;
+      return got;
+    } catch (e) { return null; }
+  }
+
+  /* v0.7.12: compute from the DOM table, header-driven. Two families:
+   *  - quotient of two named columns ("Circumference ÷ Diameter" as the
+   *    answer column, or the stem says "quotient of A divided by B") —
+   *    per row: A/B, exact decimal, rounded to the place the stem names
+   *  - the older square area (s²) / perimeter (4s) path, unchanged */
+  function zearnComputeFromDomTable(info, stem) {
+    try {
+      var header = info.header || [];
+      var data = info.data || [];
+      var targetCol = info.targetCol;
+      if (targetCol < 0 || targetCol >= header.length || !data.length) return null;
+      var targetHeader = String(header[targetCol] || "");
+
+      /* quotient of two named columns */
+      var q = zearnParseQuotientLabel(targetHeader) || zearnParseQuotientLabel(stem);
+      if (q) {
+        var numCol = -1, denCol = -1;
+        for (var j = 0; j < header.length; j++) {
+          if (j === targetCol) continue;
+          var h = String(header[j] || "").toLowerCase();
+          if (numCol === -1 && q.num && h.indexOf(q.num) !== -1) { numCol = j; continue; }
+          if (denCol === -1 && q.den && h.indexOf(q.den) !== -1) { denCol = j; continue; }
+        }
+        if (numCol === -1 || denCol === -1 || numCol === denCol) return null;
+        var places = zearnPlacesFromStem(stem);
+        var answers = [];
+        for (var r = 0; r < data.length; r++) {
+          var row = data[r];
+          if (!row.inputs[targetCol]) continue;          /* only rows the student fills in */
+          var a = zearnDecParse(row.texts[numCol]);
+          var b = zearnDecParse(row.texts[denCol]);
+          if (!a || !b) return null;                      /* a row we cannot read: bail, never guess */
+          var ans = zearnDecDiv(a, b, places);
+          if (ans == null) return null;
+          answers.push(ans);
+        }
+        if (!answers.length) return null;
+        return { answers: answers, rows: answers.length, what: "quotient " + q.num + " / " + q.den };
+      }
+
+      /* the square area/perimeter path (needs the side column) */
+      if (info.sideCol === -1 || !info.rows.length) return null;
       /* WHAT the table asks for comes from the header of that column */
       var want = null;
       if (/\barea\b/i.test(info.targetHeader)) want = "area";
@@ -5275,21 +5686,71 @@
        * at the wrong column */
       if (want === "area" && !/\barea\b/i.test(stem)) return null;
       if (want === "perimeter" && !/\bperimeter\b/i.test(stem)) return null;
-      /* the prompt must ask for the value now, not recall it */
-      if (!/find|comput|calculat|determine|what is|how much|fill|enter|write/i.test(stem)) return null;
       /* the shape must be a square: a rectangle's area is not s², and its
        * perimeter is not 4s */
-      var shapeText = stem + " " + info.header.join(" ");
+      var shapeText = stem + " " + header.join(" ");
       if (!/\bsquares?\b/i.test(shapeText)) return null;
       if (/rectangle|triangle|circle|trapezoid|rhombus|parallelogram|cylinder|cone|sphere|hexagon/i.test(shapeText)) return null;
-      var answers = [];
+      var answers2 = [];
       for (var i = 0; i < info.rows.length; i++) {
         var d = info.rows[i].dec;
-        if (want === "perimeter") answers.push(zearnDecStr(zearnDecMulInt(d, 4)));
-        else answers.push(zearnDecStr(zearnDecMul(d, d)));
+        if (want === "perimeter") answers2.push(zearnDecStr(zearnDecMulInt(d, 4)));
+        else answers2.push(zearnDecStr(zearnDecMul(d, d)));
+      }
+      if (!answers2.length) return null;
+      return { answers: answers2, rows: answers2.length, what: want };
+    } catch (e) { return null; }
+  }
+
+  /* v0.7.12: the same quotient computation from the task's visible TEXT,
+   * for when the DOM table is missing or structured differently. The text
+   * carries "… Diameter (in) Circumference (in) Circumference ÷ Diameter
+   * 16.7 52.44 20.9 65.63 2.1 6.59 …" — the header names the given columns,
+   * then the data rows follow as numbers in the header's column order.
+   * The on-screen keypad ("1 2 3 4 5 6 7 8 9 0 - , . Enter") is part of the
+   * same text, so a run of >= 4 consecutive single-digit tokens ends the
+   * data. Anything ambiguous returns null — we never guess. */
+  function zearnComputeFromText(stem) {
+    try {
+      var s = String(stem || "");
+      var q = zearnParseQuotientLabel(s);
+      if (!q) return null;
+      if (!/find|comput|calculat|determin|what is|how much|fill|enter|write|quotient|ratio/i.test(s)) return null;
+      /* the quotient label, followed by the data numbers */
+      var m = s.match(/([a-z][a-z \-]*?)\s*[÷\/]\s*([a-z][a-z \-]*?)(?![a-z])\s*:?\s*((?:-?\d+(?:\.\d+)?(?:\s+|$))+)/i);
+      if (!m) return null;
+      var headerText = s.slice(0, m.index);
+      var nums = m[3].trim().split(/\s+/).filter(function (x) { return /^-?\d+(?:\.\d+)?$/.test(x); });
+      /* cut at the keypad: >= 4 consecutive bare single digits */
+      var cut = nums.length;
+      for (var i = 0; i + 3 < nums.length; i++) {
+        var run = true;
+        for (var k = 0; k < 4; k++) if (!/^\d$/.test(nums[i + k])) { run = false; break; }
+        if (run) { cut = i; break; }
+      }
+      nums = nums.slice(0, cut);
+      if (!nums.length || nums.length % 2 !== 0) return null;   /* data comes in pairs */
+      /* which given column comes first in the header: the data follows the
+       * header order, not the order inside "A ÷ B" */
+      var low = headerText.toLowerCase();
+      var pNum = q.num ? low.lastIndexOf(q.num) : -1;
+      var pDen = q.den ? low.lastIndexOf(q.den) : -1;
+      if (pNum === -1 || pDen === -1) return null;
+      var firstIsNum = pNum < pDen;
+      var places = zearnPlacesFromStem(s);
+      var answers = [];
+      for (var r2 = 0; r2 + 1 < nums.length; r2 += 2) {
+        var x = zearnDecParse(nums[r2]);
+        var y = zearnDecParse(nums[r2 + 1]);
+        if (!x || !y) return null;
+        var a = firstIsNum ? x : y;
+        var b = firstIsNum ? y : x;
+        var ans = zearnDecDiv(a, b, places);
+        if (ans == null) return null;
+        answers.push(ans);
       }
       if (!answers.length) return null;
-      return { answers: answers, rows: info.rows.length, what: want };
+      return { answers: answers, rows: answers.length, what: "quotient(text) " + q.num + " / " + q.den };
     } catch (e) { return null; }
   }
 
@@ -6096,6 +6557,12 @@
     }
     var p = String((problem && problem.prompt) || "").trim();
     if (!p) return { lines: out, source: source };
+    /* remainder/factor theorem: the sentence itself is the input (the server
+     * extracts f(x)=P and the divisor). Joining inline[0] / inline[1] here
+     * only produced "(f(x)=P) / (f(x))". */
+    if (/remaindertheorem|factortheorem/.test(String((problem && problem.skillcode) || "").toLowerCase())) {
+      return { lines: [], source: "inline" };
+    }
     /* inline LaTeX first: the actual terms, joined by what the prose asks
      * for (sum/difference/product/quotient). Mind the direction:
      * "Subtract A from B" and "A less than B" are B - A. Non-commutative
@@ -6232,7 +6699,14 @@
     /* skillcode families */
     if (/completethesquare|completingthesquare|vertexform/.test(s)) return kindHit("completesquare", "skill:completeTheSquare");
     if (/quadvertex|quadraticformula/.test(s)) return kindHit("quadprops", "skill:quadraticFormula");
-    if (/syntheticdivision|longdivision|remaindertheorem|factortheorem/.test(s)) return kindHit("division", "skill:division");
+    /* theorem questions are prose: the dividend and the divisor are both
+     * named inside one sentence ("If f(x)=P, what is the remainder when
+     * f(x) is divided by x-a?"). Joining the two inline halves as A / B
+     * produced "(f(x)=P) / (f(x))" — nonsense. They get their own kinds so
+     * the server reads the sentence instead. */
+    if (/remaindertheorem/.test(s)) return kindHit("remainder", "skill:remainderTheorem");
+    if (/factortheorem/.test(s)) return kindHit("factorcheck", "skill:factorTheorem");
+    if (/syntheticdivision|longdivision/.test(s)) return kindHit("division", "skill:division");
     if (/factoringbygrouping|gcf/.test(s)) return kindHit("factor", "skill:factoringByGrouping");
     if (/\bfactor\b/.test(s) && !/factor theorem/.test(s)) return kindHit("factor", "skill:factor");
     if (/binomialtheorem|pascal/.test(s)) return kindHit("binomial", "skill:binomialTheorem");
@@ -6602,108 +7076,320 @@
     return solverPolyToStr(prod, varName);
   }
 
-  /* ---- the local SymPy server (loopback, exact, CORS *) ------------------
-   * A public page -> localhost fetch can be killed client-side by the page's
-   * CSP or by Chrome's Private/Local Network Access rules, so the transport
-   * tries the direct fetch first and falls back to the extension's own
-   * background worker, which holds the 127.0.0.1 host permission. Nothing
-   * leaves the machine either way. */
-  function solverTransport(url, plainOpts, timeoutMs) {
+  /* ---- the local SymPy server (loopback, exact) --------------------------
+   * v0.7.12: ALL loopback traffic goes through the extension relay.
+   *
+   * A page-origin -> 127.0.0.1 fetch is exactly what Chrome's Private/Local
+   * Network Access rules watch (a public origin asking a private network);
+   * under strict enforcement the preflight FAILS, which logs an error in the
+   * page's console before the request is dropped — a per-question signature
+   * and a per-question delay. The background worker holds the 127.0.0.1 host
+   * permission and owns the allowlist, the timeout, the two lanes and the
+   * breaker, so the page never makes that request and never sees a socket.
+   *
+   * The direct fetch survives ONLY for contexts with no extension runtime at
+   * all (the JSDOM test suite, a dev copy opened as a plain page). Inside an
+   * extension a dead relay is an ERROR, not a reason to try the network from
+   * the page: silently leaking the request to page origin would defeat the
+   * whole point of the relay.
+   */
+  function solverRelayAvailable() {
+    return !!(typeof chrome !== "undefined" && chrome && chrome.runtime &&
+              typeof chrome.runtime.sendMessage === "function");
+  }
+
+  function solverTransportError(code, message, extra) {
+    var e = new Error(message || code);
+    e.code = code;
+    if (extra) {
+      for (var k in extra) {
+        if (Object.prototype.hasOwnProperty.call(extra, k) && extra[k] !== undefined) e[k] = extra[k];
+      }
+    }
+    return e;
+  }
+
+  function solverMetric(name, ms, extra) {
+    if (typeof dbgMetric === "function") dbgMetric(name, ms, extra);
+  }
+
+  /* one message to the extension; a local backstop timer only stops US
+   * waiting (the relay owns the real timeout and aborts its own fetch) */
+  function solverRelaySend(msg, waitMs) {
     return new Promise(function (resolve, reject) {
       var settled = false;
-      var timer = null;
-      var t0 = now();
-      var done = function (fn, arg) {
+      var timer = setTimeout(function () {
         if (settled) return;
         settled = true;
-        if (timer) clearTimeout(timer);
+        reject(solverTransportError("timeout", "the extension relay did not answer in " + waitMs + " ms"));
+      }, waitMs);
+      var finish = function (fn, arg) {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
         fn(arg);
       };
-      var arm = function (ms, label) {
-        if (timer) clearTimeout(timer);
-        timer = setTimeout(function () {
-          dbg("warn", "solver", "transport timeout", { url: String(url), label: label, ms: now() - t0 });
-          done(reject, new Error(label));
-        }, ms);
-      };
-
-      var controller = (typeof AbortController !== "undefined") ? new AbortController() : null;
-      var directOpts = mergeSolver(plainOpts, controller ? { signal: controller.signal } : {});
-      arm(timeoutMs || 6000, "direct fetch timeout");
-      dbg("debug", "solver", "transport: direct fetch", { url: String(url), method: (plainOpts && plainOpts.method) || "GET" });
-      fetch(url, directOpts).then(function (r) {
-        if (!r.ok) {
-          dbg("warn", "solver", "transport: direct fetch answered with an error status", {
-            url: String(url), status: r.status, ms: now() - t0
-          });
-          done(reject, new Error("HTTP " + r.status));
-          return;
-        }
-        r.json().then(function (j) {
-          dbg("debug", "solver", "transport: direct fetch ok", { url: String(url), status: r.status, ms: now() - t0 });
-          done(resolve, j);
-        }, function (e) {
-          dbg("warn", "solver", "transport: response was not JSON", { url: String(url), error: String(e && e.message || e) });
-          done(reject, e);
+      try {
+        chrome.runtime.sendMessage(msg, function (resp) {
+          var lastErr = null;
+          try { lastErr = (chrome.runtime && chrome.runtime.lastError) || null; } catch (e) { lastErr = null; }
+          if (lastErr) {
+            finish(reject, solverTransportError("no_response", String((lastErr && lastErr.message) || lastErr)));
+            return;
+          }
+          if (!resp) {
+            finish(reject, solverTransportError("no_response", "the relay returned nothing"));
+            return;
+          }
+          finish(resolve, resp);
         });
-      }).catch(function (e) {
-        /* blocked (CSP / PNA / CORS) -> the background relay */
-        dbg("warn", "solver", "transport: direct fetch blocked, trying the background relay", {
-          url: String(url), error: String((e && e.message) || e), ms: now() - t0
-        });
-        if (typeof chrome === "undefined" || !chrome.runtime || !chrome.runtime.sendMessage) {
-          dbg("error", "solver", "transport: no relay available", { url: String(url) });
-          done(reject, new Error("Failed to fetch (no relay available)"));
-          return;
-        }
-        arm((timeoutMs || 6000) + 8000, "relay timeout");
-        try {
-          chrome.runtime.sendMessage({ type: "dlocal-fetch", url: url, options: plainOpts }, function (resp) {
-            if (settled) return;
-            var err = chrome.runtime && chrome.runtime.lastError;
-            if (err) {
-              dbg("error", "solver", "transport: relay error", { url: String(url), error: String(err.message) });
-              done(reject, new Error(err.message));
-              return;
-            }
-            if (!resp) {
-              dbg("error", "solver", "transport: relay returned nothing", { url: String(url) });
-              done(reject, new Error("relay failed"));
-              return;
-            }
-            if (resp.ok) {
-              var j = safeParse(resp.body);
-              if (j) {
-                dbg("debug", "solver", "transport: relay ok", { url: String(url), status: resp.status, ms: now() - t0 });
-                done(resolve, j);
-              } else {
-                dbg("error", "solver", "transport: relay response was not JSON", { url: String(url) });
-                done(reject, new Error("bad solver response"));
-              }
-            } else if (resp.error) {
-              dbg("warn", "solver", "transport: relay failed", { url: String(url), error: String(resp.error) });
-              done(reject, new Error(resp.error));
-            } else {
-              var e2 = safeParse(resp.body);
-              dbg("warn", "solver", "transport: relay answered with an error status", {
-                url: String(url), status: resp.status, error: String((e2 && e2.error) || ("HTTP " + resp.status))
-              });
-              done(reject, new Error((e2 && e2.error) || ("HTTP " + resp.status)));
-            }
-          });
-        } catch (e3) {
-          dbg("error", "solver", "transport: relay threw", { url: String(url), error: String(e3 && e3.message || e3) });
-          done(reject, e3);
-        }
-      });
+      } catch (e) {
+        finish(reject, solverTransportError("no_response", String((e && e.message) || e)));
+      }
     });
+  }
+
+  /* the relay's answer -> the JSON the solver expects, or a typed error.
+   * Exact code/URL/status/timing stay in the ring buffer; the caller only
+   * ever shows a general state. */
+  function solverRelayResult(resp, url) {
+    if (resp && resp.ok) {
+      var j = safeParse(resp.body);
+      if (!j) {
+        solverMetric("relay_bad_body", 0, { url: String(url), status: resp.status });
+        throw solverTransportError("bad_response", "the local solver did not answer with JSON", {
+          url: String(url), status: resp.status
+        });
+      }
+      solverMetric("relay", resp.ms || 0, { qms: resp.qms || 0, lane: resp.lane || "solve", url: String(url) });
+      /* v0.7.12: the answer cache is relay-side; the worker tells us whether
+       * this one was served from it, and we only keep the counters */
+      if (resp.cached != null) {
+        solverMetric(resp.cached ? "cache_hit" : "cache_miss", 0, { lane: resp.lane || "solve" });
+        try { state.solverCacheSize = resp.cacheSize || 0; } catch (e) {}
+        j.__fromCache = !!resp.cached;
+      }
+      return j;
+    }
+    var e2 = (resp && resp.body) ? safeParse(resp.body) : null;
+    var code = (resp && resp.code) || "refused";
+    var msg = (e2 && e2.error) || (resp && resp.error) || ("HTTP " + ((resp && resp.status) || 0));
+    solverMetric("relay_error", (resp && resp.ms) || 0, {
+      code: code, url: String(url), status: (resp && resp.status) || 0,
+      retryInMs: resp && resp.retryInMs
+    });
+    throw solverTransportError(code, String(msg), {
+      url: String(url),
+      status: (resp && resp.status) || 0,
+      ms: (resp && resp.ms) || 0,
+      retryInMs: resp && resp.retryInMs
+    });
+  }
+
+  /* the brain lane lives in an offscreen document (see extension/offscreen.js):
+   * a model answer can outlive the service worker, so the content script
+   * messages that document directly once the worker has created it. */
+  var solverBrainLane = { readyAt: 0, failedAt: 0, reason: null };
+
+  function solverEnsureBrainLane() {
+    if (solverBrainLane.readyAt && (now() - solverBrainLane.readyAt) < 600000) {
+      return Promise.resolve(true);
+    }
+    if (solverBrainLane.failedAt && (now() - solverBrainLane.failedAt) < 30000) {
+      return Promise.resolve(false);
+    }
+    return solverRelaySend({ type: "dlocal-lane", lane: "brain" }, 5000).then(function (r) {
+      if (r && r.ok) {
+        solverBrainLane.readyAt = now();
+        solverBrainLane.failedAt = 0;
+        return true;
+      }
+      solverBrainLane.failedAt = now();
+      solverBrainLane.reason = (r && r.reason) || "offscreen unavailable";
+      dbg("warn", "solver", "the brain lane could not start; the solve lane will carry it", {
+        reason: solverBrainLane.reason
+      });
+      return false;
+    }, function (e) {
+      solverBrainLane.failedAt = now();
+      solverBrainLane.reason = String((e && e.message) || e);
+      return false;
+    });
+  }
+
+  function solverRelayRequest(url, plainOpts, timeoutMs, lane) {
+    var brain = lane === "brain";
+    var budget = Number(timeoutMs) || 6000;
+    var pre = brain ? solverEnsureBrainLane() : Promise.resolve(false);
+    return pre.then(function (offscreenReady) {
+      var msg = {
+        type: (brain && offscreenReady) ? "dlocal-brain" : "dlocal-fetch",
+        lane: lane || "solve",
+        url: url,
+        options: plainOpts,
+        timeoutMs: budget
+      };
+      dbg("debug", "solver", "transport: extension relay", {
+        url: String(url), lane: msg.lane, via: msg.type, timeoutMs: budget
+      });
+      return solverRelaySend(msg, budget + 2000).catch(function (e) {
+        /* the offscreen document went away between the handshake and the
+         * request (it idle-closes itself). Re-create it, try once more: a
+         * second failure is real and belongs to the caller. */
+        if (!(brain && offscreenReady && e && e.code === "no_response")) throw e;
+        dbg("warn", "solver", "the brain lane vanished mid-request; re-creating it", {
+          url: String(url), error: String((e && e.message) || e)
+        });
+        solverBrainLane.readyAt = 0;
+        return solverEnsureBrainLane().then(function (ok) {
+          if (!ok) throw e;
+          msg.type = "dlocal-brain";
+          return solverRelaySend(msg, budget + 2000);
+        });
+      });
+    }).then(function (resp) {
+      return solverRelayResult(resp, url);
+    });
+  }
+
+  /* test/dev only: no extension runtime in this context */
+  function solverDirectRequest(url, plainOpts, timeoutMs) {
+    var opts = mergeSolver(plainOpts || {}, {});
+    var budget = Number(timeoutMs) || 6000;
+    var sig = { signal: undefined, cancel: function () {} };
+    if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
+      sig = { signal: AbortSignal.timeout(budget), cancel: function () {} };
+    } else if (typeof AbortController !== "undefined") {
+      var ctl = new AbortController();
+      var t = setTimeout(function () { try { ctl.abort(); } catch (e) {} }, budget);
+      sig = { signal: ctl.signal, cancel: function () { clearTimeout(t); } };
+    }
+    if (sig.signal) opts.signal = sig.signal;
+    dbg("debug", "solver", "transport: direct fetch (no extension runtime here)", {
+      url: String(url), method: opts.method || "GET"
+    });
+    return fetch(url, opts).then(function (r) {
+      return r.text().then(function (body) {
+        if (!r.ok) {
+          var e2 = safeParse(body);
+          throw solverTransportError(r.status >= 500 ? "http_5xx" : "http_4xx",
+            String((e2 && e2.error) || ("HTTP " + r.status)), { url: String(url), status: r.status });
+        }
+        var j = safeParse(body);
+        if (!j) throw solverTransportError("bad_response", "the local solver did not answer with JSON",
+          { url: String(url), status: r.status });
+        return j;
+      });
+    }, function (e) {
+      var name = String((e && e.name) || "");
+      var msg = String((e && e.message) || e);
+      var code = (name === "TimeoutError" || name === "AbortError" ||
+                  /timed out|aborted/i.test(msg)) ? "timeout" : "refused";
+      throw solverTransportError(code, msg, { url: String(url) });
+    }).then(function (j) {
+      sig.cancel();
+      return j;
+    }, function (e) {
+      sig.cancel();
+      throw e;
+    });
+  }
+
+  function solverTransport(url, plainOpts, timeoutMs, lane) {
+    var t0 = now();
+    if (!lane) lane = String(url).indexOf("/proxy/ollama") !== -1 ? "brain" : "solve";
+    if (!solverRelayAvailable()) {
+      return solverDirectRequest(url, plainOpts, timeoutMs);
+    }
+    return solverRelayRequest(url, plainOpts, timeoutMs, lane).then(function (j) {
+      if (solverRelayAvailable()) solverBrainLane.failedAt = 0;
+      return j;
+    }, function (e) {
+      dbg("warn", "solver", "transport failed", {
+        url: String(url), lane: lane, code: (e && e.code) || null,
+        error: String((e && e.message) || e), ms: now() - t0
+      });
+      throw e;
+    });
+  }
+
+  /* opaque body for the brain's non-ollama providers (omniroute on 20128,
+   * ollama on 11434): the same relay, the same allowlist, no page fetch. */
+  function solverRelayRaw(url, plainOpts, timeoutMs, lane) {
+    if (!solverRelayAvailable()) {
+      return solverDirectRequest(url, plainOpts, timeoutMs).then(function (j) {
+        return { ok: true, status: 200, json: j };
+      });
+    }
+    return solverRelayRequest(url, plainOpts, timeoutMs, lane || "brain").then(function (j) {
+      return { ok: true, status: 200, json: j };
+    });
+  }
+
+
+  /* ---- answer cache (v0.7.12) -------------------------------------------
+   * The cache itself lives in the BACKGROUND WORKER (one cache for every
+   * tab and frame, inside the privileged scope): the relay keys a /solve
+   * POST on (expr, kind, mathFrom, format flags, skillcode, ansType,
+   * choices) — everything that can change the answer — and answers a repeat
+   * without touching the sidecar. The client keeps only the counters and
+   * the last known size, read back from each relay answer.
+   *
+   * This is NOT solverRemember(): that memoizes a CONVERSION (a rewrite that
+   * worked for a skill) and is a flywheel across sessions. This is a bounded,
+   * version-tagged answer cache, so a bundle upgrade never serves an answer
+   * an older engine produced.
+   *
+   * Trade-off, stated honestly: the worker is ephemeral (Chrome reclaims it
+   * after ~30 s idle), so the cache is warmer while a worksheet is running
+   * and cold after a pause. The sidecar is 3.6 ms median, so a cold cache
+   * costs one loopback call, not a user-visible wait.
+   */
+  var SOLVER_CACHE_VERSION = "v1";
+  var SOLVER_CACHE_MAX = 200;
+
+  function solverCacheClear() {
+    if (!solverRelayAvailable()) {
+      dbg("info", "solver", "the answer cache is relay-side; nothing to clear here", {});
+      return Promise.resolve(0);
+    }
+    return solverRelaySend({ type: "dlocal-cache-clear" }, 3000).then(function (r) {
+      var n = (r && r.cleared) || 0;
+      dbg("info", "solver", "the worker's answer cache was cleared", { entries: n });
+      return n;
+    }, function () { return 0; });
+  }
+
+  function solverCacheStats() {
+    return {
+      source: solverRelayAvailable() ? "relay" : "direct",
+      size: (state && state.solverCacheSize) || 0,
+      max: SOLVER_CACHE_MAX,
+      version: SOLVER_CACHE_VERSION
+    };
+  }
+
+  /* one object for the HUD, the console and the tests: what the transport
+   * has cost so far and what it is doing right now. Counters only — never
+   * the expression or the answer. */
+  function solverStats() {
+    return {
+      version: (typeof CFG !== "undefined" && CFG && CFG.version) || "",
+      cache: solverCacheStats(),
+      probe: state.solverProbe || null,
+      brainLane: {
+        ready: !!solverBrainLane.readyAt && !solverBrainLane.failedAt,
+        reason: solverBrainLane.reason || null
+      },
+      metrics: (typeof dbgMetricSummary === "function") ? dbgMetricSummary() : null
+    };
   }
 
   function solverAsk(problem, kind, expr, lines, mathFrom) {
     var cfg = solverCfg();
     var skillcode = (problem && problem.skillcode) || "";
     var d = (problem && problem.data) || {};
-    var body = JSON.stringify({
+    var payload = {
       expr: expr,
       kind: kind,
       /* v0.7.9: where the math came from — "qlines"/"inline" is the
@@ -6712,6 +7398,10 @@
       mathFrom: mathFrom || "prompt",
       skillcode: skillcode,
       prompt: String((problem && problem.prompt) || "").slice(0, 500),
+      /* multiple-choice options: the factor-theorem engine tests each one
+       * and returns the exact option text, which the client then maps back
+       * to its index */
+      choices: (typeof deltaChoiceList === "function") ? deltaChoiceList(problem).slice(0, 12) : [],
       lines: (lines || []).slice(0, 8),
       hints: solverHints(skillcode),
       ansType: problem && problem.ansType,
@@ -6722,34 +7412,39 @@
         rightLatex: d.rightLatex || "",
         mode: d.mode || ""
       }
-    });
+    };
+    var body = JSON.stringify(payload);
+
     var send = function () {
       dbg("info", "solver", "asking the local solver server", {
         url: cfg.baseUrl + "/solve",
-        body: safeParse(body)
+        body: payload
       });
       return solverTransport(cfg.baseUrl + "/solve", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: body
-      }, cfg.timeoutMs);
+      }, cfg.timeoutMs, "solve");
     };
     /* A 4xx/5xx from the loopback server is worth one more try: the browser
      * pools connections, so a socket the server closed (or a request the
-     * browser aborted) can surface as a bogus status on the next call. The
-     * retry opens a fresh request and usually lands on a fresh socket. */
+     * browser aborted) can surface as a bogus status on the next call. A
+     * refused/timeout/circuit_open is NOT retried — the breaker already
+     * decided, and a retry would only double the user's wait. */
     return send().catch(function (err) {
-      var msg = String((err && err.message) || "");
-      var code = msg.match(/HTTP\s+(\d{3})/);
-      if (!code) throw err;
-      dbg("warn", "solver", "retrying after an HTTP error status", { status: code[1] });
+      var code = String((err && err.code) || "");
+      if (code !== "http_4xx" && code !== "http_5xx") throw err;
+      dbg("warn", "solver", "retrying after an HTTP error status", {
+        code: code, status: (err && err.status) || 0
+      });
       return new Promise(function (res) { setTimeout(res, 300); }).then(send);
     }).then(function (j) {
       if (!j || j.ok !== true || j.answer == null || j.answer === "") {
         throw new Error((j && j.error) || "no answer");
       }
       dbg("info", "solver", "the solver server answered", {
-        answer: j.answer, display: j.display, engine: j.engine, converted: j.converted || null
+        answer: j.answer, display: j.display, engine: j.engine, converted: j.converted || null,
+        cached: !!j.__fromCache
       });
       return j;
     });
@@ -6844,7 +7539,11 @@
        * sentence itself, and the server's prose guard knows to expect it.
        * The same holds for the coordinate plane: the point(s) sit in the
        * sentence, and the sentence may name more than one of them. */
-      if (kind === "magicnumber" || kind === "coordinate_plane") expr = String(problem.prompt || "");
+      /* prose-by-design families: the sentence IS the input */
+      if (kind === "magicnumber" || kind === "coordinate_plane" ||
+          kind === "remainder" || kind === "factorcheck") {
+        expr = String(problem.prompt || "");
+      }
 
       var base = { forId: id, forUid: puid, skillcode: skillcode, ansType: problem.ansType, kind: kind, at: now(), err: null, converted: null };
       if (!expr) {
@@ -6946,7 +7645,12 @@
         }
         var why = String((e && e.message) || e);
         dm.solver = mergeSolver(base, { answer: null, display: null, err: why });
-        state.solverProbe = { ok: false, error: why, at: now() };
+        /* only a CONNECTION-level failure says "the solver is down". An
+         * unsupported expression is not a health signal. */
+        var code = String((e && e.code) || "");
+        if (code === "refused" || code === "timeout" || code === "circuit_open" || code === "no_response") {
+          state.solverProbe = { ok: false, code: code, error: why, at: now() };
+        }
         dbg("warn", "solver", "the server could not do this one", {
           id: id, kind: kind, skillcode: skillcode, expr: expr, error: why
         });
@@ -7485,10 +8189,10 @@
   function paintTimer() {
     var L = state.live;
     if (!L) return;
-    var el = document.getElementById("hud-tval");
-    var bar = document.getElementById("hud-tbar-i");
-    var label = document.getElementById("hud-tlabel");
-    var hint = document.getElementById("hud-thint");
+    var el = hudQ("hud-tval");
+    var bar = hudQ("hud-tbar-i");
+    var label = hudQ("hud-tlabel");
+    var hint = hudQ("hud-thint");
     if (!el) return;
 
     var leftMs = Math.max(0, L.phaseEnd - now());
@@ -7510,12 +8214,12 @@
     var total = L.phase === "hold" ? L.readSec : (L.phase === "type" ? entrySeconds(8) : 6);
     if (bar) bar.style.width = clamp(100 - (leftMs / (total * 1000)) * 100, 0, 100) + "%";
 
-    var chip = document.getElementById("hud-phase");
+    var chip = hudQ("hud-phase");
     if (chip && chip.textContent !== phaseCfg.text) chip.textContent = phaseCfg.text;
-    var dot = document.getElementById("hud-dot");
+    var dot = hudQ("hud-dot");
     if (dot) dot.style.background = phaseCfg.color || "#f59e0b";
 
-    var next = document.getElementById("hud-next");
+    var next = hudQ("hud-next");
     if (next) {
       var nextLabel = L.phase === "hold" ? "TYPE NOW"
         : L.phase === "type" ? "DWELL"
@@ -7527,9 +8231,9 @@
   }
 
   function paintPace() {
-    var el = document.getElementById("hud-pace-text");
-    var drift = document.getElementById("hud-drift");
-    var dot = document.getElementById("hud-pdot");
+    var el = hudQ("hud-pace-text");
+    var drift = hudQ("hud-drift");
+    var dot = hudQ("hud-pdot");
     if (!el || !state.sessionStart) return;
     var actual = (now() - state.sessionStart) / 1000;
     var planned = plannedSecondsSoFar(state.counter.i);
@@ -7566,16 +8270,53 @@
    * ==================================================================== */
   /* the Δ chip shows exactly when the card is hidden */
   function hudPeekSync() {
-    var peek = document.getElementById("dlocal-peek");
-    var hud = document.getElementById("dlocal-hud");
+    var peek = hudQ("dlocal-peek");
+    var hud = hudQ("dlocal-hud");
     if (!peek || !hud) return;
     var hidden = hud.classList.contains("dlocal-hud-hidden");
     if (hidden) peek.classList.add("dlocal-peek-on");
     else peek.classList.remove("dlocal-peek-on");
   }
 
+  /* v0.7.12 — the card lives in a CLOSED shadow root. One host element
+   * (<dlocal-hud-host>) is appended to the document; everything else — the
+   * card, the Δ chip, the <style> — is inside the shadow boundary, where the
+   * page's querySelectorAll("*"), its CSS and its MutationObservers cannot
+   * reach. A page that walks the DOM sees one empty unknown element instead
+   * of twenty nodes carrying our ids, classes and data-* attributes. */
+  var HUD_HOST_TAG = "dlocal-hud-host";
+
   function ensureHud() {
-    if (state.hud && document.getElementById("dlocal-hud")) return;
+    var existing = document.querySelector(HUD_HOST_TAG);
+    /* identity check: only OUR host element counts (v0.7.12 review fix). A
+     * page that plants its own <dlocal-hud-host> must not suppress the card */
+    if (existing && existing === state.hudHost && state.hud && state.hudRoot) return;
+    if (existing && existing !== state.hudHost) {
+      try { existing.remove(); } catch (e) {}
+      existing = null;
+    }
+
+    var host = existing || document.createElement(HUD_HOST_TAG);
+    state.hudHost = host;
+    var root = null;
+    if (!existing) {
+      try { root = host.attachShadow({ mode: "closed" }); } catch (e) { root = null; }
+      /* the host itself must not affect the page's layout */
+      host.setAttribute("style", "display:contents");
+      document.documentElement.appendChild(host);
+    } else {
+      root = state.hudRoot || null;
+    }
+    var mount = root || host;               // fallback: no shadow DOM support
+    state.hudRoot = root;
+    if (root) {
+      /* the stylesheet goes inside the shadow root too: no <style> node in
+       * the page's <head>, and the page's own CSS cannot touch our card */
+      var st = document.createElement("style");
+      st.textContent = (typeof STYLE !== "undefined") ? STYLE : "";
+      root.appendChild(st);
+    }
+
     var hud = document.createElement("div");
     hud.id = "dlocal-hud";
     hud.innerHTML = [
@@ -7616,24 +8357,24 @@
       '<div class="hud-pace hud-hideable"><span class="hud-pdot" id="hud-pdot"></span><span id="hud-pace-text">pace: on track</span><span class="hud-drift" id="hud-drift">+0:00</span></div>',
       '<div class="hud-strip hud-hideable" id="hud-strip"></div>',
       '<div class="hud-panel" id="hud-panel"></div>',
-      '<div class="hud-foot"><span>alt+H hide</span><span>alt+S stealth</span><span>alt+R re-solve</span><span id="hud-queued">queued 0</span><span class="r" id="hud-foot-r">—</span></div>'
+      '<div class="hud-foot"><span>alt+H hide</span><span>alt+S stealth</span><span>alt+R re-solve</span><span id="hud-queued">queued 0</span><span id="hud-perf" title="local transport: average relay time · answer-cache hit rate · solver state">relay —</span><span class="r" id="hud-foot-r">—</span></div>'
     ].join("");
-    document.documentElement.appendChild(hud);
+    mount.appendChild(hud);
     state.hud = hud;
 
     if (!S.hudVisible) hud.classList.add("dlocal-hud-hidden");
 
     /* v0.7.1: a hidden card must stay reachable. The Δ chip lives outside
        the card (the card is display:none) and brings it back. */
-    var peek = document.getElementById("dlocal-peek");
+    var peek = hudQ("dlocal-peek");
     if (!peek) {
       peek = document.createElement("div");
       peek.id = "dlocal-peek";
       peek.title = "show delta-local (alt+H)";
       peek.textContent = "\u0394";
-      document.documentElement.appendChild(peek);
+      mount.appendChild(peek);
       peek.onclick = function () {
-        var h = document.getElementById("dlocal-hud");
+        var h = hudQ("dlocal-hud");
         if (!h) return;
         h.classList.remove("dlocal-hud-hidden");
         S.hudVisible = true; saveSettings();
@@ -7649,22 +8390,22 @@
                 t.id === "hud-fetch" || t.id === "hud-reveal" || t.id === "hud-toggle")) e.preventDefault();
     }, true);
 
-    document.getElementById("hud-x").onclick = function () {
+    hudQ("hud-x").onclick = function () {
       hud.classList.add("dlocal-hud-hidden");
       S.hudVisible = false; saveSettings();
       hudPeekSync();
     };
 
-    var toggle = document.getElementById("hud-toggle");
+    var toggle = hudQ("hud-toggle");
     if (toggle) toggle.onclick = function () {
-      var panel = document.getElementById("hud-panel");
+      var panel = hudQ("hud-panel");
       if (!panel) return;
       var open = panel.classList.toggle("open");
       this.textContent = open ? "⌃" : "⌄";
       this.title = open ? "hide the panels" : "show the panels";
     };
 
-    var fetchBtn = document.getElementById("hud-fetch");
+    var fetchBtn = hudQ("hud-fetch");
     if (fetchBtn) {
       /* v0.7.4: the button belongs to the platform, not to DeltaMath —
        * Zearn ships its answers inside the page, there is nothing to fetch */
@@ -7675,7 +8416,7 @@
       };
     }
 
-    var revealBtn = document.getElementById("hud-reveal");
+    var revealBtn = hudQ("hud-reveal");
     if (revealBtn) {
       /* starts hidden: only the render gate (real problem open, no truth yet,
          problem payload in hand) may turn it on */
@@ -7708,7 +8449,7 @@
         });
       };
     }
-    document.getElementById("hud-copy").onclick = function () {
+    hudQ("hud-copy").onclick = function () {
       var L = state.live;
       if (!L || !L.result || !L.result.answer) return;
       var v = (L.wantMiss && L.result.error) ? L.result.error.text : L.result.answer.text;
@@ -7718,43 +8459,56 @@
       setTimeout(function () { self.textContent = "copy"; }, 900);
     };
 
-    var learnBtn = document.getElementById("hud-learn");
+    var learnBtn = hudQ("hud-learn");
     if (learnBtn) learnBtn.onclick = function () {
       var L = state.live;
       if (!L || !L.result || !L.result.answer) {
         log("Learn needs a local truth to teach from.", "dlocal-warn");
         return;
       }
-      var box = document.getElementById("hud-learnbox");
+      var box = hudQ("hud-learnbox");
       if (box) { box.classList.add("open"); box.textContent = "teaching…"; }
       brainLearnCurrent().then(function () {
         log("Learn: explanation ready.", "dlocal-ok");
       }).catch(function (e) {
-        var b = document.getElementById("hud-learnbox");
+        var b = hudQ("hud-learnbox");
         if (b) { b.classList.add("open"); b.textContent = "no explanation available: " + e.message; }
       });
     };
 
-    // drag
-    var bar = document.getElementById("hud-bar");
-    var dragging = false, sx = 0, sy = 0, ox = 0, oy = 0;
-    bar.addEventListener("mousedown", function (e) {
-      var t = e.target;
-      if (t && (t.id === "hud-toggle" || t.id === "hud-x" || t.id === "hud-copy" ||
-                t.id === "hud-learn" || t.id === "hud-fetch" || t.id === "hud-reveal")) return;
-      dragging = true;
-      var r = hud.getBoundingClientRect();
-      hud.style.left = r.left + "px"; hud.style.top = r.top + "px";
-      hud.style.right = "auto"; hud.style.bottom = "auto";
-      sx = e.clientX; sy = e.clientY; ox = r.left; oy = r.top;
-      e.preventDefault();
-    });
-    document.addEventListener("mousemove", function (e) {
-      if (!dragging) return;
-      hud.style.left = (ox + e.clientX - sx) + "px";
-      hud.style.top = (oy + e.clientY - sy) + "px";
-    });
-    document.addEventListener("mouseup", function () { dragging = false; });
+    // drag — the bar is a fresh element on every mount, so its mousedown is
+    // bound per mount; the DOCUMENT-level listeners are bound once per page
+    // (v0.7.12 review fix: remounting used to stack a fresh pair per mount)
+    // and resolve the current card dynamically via state.hud
+    var bar = hudQ("hud-bar");
+    if (!state.drag) state.drag = { on: false, sx: 0, sy: 0, ox: 0, oy: 0 };
+    if (bar) {
+      bar.addEventListener("mousedown", function (e) {
+        var t = e.target;
+        if (t && (t.id === "hud-toggle" || t.id === "hud-x" || t.id === "hud-copy" ||
+                  t.id === "hud-learn" || t.id === "hud-fetch" || t.id === "hud-reveal")) return;
+        var h = state.hud;
+        if (!h) return;
+        var r = h.getBoundingClientRect();
+        h.style.left = r.left + "px"; h.style.top = r.top + "px";
+        h.style.right = "auto"; h.style.bottom = "auto";
+        var d = state.drag;
+        d.on = true; d.sx = e.clientX; d.sy = e.clientY; d.ox = r.left; d.oy = r.top;
+        e.preventDefault();
+      });
+    }
+    if (!state.hudDocDragBound) {
+      state.hudDocDragBound = true;
+      document.addEventListener("mousemove", function (e) {
+        var d = state.drag;
+        if (!d || !d.on) return;
+        var h = state.hud;
+        if (!h) { d.on = false; return; }
+        h.style.left = (d.ox + e.clientX - d.sx) + "px";
+        h.style.top = (d.oy + e.clientY - d.sy) + "px";
+      });
+      document.addEventListener("mouseup", function () { if (state.drag) state.drag.on = false; });
+    }
 
     paintFocusBadge();
   }
@@ -7763,7 +8517,7 @@
    * armed (or the platform has anti-cheat telemetry and the guard is OFF,
    * so the human knows what leaving the tab means). */
   function paintFocusBadge() {
-    var el = document.getElementById("hud-ac");
+    var el = hudQ("hud-ac");
     if (!el) return;
     var guarded = FOCUS.active;
     var flagged = state.acFlags && Object.keys(state.acFlags).length > 0;
@@ -7789,37 +8543,43 @@
         return;
       }
     } catch (e) {}
+    /* v0.7.12: transient node — appended only for the duration of the copy
+     * and removed in a finally, so a page MutationObserver never finds it
+     * left behind */
     var ta = document.createElement("textarea");
     ta.value = text;
     ta.style.position = "fixed";
     ta.style.opacity = "0";
     document.documentElement.appendChild(ta);
-    ta.select();
-    try { document.execCommand("copy"); } catch (e) {}
-    ta.remove();
+    try {
+      ta.select();
+      try { document.execCommand("copy"); } catch (e) {}
+    } finally {
+      ta.remove();
+    }
   }
 
   function hudSkeleton() {
     ensureHud();
-    var el = document.getElementById("hud-val");
+    var el = hudQ("hud-val");
     if (el) { el.textContent = "reading…"; el.className = "hud-val"; }
   }
 
   function renderHud() {
     ensureHud();
     var L = state.live;
-    var hudEl = document.getElementById("dlocal-hud");
+    var hudEl = hudQ("dlocal-hud");
 
     if (!L) {
       /* idle: no problem is open -> no timer, no plan, no fake question number */
       if (hudEl) hudEl.classList.add("hud-idle");
-      var iq = document.getElementById("hud-q");
-      var isk = document.getElementById("hud-skill");
-      var itier = document.getElementById("hud-tier");
-      var ival = document.getElementById("hud-val");
-      var isafe = document.getElementById("hud-safe");
-      var ifmt = document.getElementById("hud-fmt");
-      var iphase = document.getElementById("hud-phase");
+      var iq = hudQ("hud-q");
+      var isk = hudQ("hud-skill");
+      var itier = hudQ("hud-tier");
+      var ival = hudQ("hud-val");
+      var isafe = hudQ("hud-safe");
+      var ifmt = hudQ("hud-fmt");
+      var iphase = hudQ("hud-phase");
       if (iq) iq.textContent = "—";
       if (isk) isk.textContent = "no problem open";
       if (itier) itier.textContent = "—";
@@ -7828,24 +8588,24 @@
       if (ifmt) ifmt.textContent = "the timer starts when the platform opens a real problem";
       if (iphase) iphase.textContent = "idle";
       /* no problem -> no reveal (and no fetch: there is no payload to ask for) */
-      var irev = document.getElementById("hud-reveal");
-      var ifet = document.getElementById("hud-fetch");
+      var irev = hudQ("hud-reveal");
+      var ifet = hudQ("hud-fetch");
       if (irev) irev.style.display = "none";
       if (ifet) ifet.style.display = "none";
       return;
     }
     if (hudEl) hudEl.classList.remove("hud-idle");
 
-    var q = document.getElementById("hud-q");
-    var prog = document.getElementById("hud-prog-i");
-    var skillEl = document.getElementById("hud-skill");
-    var tier = document.getElementById("hud-tier");
-    var val = document.getElementById("hud-val");
-    var safe = document.getElementById("hud-safe");
-    var fmt = document.getElementById("hud-fmt");
-    var plan = document.getElementById("hud-plan");
-    var strip = document.getElementById("hud-strip");
-    var foot = document.getElementById("hud-foot-r");
+    var q = hudQ("hud-q");
+    var prog = hudQ("hud-prog-i");
+    var skillEl = hudQ("hud-skill");
+    var tier = hudQ("hud-tier");
+    var val = hudQ("hud-val");
+    var safe = hudQ("hud-safe");
+    var fmt = hudQ("hud-fmt");
+    var plan = hudQ("hud-plan");
+    var strip = hudQ("hud-strip");
+    var foot = hudQ("hud-foot-r");
 
     if (q) q.textContent = "Q" + L.i + "/" + L.N;
     if (prog) prog.style.width = Math.round(100 * L.i / L.N) + "%";
@@ -7859,7 +8619,7 @@
 
     /* a real problem is open -> fetch is meaningful again (the idle pass may
        have hidden it); reveal stays governed by the payload gate below */
-    var fetchBtnLive = document.getElementById("hud-fetch");
+    var fetchBtnLive = hudQ("hud-fetch");
     if (fetchBtnLive) fetchBtnLive.style.display = (!state.rsa || state.rsa.id === "deltamath") ? "" : "none";
 
     var r = L.result;
@@ -7985,14 +8745,14 @@
     }
 
     // worked solution from the platform payload (collapsible)
-    var sol = document.getElementById("hud-sol");
+    var sol = hudQ("hud-sol");
     if (sol) {
       var lines = (L.solution && L.solution.length) ? L.solution : (r && r.steps && r.steps.length ? r.steps : []);
       sol.textContent = lines.slice(0, 10).map(function (l, i) { return (i + 1) + ". " + l; }).join("\n");
     }
 
     // the reveal action only makes sense with the problem payload in hand
-    var revealBtn = document.getElementById("hud-reveal");
+    var revealBtn = hudQ("hud-reveal");
     if (revealBtn) {
       var noTruth = !r || !r.answer;
       var hasPayload = !!(state.dm && state.dm.problem && state.dm.problem._id);
@@ -8034,15 +8794,31 @@
         '<span class="hud-pill" id="hud-solbtn">solution</span>' +
         '<span class="hud-pill">elapsed ' + elapsedStr() + "</span>";
       strip.innerHTML = pills;
-      var solBtn = document.getElementById("hud-solbtn");
+      var solBtn = hudQ("hud-solbtn");
       if (solBtn) solBtn.onclick = function () {
-        var box = document.getElementById("hud-sol");
+        var box = hudQ("hud-sol");
         if (box) box.classList.toggle("open");
       };
     }
-    var queued = document.getElementById("hud-queued");
+    var queued = hudQ("hud-queued");
     if (queued) queued.textContent = "queued " + (state.queued || 0);
     if (foot) foot.textContent = (state.sessionKey || "").slice(0, 8);
+
+    /* v0.7.12: the transport at a glance — average relayed request, cache hit
+     * rate, and whether the sidecar is known to be down. Counters only; the
+     * exact error code/URL/status live in the debug ring buffer. */
+    var perf = hudQ("hud-perf");
+    if (perf) {
+      var ps = (typeof solverStats === "function") ? solverStats() : null;
+      var mm = (ps && ps.metrics) || {};
+      var rr = mm.relay || {};
+      var cc = mm.cache || {};
+      var bits = [];
+      if (rr.n) bits.push("relay " + rr.avgMs + "ms");
+      if (cc.hitRate != null) bits.push("cache " + Math.round(cc.hitRate * 100) + "%");
+      if (ps && ps.probe && ps.probe.ok === false) bits.push("solver down");
+      perf.textContent = bits.length ? bits.join(" · ") : "relay —";
+    }
     /* v0.7: record what the card is showing — only when it CHANGES, so the
      * trace stays readable instead of one event per repaint */
     try {
@@ -8069,7 +8845,7 @@
   }
 
   function renderLearn() {
-    var box = document.getElementById("hud-learnbox");
+    var box = hudQ("hud-learnbox");
     if (!box) return;
     if (state.learnText) {
       box.classList.add("open");
@@ -8218,10 +8994,10 @@
       '<button class="dlocal-btn" id="dlocal-expcsv">Export observations CSV</button>' +
       '<button class="dlocal-btn" id="dlocal-expjson">Export session JSON</button>';
 
-    document.getElementById("dlocal-expcsv").onclick = function () {
+    hudQ("dlocal-expcsv").onclick = function () {
       downloadLocal("delta-local-obs-" + dateStr() + ".csv", obsCsv(), "text/csv");
     };
-    document.getElementById("dlocal-expjson").onclick = function () {
+    hudQ("dlocal-expjson").onclick = function () {
       downloadLocal("delta-local-session-" + dateStr() + ".json", JSON.stringify({
         summary: sessionSummary(),
         plan: state.plan,
@@ -8233,7 +9009,7 @@
         audit: computeAudit()
       }, null, 1), "application/json");
     };
-    document.getElementById("dlocal-resetobs").onclick = function () {
+    hudQ("dlocal-resetobs").onclick = function () {
       state.obs = []; lsSet("dlocal_obs", []); renderAudit(pane);
     };
   }
@@ -8245,9 +9021,9 @@
 
   function activeTab() {
     TABS.forEach(function (t) {
-      var pane = document.getElementById("dlocal-" + t);
+      var pane = hudQ("dlocal-" + t);
       if (pane) pane.style.display = state.tab === t ? "block" : "none";
-      var tab = document.getElementById("dlocal-tab-" + t);
+      var tab = hudQ("dlocal-tab-" + t);
       if (tab) tab.className = "dlocal-tab" + (state.tab === t ? " active" : "");
     });
     if (state.tab === "session") loadSessionView();
@@ -8255,12 +9031,12 @@
     if (state.tab === "solver") loadSolverView();
     if (state.tab === "debug") loadDebugView();
     if (state.tab === "plan") loadPlanView();
-    if (state.tab === "audit") renderAudit(document.getElementById("dlocal-audit"));
+    if (state.tab === "audit") renderAudit(hudQ("dlocal-audit"));
     if (state.tab === "blobs") loadBlobView();
     if (state.tab === "matrix") loadMatrixView();
   }
 
-  function setHtml(id, html) { var el = document.getElementById(id); if (el) el.innerHTML = html; }
+  function setHtml(id, html) { var el = hudQ(id); if (el) el.innerHTML = html; }
 
   /* ---- crypto (unchanged from your build) ---- */
   function ensureCrypto() {
@@ -8268,7 +9044,12 @@
     return new Promise(function (res) {
       var s = document.createElement("script");
       s.src = "https://cdnjs.cloudflare.com/ajax/libs/crypto-js/4.1.1/crypto-js.min.js";
-      s.onload = res;
+      /* v0.7.12: the node is removed as soon as the code has run, so the page
+       * never carries a leftover <script src=cdn...> from us */
+      var gone = function () { try { s.remove(); } catch (e) {} res(); };
+      s.onload = gone;
+      s.onerror = gone;
+      setTimeout(gone, 8000);            // belt and braces
       (document.head || document.documentElement).appendChild(s);
     });
   }
@@ -8356,7 +9137,7 @@
     return results;
   }
 
-  function captureResponse(url, text) {
+  function captureResponse(url, text, via) {
     if (!text || !url) {
       dbg("debug", "capture", "capture skipped (empty)", { url: String(url || "") });
       return;
@@ -8364,11 +9145,14 @@
     var isDelta = url.indexOf("deltamath.com") !== -1;
 
     /* v0.7: record EVERY body the sniffer sees — url, size, shape and the
-     * body itself (capped) — so a live session can be replayed later. */
+     * body itself (capped) — so a live session can be replayed later.
+     * v0.7.12: `via` records the provenance (own sniffer vs main-world
+     * bridge) so a replayed trace says where each payload came from. */
     dbg("info", "capture", "response captured", {
       url: String(url),
       size: String(text).length,
       deltamath: isDelta,
+      via: via || "sniffer",
       head: String(text).slice(0, 240)
     });
     dbgBody(String(url), text, { deltamath: isDelta });
@@ -8486,11 +9270,30 @@
     });
   }
 
+  /* v0.7.12: which URLs a mirrored bridge message may claim. The MAIN-world
+   * wrapper only ever mirrors the page's own requests, so anything outside
+   * the platform hosts (or loopback) is not our traffic — dropping it shrinks
+   * the surface a page script can inject into the truth pipeline. */
+  function bridgeUrlAllowed(url) {
+    var u = String(url || "");
+    if (!u) return false;
+    if (u.indexOf("127.0.0.1") !== -1 || u.indexOf("localhost") !== -1) return true;
+    return /https?:\/\/[^/]*\b(deltamath\.com|zearn\.org|khanacademy\.org|edpuzzle\.com|wayground\.com|quizizz\.com)\//i.test(u);
+  }
+
   function installMainBridge() {
     if (window.__dlocalMainBridge) return;
     window.__dlocalMainBridge = true;
+    /* session id for the bridge: generated HERE (isolated world), handed to
+     * the MAIN-world script, echoed back on every mirrored message. It
+     * defeats replay/foreign-window messages. It CANNOT authenticate against
+     * a script already in the page world — nothing in the MAIN world is
+     * secret — and the header of 80_sniffer_main.js says so. */
     try {
-      window.addEventListener("message", function (e) {
+      state.bridgeSid = "d" + Math.random().toString(36).slice(2) + Date.now().toString(36);
+      window.postMessage({ __dlocal: "hello", sid: state.bridgeSid }, location.origin);
+    } catch (e) {}
+    function onBridgeMessage(e) {
         try {
           var d = e.data;
           if (!d || (d.__dlocal !== "net" && d.__dlocal !== "probe-result")) return;
@@ -8505,16 +9308,42 @@
             if (cb) cb(d.world || null);
             return;
           }
+          /* v0.7.12: require our session id (anti-replay) */
+          if (!state.bridgeSid || d.sid !== state.bridgeSid) {
+            dbg("warn", "bridge", "bridge message dropped (no matching session id)", {
+              url: String(d.url || "").slice(0, 120)
+            });
+            return;
+          }
+          /* v0.7.12: only platform-shaped URLs enter the pipeline */
+          if (!bridgeUrlAllowed(d.url)) {
+            dbg("warn", "bridge", "bridge message dropped (url outside the platform hosts)", {
+              url: String(d.url || "").slice(0, 120)
+            });
+            return;
+          }
+          /* v0.7.12: the MAIN world sees the app's own request headers — this
+           * is where the FRESH bearer token actually comes from (the
+           * isolated-world fetch patch never sees the page's calls) */
+          if (d.auth) {
+            try { harvestBearer(d.url, d.auth); } catch (e) {}
+          }
           dbg("debug", "bridge", "body mirrored from the page's world", {
-            url: String(d.url || ""), size: d.body ? String(d.body).length : 0
+            url: String(d.url || ""), size: d.body ? String(d.body).length : 0,
+            hasAuth: !!d.auth
           });
-          captureResponse(d.url, d.body);
+          captureResponse(d.url, d.body, "main-bridge");
         } catch (err) {
           dbg("error", "bridge", "postMessage handler failed", { error: String(err && err.message || err) });
         }
-      });
+    }
+    try {
+      window.addEventListener("message", onBridgeMessage);
       dbg("info", "bridge", "main-world bridge installed");
     } catch (e) {}
+    /* test hook (non-enumerable via hideHooks): JSDOM's vm sandbox cannot
+     * call window.addEventListener, so the tests drive the handler directly */
+    try { window.__dlocalBridgeMsg = onBridgeMessage; } catch (e) {}
   }
 
   function patchFetch() {
@@ -8882,7 +9711,7 @@
   }
 
   function loadSessionView() {
-    var pane = document.getElementById("dlocal-session");
+    var pane = hudQ("dlocal-session");
     if (!pane) return;
     /* v0.7.4: only DeltaMath has an assignment list to read. The other
      * platforms carry everything in the open page — say so instead of
@@ -8941,7 +9770,7 @@
             className: c.className, assignment: a, skill: s,
             taId: a.taId, skillCode: s.skillCode
           };
-          var out = document.getElementById("dlocal-sk-" + btn.getAttribute("data-class") + "-" + btn.getAttribute("data-assign") + "-" + si);
+          var out = hudQ("dlocal-sk-" + btn.getAttribute("data-class") + "-" + btn.getAttribute("data-assign") + "-" + si);
           if (out) out.textContent = "asking DeltaMath for this problem…";
           deltaFetchNow({ taId: a.taId, sk: s.skillCode, lastEdit: a.lastEdit, skillcode: s.skillcode }).then(function (truth) {
             if (!out) return;
@@ -8961,7 +9790,7 @@
             renderHud();
           });
         } else {
-          var el = document.getElementById("dlocal-a-" + btn.getAttribute("data-class") + "-" + btn.getAttribute("data-assign"));
+          var el = hudQ("dlocal-a-" + btn.getAttribute("data-class") + "-" + btn.getAttribute("data-assign"));
           if (el) el.style.display = el.style.display === "none" ? "block" : "none";
         }
       };
@@ -8970,7 +9799,7 @@
 
   /* ---- blobs tab (unchanged) ---- */
   function loadBlobView() {
-    var pane = document.getElementById("dlocal-blobs");
+    var pane = hudQ("dlocal-blobs");
     if (!pane) return;
     pane.innerHTML = '<div class="dlocal-card"><h4>Captured AES blobs</h4>' +
       '<div class="dlocal-sub">Every DeltaMath API response is inspected locally for encrypted answer blobs. Decryption happens in your tab.</div></div>' +
@@ -8986,7 +9815,7 @@
   /* ---- brain tab (v0.4): the local model's three jobs + the optional
    * School Cheats bridge. The brain never produces the correct answer. ---- */
   function loadSolveView() {
-    var pane = document.getElementById("dlocal-solve");
+    var pane = hudQ("dlocal-solve");
     if (!pane) return;
     var c = brainCfg();
     var models = (state.brainModels || []).slice(0, 12);
@@ -9057,19 +9886,19 @@
         : "nothing captured yet") +
       "</div></div>";
 
-    var tgBrain = document.getElementById("dlocal-tg-brain");
+    var tgBrain = hudQ("dlocal-tg-brain");
     if (tgBrain) tgBrain.onclick = function () {
       this.classList.toggle("on");
       S.brain.enabled = this.classList.contains("on");
       saveSettings();
     };
-    var tgClassify = document.getElementById("dlocal-tg-classify");
+    var tgClassify = hudQ("dlocal-tg-classify");
     if (tgClassify) tgClassify.onclick = function () {
       this.classList.toggle("on");
       S.brain.classifier = this.classList.contains("on");
       saveSettings();
     };
-    var tgSc = document.getElementById("dlocal-tg-sc");
+    var tgSc = hudQ("dlocal-tg-sc");
     if (tgSc) tgSc.onclick = function () {
       this.classList.toggle("on");
       S.scBridge.enabled = this.classList.contains("on");
@@ -9077,13 +9906,13 @@
       log("SC bridge " + (S.scBridge.enabled ? "enabled" : "disabled"), "dlocal-warn");
     };
 
-    document.getElementById("dlocal-brain-save").onclick = function () {
-      S.brain.provider = document.getElementById("dlocal-brain-provider").value;
-      S.brain.baseUrl = document.getElementById("dlocal-brain-url").value.trim();
-      S.brain.reasonerModel = document.getElementById("dlocal-brain-reasoner").value.trim();
-      S.brain.classifierModel = document.getElementById("dlocal-brain-classifier").value.trim();
-      S.brain.key = document.getElementById("dlocal-brain-key").value.trim();
-      S.brain.grade = document.getElementById("dlocal-brain-grade").value;
+    hudQ("dlocal-brain-save").onclick = function () {
+      S.brain.provider = hudQ("dlocal-brain-provider").value;
+      S.brain.baseUrl = hudQ("dlocal-brain-url").value.trim();
+      S.brain.reasonerModel = hudQ("dlocal-brain-reasoner").value.trim();
+      S.brain.classifierModel = hudQ("dlocal-brain-classifier").value.trim();
+      S.brain.key = hudQ("dlocal-brain-key").value.trim();
+      S.brain.grade = hudQ("dlocal-brain-grade").value;
       /* from now on the machine's packaged defaults do not override this */
       S.brain.customized = true;
       saveSettings();
@@ -9091,8 +9920,8 @@
       loadSolveView();
     };
 
-    document.getElementById("dlocal-brain-probe").onclick = function () {
-      var out = document.getElementById("dlocal-brain-models");
+    hudQ("dlocal-brain-probe").onclick = function () {
+      var out = hudQ("dlocal-brain-models");
       out.textContent = "probing…";
       brainProbe().then(function (ids) {
         out.textContent = ids.length ? ids.join("\n") : "endpoint returned no models";
@@ -9101,24 +9930,24 @@
       });
     };
 
-    document.getElementById("dlocal-sc-login").onclick = function () {
-      S.scBridge.storageKey = document.getElementById("dlocal-sc-key").value.trim();
+    hudQ("dlocal-sc-login").onclick = function () {
+      S.scBridge.storageKey = hudQ("dlocal-sc-key").value.trim();
       saveSettings();
       scLogin().then(function () { loadSolveView(); });
     };
 
-    document.getElementById("dlocal-sc-fetch").onclick = function () {
+    hudQ("dlocal-sc-fetch").onclick = function () {
       scFetchAnswers(null).then(function () { loadSolveView(); });
     };
 
     var p = readPrompt();
-    var prev = document.getElementById("dlocal-preview");
+    var prev = hudQ("dlocal-preview");
     if (prev) prev.textContent = p ? p.text.slice(0, 600) : "(nothing read yet)";
   }
 
   /* ---- solver tab (v0.5): the local deterministic engine ---------------- */
   function loadSolverView() {
-    var pane = document.getElementById("dlocal-solver");
+    var pane = hudQ("dlocal-solver");
     if (!pane) return;
     var c = solverCfg();
     var probe = state.solverProbe;
@@ -9173,22 +10002,22 @@
           }).join("\n") + "</div></div>"
         : "");
 
-    document.getElementById("dlocal-solver-on").onchange = function (e) {
+    hudQ("dlocal-solver-on").onchange = function (e) {
       S.solver.enabled = e.target.checked;
       saveSettings();
       log("solver " + (e.target.checked ? "enabled" : "disabled"), "dlocal-ok");
     };
-    document.getElementById("dlocal-solver-save").onclick = function () {
-      S.solver.baseUrl = document.getElementById("dlocal-solver-url").value.trim().replace(/\/+$/, "");
+    hudQ("dlocal-solver-save").onclick = function () {
+      S.solver.baseUrl = hudQ("dlocal-solver-url").value.trim().replace(/\/+$/, "");
       saveSettings();
       loadSolverView();
     };
-    document.getElementById("dlocal-solver-probe").onclick = function () {
-      var out = document.getElementById("dlocal-solver-probe");
+    hudQ("dlocal-solver-probe").onclick = function () {
+      var out = hudQ("dlocal-solver-probe");
       if (out) out.textContent = "probing…";
       solverProbe().then(function () { loadSolverView(); });
     };
-    var rb = document.getElementById("dlocal-solver-reset");
+    var rb = hudQ("dlocal-solver-reset");
     if (rb) rb.onclick = function () { solverForgetTrust(); loadSolverView(); };
     /* one skill at a time: un-ban the skill the user is working on */
     var ub = pane.querySelectorAll("[data-dlocal-untrust]");
@@ -9203,7 +10032,7 @@
 
   /* ---- plan tab ---- */
   function loadPlanView() {
-    var pane = document.getElementById("dlocal-plan");
+    var pane = hudQ("dlocal-plan");
     if (!pane) return;
     var p = ensureProfile();
     var plan = state.plan;
@@ -9235,20 +10064,20 @@
       '<button class="dlocal-btn" id="dlocal-export">Export ledger JSON</button>' +
       '<button class="dlocal-btn danger" id="dlocal-reset">Reset profile + history</button>';
 
-    document.getElementById("dlocal-replan").onclick = function () {
+    hudQ("dlocal-replan").onclick = function () {
       if (state.counter) { state.plan = planAssignment(state.counter.n, inferSkill(state.prompt), false); loadPlanView(); }
     };
-    var sm = document.getElementById("dlocal-save-mode");
+    var sm = hudQ("dlocal-save-mode");
     if (sm) sm.onclick = function () {
-      S.mode = document.getElementById("dlocal-mode").value;
+      S.mode = hudQ("dlocal-mode").value;
       saveSettings();
       log("Pacing mode: " + S.mode, "dlocal-ok");
     };
-    document.getElementById("dlocal-export").onclick = function () {
+    hudQ("dlocal-export").onclick = function () {
       copy(JSON.stringify({ profile: state.profile, ledger: state.ledger, obs: state.obs }, null, 1));
       log("Ledger copied to clipboard.", "dlocal-ok");
     };
-    document.getElementById("dlocal-reset").onclick = function () {
+    hudQ("dlocal-reset").onclick = function () {
       state.profile = null; state.ledger = []; state.obs = []; state.sessionKey = null;
       localStorage.removeItem("dlocal_profile"); lsSet("dlocal_ledger", []); lsSet("dlocal_obs", []);
       ensureProfile(); loadPlanView();
@@ -9273,7 +10102,7 @@
   }
 
   function loadMatrixView() {
-    var pane = document.getElementById("dlocal-matrix");
+    var pane = hudQ("dlocal-matrix");
     if (!pane) return;
     var active = state.rsa || { id: "generic", name: "Generic (LLM only)", truthMode: "LLM on visible text" };
     var rows = ADAPTERS.map(function (a) {
@@ -9329,14 +10158,14 @@
       '<button class="dlocal-btn" id="dlocal-scanstore">Re-scan client store (Khan)</button>' +
       '<button class="dlocal-btn" id="dlocal-refreshedp">Refresh Edpuzzle facts</button>';
 
-    var tg = document.getElementById("dlocal-tg-focus");
+    var tg = hudQ("dlocal-tg-focus");
     if (tg) tg.onclick = function () {
       setFocusGuard(!FOCUS.active, "manual toggle");
       loadMatrixView();
     };
-    var sb = document.getElementById("dlocal-scanstore");
+    var sb = hudQ("dlocal-scanstore");
     if (sb) sb.onclick = function () { scanKhanStore(); loadMatrixView(); };
-    var rb = document.getElementById("dlocal-refreshedp");
+    var rb = hudQ("dlocal-refreshedp");
     if (rb) rb.onclick = function () { refreshEdpuzzle().then(loadMatrixView); loadMatrixView(); };
   }
 
@@ -9350,13 +10179,12 @@
   var TAB_LABELS = { solve: "Brain", solver: "Solver" };
 
   function buildUI() {
-    if (document.getElementById("dlocal-root")) return;
-    var st = document.createElement("style");
-    st.textContent = STYLE;
-    document.head.appendChild(st);
-
-    // the card first: the panel is mounted inside it
+    /* v0.7.12: no <style> node in the page's <head> — ensureHud() puts the
+     * stylesheet inside the closed shadow root with the card. It runs FIRST so
+     * the dlocal-root check below queries the shadow root, never the page
+     * document (a page-planted id="dlocal-root" must not suppress the UI). */
     ensureHud();
+    if (hudQ("dlocal-root")) return;
 
     var root = document.createElement("div");
     root.id = "dlocal-root";
@@ -9370,11 +10198,11 @@
       '<div class="dlocal-log" id="dlocal-log"></div>'
     ].join("");
 
-    var host = document.getElementById("hud-panel");
+    var host = hudQ("hud-panel");
     if (host) host.appendChild(root);
 
     TABS.forEach(function (t) {
-      var el = document.getElementById("dlocal-tab-" + t);
+      var el = hudQ("dlocal-tab-" + t);
       if (el) el.onclick = function () { state.tab = t; activeTab(); };
     });
     activeTab();
@@ -9423,7 +10251,7 @@
         return;
       }
       if (e.key === "h" || e.key === "H") {
-        var hud = document.getElementById("dlocal-hud");
+        var hud = hudQ("dlocal-hud");
         if (hud) {
           hud.classList.toggle("dlocal-hud-hidden");
           S.hudVisible = !hud.classList.contains("dlocal-hud-hidden");
@@ -9432,7 +10260,7 @@
         }
       }
       if (e.key === "s" || e.key === "S") {
-        var hud2 = document.getElementById("dlocal-hud");
+        var hud2 = hudQ("dlocal-hud");
         if (hud2) hud2.classList.toggle("dlocal-hud-stealth");
       }
       if (e.key === "r" || e.key === "R") {
@@ -9473,6 +10301,9 @@
 
   // debug hooks
   window.__dlocalState = state;
+  /* v0.7.12: the UI lives in a closed shadow root; tests and the console get
+   * in through this hook (non-enumerable like the others) */
+  window.__dlocalHud = { el: hudQ, root: hudRoot, hostTag: "dlocal-hud-host", remount: ensureHud };
   window.__dlocalCapture = captureResponse;
   window.__dlocalDecryptScan = function (text) { return ensureCrypto().then(function () { return tryDecryptAll(text, text); }); };
   window.__dlocalAudit = computeAudit;
@@ -9527,6 +10358,9 @@
     assetLink: zearnAssetLink,
     taskType: zearnDomTaskType,
     computeFromTable: zearnComputeFromTable,
+    computeFromText: zearnComputeFromText,   // v0.7.12: prompt-text table fallback
+    tableInfo: zearnTableInfo,
+    decDiv: zearnDecDiv,
     candidates: zearnPayloadCandidates
   };
   window.__dlocalLocal = {
@@ -9560,7 +10394,13 @@
     trust: solverTrust,
     record: solverRecord,
     verify: solverVerify,
-    hints: solverHints
+    hints: solverHints,
+    /* v0.7.12: transport + cache instrumentation (the HUD and the tests read
+     * these; nothing is ever sent anywhere) */
+    stats: solverStats,
+    cache: solverCacheStats,
+    clearCache: solverCacheClear,
+    transport: solverTransport
   };
   window.__dlocalTiming = {
     plan: planSeconds,
@@ -9578,6 +10418,8 @@
     exportReport: dbgExportReport,
     runProbe: dbgRunProbe,
     probes: function () { return DBG.probes; },
+    metrics: dbgMetricSummary,
+    metric: dbgMetric,
     clear: dbgClear,
     snapshot: dbgSnapshot,
     diagnose: dbgDiagnose,

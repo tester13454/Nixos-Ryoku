@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# tmux-win <window-name> [command] — jump to a window of the hub session
+# "main". If the window is missing OR its pane is dead (e.g. `ssh win-pc`
+# failed while win-pc was asleep), re-create it from <command> and select it.
+# Bound to prefix g / prefix l and Alt-g / Alt-l (dotfiles/tmux/tmux.conf).
+set -u
+name="$1"
+cmd="${2:-}"
+# "0" = window exists with a live pane, "1" = exists but dead, empty = missing
+state=$(tmux list-windows -t main -F '#{window_name} #{pane_dead}' 2>/dev/null | awk -v n="$name" '$1==n{print $2; found=1; exit} END{if(!found) print "missing"}')
+case "$state" in
+  0) tmux select-window -t "main:$name" ;;
+  1|missing)
+    if [ -n "$cmd" ]; then
+      tmux kill-window -t "main:$name" 2>/dev/null
+      tmux new-window -t main -n "$name" "$cmd"
+      tmux select-window -t "main:$name"
+    else
+      tmux select-window -t "main:$name" 2>/dev/null || tmux display-message "no window named '$name' in session main"
+    fi
+    ;;
+esac
