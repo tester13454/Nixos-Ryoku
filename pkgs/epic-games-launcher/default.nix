@@ -57,14 +57,14 @@ let
   url = "https://launcher-public-service-prod06.ol.epicgames.com/launcher/api/installer/download/EpicGamesLauncher-x86_64.AppImage";
 
   # Flat sha256 of the AppImage the CDN redirect currently serves.
-  hash = "sha256-ILWhpRzMIJeaBGIdNLHCpPxS826FzFKDOxaMrS2Shew=";
+  hash = "sha256-pATU4C4vlc0TAqN6/KrhtpB6lvFX0ljQgIYxfVJTorg=";
 
   # The version Epic is publishing (parsed from the redirect's Location
   # header by check-updates; the +g suffix is Epic's git hash). Cosmetic —
   # it only names the derivation — but kept in sync so the update check can
   # compare it against upstream.
   pname = "epic-games-launcher";
-  version = "0.109.0+ge564459";
+  version = "0.120.0+gc4bf6af";
 
   src = fetchurl {
     inherit url hash;
@@ -79,9 +79,19 @@ let
 
   # The FHS environment: the AppImage's AppRun, run under bubblewrap with a
   # working loader and a coherent set of X11/GL libraries.
+  #
+  # libgpg-error is not on appimageTools' default include list, but the
+  # AppImage bundles libgcrypt.so.20 (pulled in by its bundled libsecret) and
+  # that library hard-requires libgpg-error.so.0. On any distro that ships
+  # gpg-error in /usr/lib this resolves from the host; on NixOS nothing
+  # provides it, so the launcher dies at startup with
+  #   error while loading shared libraries: libgpg-error.so.0
+  # Adding it here fixes the loader lookup for every future AppImage build,
+  # not just the current one.
   fhsEnv = appimageTools.wrapAppImage {
     inherit pname version;
     contents = extracted;
+    extraPkgs = pkgs: [ pkgs.libgpg-error ];
   };
 
   # The upstream .desktop file (Exec=EpicGamesLauncher %u) is not usable

@@ -19,7 +19,7 @@
         <img src="/icon.svg" alt="" width="30" height="30">
         <div>
           <div class="brand-name">REA Studio</div>
-          <div class="brand-sub">Ghidra &middot; OmniRoute &middot; opencode</div>
+          <div class="brand-sub">Ghidra &middot; local models &middot; opencode</div>
         </div>
       </div>
 
@@ -43,7 +43,7 @@
       <header class="topbar">
         <div class="topbar-title">
           <h1 id="viewTitle">New analysis</h1>
-          <p id="viewSub">Point REA at a binary or application directory. The agent uses Ghidra through the local OmniRoute gateway.</p>
+          <p id="viewSub">Point REA at a binary or application directory. The agent uses Ghidra through the local model endpoint.</p>
         </div>
         <div class="topbar-actions">
           <span id="activeBadge" class="badge" hidden></span>
@@ -92,21 +92,21 @@
                 <button id="refreshModels" class="btn icon-btn" type="button" title="Refresh model list">&#8635;</button>
               </div>
               <datalist id="modelList"></datalist>
-              <p class="hint">Model id exposed by OmniRoute. <code>auto</code> lets the gateway route.</p>
+              <p class="hint">Model id served by the configured endpoint. <code>auto</code> picks the first model that answers.</p>
             </div>
           </div>
 
           <details class="key-box">
-            <summary>OmniRoute API key</summary>
+            <summary>API key</summary>
             <div class="field key-field">
-              <label for="apiKey">Client key</label>
+              <label for="apiKey">Endpoint key</label>
               <div class="row">
-                <input id="apiKey" type="password" spellcheck="false" autocomplete="off" placeholder="Paste the client API key from the OmniRoute dashboard">
+                <input id="apiKey" type="password" spellcheck="false" autocomplete="off" placeholder="Paste the API key, if the endpoint requires one">
                 <button id="saveKey" class="btn" type="button">Save</button>
                 <button id="clearKey" class="btn" type="button">Remove</button>
               </div>
               <p id="keyStatus" class="hint">Checking...</p>
-              <p class="hint">Stored locally at <code id="keyPath">~/.config/rea-studio/omniroute.key</code> with mode 600. Create a client key in the <a href="http://127.0.0.1:20128" target="_blank" rel="noopener noreferrer">OmniRoute dashboard</a>; upstream provider keys stay in OmniRoute.</p>
+              <p class="hint">Stored locally at <code id="keyPath">~/.config/rea-studio/api-key</code> with mode 600. Loopback Ollama needs no key.</p>
             </div>
           </details>
 

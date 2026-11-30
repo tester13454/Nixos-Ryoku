@@ -9,38 +9,33 @@
   (`REA Studio`). It runs as the `rea-studio.service` systemd user service on
   `127.0.0.1:8733`.
 
-The agent runs through the existing **OmniRoute** gateway
-(`http://127.0.0.1:20128/v1`) with the existing **opencode** binary
+The agent runs through a local **Ollama** daemon
+(`http://127.0.0.1:11434/v1`) with the existing **opencode** binary
 (`1.18.31`). It uses the `rea` MCP server with the Ghidra provider.
 
 ## Prerequisites
 
-`my.features.rea` uses the gateway provided by the AI-repair stack, so this
-host also has:
+The model endpoint is the local Ollama daemon; the host needs the `saluki`
+model pulled (the AI-repair preflight does this when `aiRepair` is on) or
+another model served by Ollama.
 
 ```nix
-aiRepair = true;
-aiRepairOmniroute = true;
-rea = true;
+my.features.rea = true;
+my.reaStudio.model = "saluki";              # any model Ollama serves
+my.reaStudio.baseUrl = "http://127.0.0.1:11434/v1";
 ```
 
-The assertion in `modules/rea-studio.nix` enforces that combination while
-OmniRoute is the selected provider.
+`my.reaStudio.provider = "ollama"` is the default; set it to `"custom"`
+with a `baseUrl` for any other OpenAI-compatible endpoint.
 
-## OmniRoute client key
+## API key
 
-The gateway rejects unauthenticated requests with `401 AUTH_002`. Create a
-**client API key** in the OmniRoute dashboard (`http://127.0.0.1:20128`), then
-either:
+Loopback Ollama needs no key. If the endpoint requires one:
 
-- open **REA Studio → Setup → OmniRoute API key**, paste it, and press
-  **Save**; it is written to `~/.config/rea-studio/omniroute.key` (mode 600);
-- or export `OMNIROUTE_API_KEY` in the service environment;
-- or point `REA_STUDIO_OMNIROUTE_KEY_FILE` at another user-readable file.
-
-The key is only used for `Authorization: Bearer …` / `x-api-key` to the local
-gateway. Upstream provider keys stay in OmniRoute's own storage
-(`/etc/secrets/omniroute.env` and the OmniRoute volume).
+- open **REA Studio → Setup → API key**, paste it, and press **Save**; it is
+  written to `~/.config/rea-studio/api-key` (mode 600);
+- or export `REA_STUDIO_API_KEY` in the service environment;
+- or point `REA_STUDIO_API_KEY_FILE` at another user-readable file.
 
 ## Use
 
@@ -107,7 +102,7 @@ JAVA_HOME=/nix/store/.../openjdk \
 
 opencode debug config
 opencode debug skill
-opencode models omniroute
+opencode models ollama
 ```
 
 `rea doctor` treats NixOS as an unsupported distribution for its automated
@@ -117,8 +112,8 @@ launcher, native decompiler, JDK) are healthy. Do **not** run `rea setup` to
 
 ## Troubleshooting
 
-- **OmniRoute 401 / no models** — add the client key in Setup. Confirm the
-  gateway is up: `curl -i http://127.0.0.1:20128/v1/models`.
+- **Model endpoint 401 / no models** — add the API key in Setup. Confirm the
+  daemon is up: `curl -i http://127.0.0.1:11434/v1/models`.
 - **`rea` MCP fails to start** — run `rea --version` from the Home Manager
   profile and check `journalctl --user -u rea-studio`. The wrapper includes
   Node, `procps`, Python, and coreutils.

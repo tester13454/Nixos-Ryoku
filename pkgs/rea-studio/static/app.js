@@ -4,7 +4,7 @@
   const $ = (id) => document.getElementById(id);
   const token = document.querySelector('meta[name="rea-token"]').content;
   const defaultModel = document.querySelector('meta[name="rea-default-model"]').content || "auto";
-  const provider = document.querySelector('meta[name="rea-provider"]').content || "omniroute";
+  const provider = document.querySelector('meta[name="rea-provider"]').content || "ollama";
 
   const state = {
     job: null,
@@ -115,7 +115,7 @@
       ["opencode", "opencode"],
       ["ghidra", "Ghidra"],
       ["java", "JDK 21"],
-      ["omniroute", "OmniRoute"],
+      ["modelEndpoint", "Model endpoint"],
     ];
     for (const [key, label] of order) {
       const check = checks[key] || { ok: false, detail: "missing" };
@@ -129,10 +129,10 @@
       pills.appendChild(pill);
     }
 
-    const omni = checks.omniroute || {};
+    const endpoint = checks.modelEndpoint || {};
     const box = $("healthError");
-    if (!omni.ok) {
-      box.textContent = `OmniRoute is not reachable at ${data.omniroute_url || "the configured gateway"} (${omni.detail || "unknown error"}). Start the OmniRoute gateway before running an analysis.`;
+    if (!endpoint.ok) {
+      box.textContent = `The model endpoint is not reachable at ${data.base_url || "the configured URL"} (${endpoint.detail || "unknown error"}). Start the local model service before running an analysis.`;
       box.hidden = false;
     } else if (!data.ok) {
       const missing = order
@@ -166,7 +166,7 @@
     } catch (error) {
       const pills = $("statusPills");
       pills.innerHTML = "";
-      for (const label of ["REA", "opencode", "Ghidra", "JDK 21", "OmniRoute"]) {
+      for (const label of ["REA", "opencode", "Ghidra", "JDK 21", "Model endpoint"]) {
         const pill = document.createElement("span");
         pill.className = "pill bad";
         const dot = document.createElement("span");
@@ -201,7 +201,7 @@
       const status = $("keyStatus");
       status.textContent = data.has_api_key
         ? "API key is configured."
-        : "No API key configured. OmniRoute will reject requests with 401.";
+        : "No API key configured. The model endpoint will reject requests with 401.";
       status.style.color = data.has_api_key ? "var(--green)" : "var(--amber)";
       if (data.key_file) $("keyPath").textContent = data.key_file;
     } catch (_) {
@@ -712,7 +712,7 @@
     showError("");
     $("viewTitle").textContent = "New analysis";
     $("viewSub").textContent =
-      "Point REA at a binary or application directory. The agent uses Ghidra through the local OmniRoute gateway.";
+      "Point REA at a binary or application directory. The agent uses Ghidra through the local model endpoint.";
     setTab("setup");
     $("target").focus();
   }

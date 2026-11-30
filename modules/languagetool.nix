@@ -5,8 +5,19 @@
       enable = true;
       port = 8081;
       public = false;
-      jvmOptions = [ "-Xmx3g" ];
+      # 3g was 20% of this 15G host for a background grammar server; the
+      # journal shows a 1.2G peak over a full day. 2g keeps the JVM from
+      # ballooning while leaving room for the n-gram page cache.
+      jvmOptions = [ "-Xmx2g" ];
       settings.languageModel = "/var/lib/languagetool/ngrams";
+    };
+
+    # Cgroup backstop independent of the JVM's own heap option: MemoryHigh
+    # throttles reclaim first, MemoryMax is the hard ceiling. This service is
+    # the only always-on JVM here, and it used to be capped only by -Xmx.
+    systemd.services.languagetool.serviceConfig = {
+      MemoryHigh = "2G";
+      MemoryMax = "3G";
     };
 
     systemd.tmpfiles.rules = [

@@ -54,7 +54,7 @@ built bundle in `pkgs/delta-local/extension/` and keeps it in sync with
   tier: DeltaMath withholds the answer for an unfinished problem, so the
   extension computes it with **exact local math** — never a model:
   - a loopback-only SymPy user service (`pkgs.delta-local-solver`, port
-    20130 by default; assertions guard the OmniRoute ports 20128/20129)
+    20130 by default; assertions guard the Ollama port 11434)
     solves fractions, complex numbers, equations, systems, radicals and
     polynomials exactly, with an embedded BigInt exact-rational fallback
     in the bundle that keeps plain arithmetic working even with the
@@ -78,8 +78,8 @@ my.features.deltaLocal = true;         # the extension
 my.features.deltaLocalSolver = true;   # the loopback SymPy solver service
 
 my.deltaLocal.brain = {
-  provider = "omni";                    # omni | ollama | custom
-  baseUrl = "http://127.0.0.1:20128/v1"; # the local OmniRoute gateway
+  provider = "ollama";                  # ollama | custom
+  baseUrl = "http://127.0.0.1:11434/v1"; # the local Ollama daemon
   reasonerModel = "gemma4:e4b";         # wrong answers + Learn
   classifierModel = "gemma4:e2b";       # complexity label only
 };
@@ -90,14 +90,14 @@ my.deltaLocal.solver = {
 };
 ```
 
-The provider `omni` requires `my.features.aiRepairOmniroute = true` (the
-gateway itself); the module asserts that. The brain defaults are baked into
-the packaged bundle, so a freshly installed extension already points at the
-right endpoint. The user can override anything in the extension's **Brain**
-tab (stored in localStorage only).
+The provider `ollama` points at the local Ollama daemon; `custom` points at
+any other OpenAI-compatible endpoint via `baseUrl`. The brain defaults are
+baked into the packaged bundle, so a freshly installed extension already
+points at the right endpoint. The user can override anything in the
+extension's **Brain** tab (stored in localStorage only).
 
 The brain configuration is optional polish: the extension never demands an
-API key, and it works with no gateway at all. If a gateway answers `401`, it
+API key, and it works with no model at all. If the endpoint answers `401`, it
 is simply reported as unreachable.
 
 ## What lands where

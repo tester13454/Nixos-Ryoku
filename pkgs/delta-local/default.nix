@@ -6,7 +6,7 @@
 #
 #   * patches the build-time brain defaults into the bundle, so a
 #     declaratively configured machine starts with the right local model
-#     endpoint (OmniRoute on 127.0.0.1:20128 by default),
+#     endpoint (Ollama on 127.0.0.1:11434 by default),
 #   * patches the build-time SOLVER defaults in too (v0.5): the loopback
 #     SymPy engine that computes answers the platform has not released,
 #     run as a systemd user service by modules/delta-local.nix
@@ -32,10 +32,10 @@
 }:
 
 let
-  version = "0.7.9";
-  # v0.7.7: the local Ollama daemon is the default brain — the OmniRoute
-  # gateway needs an API key, Ollama does not, and the same model tags
-  # (gemma4:e2b / gemma4:e4b) are installed there.
+  version = "0.7.12";
+  # v0.7.7: the local Ollama daemon is the default brain — it needs no API
+  # key, and the same model tags (gemma4:e2b / gemma4:e4b) are installed
+  # there.
   defaultBrain = {
     provider = "ollama";
     baseUrl = "http://127.0.0.1:11434/v1";
@@ -73,7 +73,7 @@ stdenvNoCC.mkDerivation {
     runHook preInstall
 
     mkdir -p $out/share/delta-local/extension
-    cp manifest.json background.js delta-local.js sniffer-main.js crypto-js.js $out/share/delta-local/extension/
+    cp manifest.json background.js relay-core.js offscreen.html offscreen.js delta-local.js sniffer-main.js crypto-js.js $out/share/delta-local/extension/
 
     # bake the declaratively configured brain defaults into the bundle
     old='var BRAIN_DEFAULTS = {"provider":"ollama","baseUrl":"","reasonerModel":"","classifierModel":"","grade":"10th","defaultsVersion":2};'

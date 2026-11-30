@@ -13,12 +13,8 @@
 # step is the final human-approved switch. See docs/REPAIR.md,
 # agent/AGENTS.md and agent/subagents.md.
 #
-# OmniRoute (optional provider layer): a self-hostable AI gateway sitting
-# on loopback, giving the repair agent multi-provider routing, free-model
-# pooling, and failover. Its UPSTREAM provider keys live in
-# /etc/secrets/omniroute.env (root-only — provisioned like every secret,
-# see secrets/omniroute.env.example). Without it, the repair agent uses
-# the local Ollama model directly.
+# Models: the agent talks to a local Ollama daemon (saluki by default);
+# opencode's own auth is the fallback harness. No gateway in between.
 {
   config,
   lib,
@@ -41,54 +37,6 @@
       # preflight.salukiModel unit; subagents: needle (deterministic CLI
       # router) and gemma4:e2b for trivial summarisation.
       NIXIFIED_REPAIR_MODEL = lib.mkDefault "ollama/saluki";
-    } // lib.optionalAttrs config.my.features.aiRepairOmniroute {
-      # Provider layer: point the repair agent at the local gateway.
-      OMNIROUTE_URL = lib.mkDefault "http://127.0.0.1:20128/v1";
-    };
-
-    # The gateway itself: loopback-only podman container (same pattern as
-    # the cobalt module), version-pinned — a mutable :latest would make
-    # repairs non-reproducible. Upstream keys via the root-only env file.
-    # Until that file is provisioned, the container is SKIPPED (clean
-    # condition, not a failed unit — the repair agent falls back to
-    # opencode's own auth meanwhile).
-    virtualisation.oci-containers = lib.mkIf config.my.features.aiRepairOmniroute {
-      backend = "podman";
-      containers.omniroute = {
-        # Docker Hub is the canonical, current channel (GHCR stalled at 3.8.33);
-        # pinned, not :latest, so repairs stay reproducible. Fully-qualified —
-        # podman on NixOS has no unqualified-search registry configured.
-        image = "docker.io/diegosouzapw/omniroute:3.8.52";
-        ports = [
-          "127.0.0.1:20128:20128" # dashboard + /v1 proxy (unified entry)
-          "127.0.0.1:20129:20129" # API port (server-to-server)
-          "127.0.0.1:20132:20132" # Live WebSocket — realtime dashboard "sync"
-        ];
-        # Named volume: dashboard-configured providers, keys added via the GUI,
-        # quota state and analytics survive container recreation.
-        volumes = [ "omniroute-data:/app/data" ];
-        environment = {
-          # Above the image's 1024 default so the repair agent's /v1/responses
-          # bodies don't abort the V8 heap; modest enough for a 15 GiB host.
-          OMNIROUTE_MEMORY_MB = "4096";
-          # The realtime dashboard WebSocket (LiveWS) binds 127.0.0.1 by
-          # default, which is unreachable via a published container port —
-          # the dashboard then shows "sync off". Bind all interfaces INSIDE
-          # the container; the host publish below stays loopback-only.
-          LIVE_WS_HOST = "0.0.0.0";
-          # Browser origins allowed to open the live WS (loopback dashboard).
-          LIVE_WS_ALLOWED_ORIGINS = "http://127.0.0.1:20128,http://localhost:20128";
-        };
-        environmentFiles = [
-          "/etc/secrets/omniroute.env"
-        ];
-        extraOptions = [
-          "--pull=missing"
-        ];
-      };
-    };
-    systemd.services.podman-omniroute = lib.mkIf config.my.features.aiRepairOmniroute {
-      unitConfig.ConditionPathExists = "/etc/secrets/omniroute.env";
     };
   };
 }

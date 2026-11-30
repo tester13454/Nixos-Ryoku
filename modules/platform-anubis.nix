@@ -67,17 +67,18 @@ let
     #
     # Replacing this with an unconditional CHALLENGE breaks chat completely.
     bots:
+      # Server-side callers (chat pipe, health) pass through regardless of UA.
+      - name: allow-api-pipe
+        path_regex: "^/(healthz|v1/)"
+        action: ALLOW
+
+      # Browser-shaped clients get the proof-of-work challenge everywhere else.
       - name: browser-clients
         user_agent_regex: "(?i:Mozilla)"
         action: CHALLENGE
         challenge:
           algorithm: ${anubis.algorithm}
           difficulty: ${toString anubis.difficulty}
-
-      # Well-known endpoints that stay open so monitoring and crawlers behave.
-      - name: allow-healthcheck
-        user_agent_regex: "(?i:healthcheck|monitoring|uptime|kube-probe)"
-        action: ALLOW
   '';
 in
 {
@@ -117,7 +118,7 @@ in
 
     difficulty = lib.mkOption {
       type = lib.types.int;
-      default = 5;
+      default = 2;
       description = ''
         Leading zero bits required in the proof-of-work hash. Upstream defaults
         to 4 for the CLI and 5 in its docs. Higher is more expensive for scrapers
@@ -143,7 +144,7 @@ in
 
     target = lib.mkOption {
       type = lib.types.str;
-      default = "http://127.0.0.1:8088";
+      default = "http://127.0.0.1:${toString config.myPlatform.port}";
       defaultText = "http://127.0.0.1:8088";
       description = ''
         Upstream Anubis proxies to. Left as a string rather than derived from

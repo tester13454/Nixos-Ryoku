@@ -28,7 +28,9 @@ echo "building $src"
 
 dest="$here/extension"
 mkdir -p "$dest"
-cp "$src/extension/manifest.json" "$src/extension/background.js" "$src/extension/delta-local.js" "$src/extension/sniffer-main.js" "$src/extension/crypto-js.js" "$dest/"
+cp "$src/extension/manifest.json" "$src/extension/background.js" \
+  "$src/extension/relay-core.js" "$src/extension/offscreen.html" "$src/extension/offscreen.js" \
+  "$src/extension/delta-local.js" "$src/extension/sniffer-main.js" "$src/extension/crypto-js.js" "$dest/"
 
 # v0.5: the solver server ships from the same checkout — one source of
 # truth for the extension package (script copy) and pkgs.delta-local-solver

@@ -67,7 +67,7 @@ stdenv.mkDerivation {
       --set-default REA_STUDIO_GHIDRA_DIR "${ghidra}/lib/ghidra" \
       --set-default REA_STUDIO_JAVA_HOME "${jdk21}" \
       --set-default REA_STUDIO_SKILLS_DIR "${rea-agents}/share/rea-agents/skills" \
-      --set-default OMNIROUTE_URL "http://127.0.0.1:20128/v1"
+      --set-default REA_STUDIO_BASE_URL "http://127.0.0.1:11434/v1"
 
     cat > $out/bin/rea-studio-open <<EOF
     #!${bash}/bin/bash
@@ -109,7 +109,7 @@ stdenv.mkDerivation {
   '';
 
   meta = with lib; {
-    description = "Local web UI for the REA reverse-engineering agent (Ghidra + OmniRoute + opencode)";
+    description = "Local web UI for the REA reverse-engineering agent (Ghidra + local model endpoint + opencode)";
     homepage = "https://github.com/morluto/rea";
     license = licenses.mit;
     mainProgram = "rea-studio";
