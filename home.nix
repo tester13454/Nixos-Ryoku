@@ -25,29 +25,6 @@ let
     ${lib.getExe' pkgs.coreutils "mkdir"} -p "''${log%/*}"
     exec ${lib.getExe bedrockPkg} "$@" >>"$log" 2>&1
   '';
-
-  # OmniRoute's models are the ones the gateway actually serves for this
-  # key (its /v1/models catalogue), not the `auto/*` routing aliases: those
-  # aliases are dispatched server-side to upstreams the operator may not
-  # have provisioned, so advertising them made the picker offer models that
-  # could not actually be used. Keep this list in sync with the gateway:
-  #   curl -s http://127.0.0.1:20128/v1/models (with the client key)
-  omnirouteModels = [
-    "kiro/claude-haiku-4.5"
-    "kiro/claude-sonnet-4.5"
-    "kiro/deepseek-3.2"
-    "kiro/glm-5"
-    "kiro/minimax-m2.1"
-    "kiro/minimax-m2.5"
-    "kiro/qwen3-coder-next"
-    "kr/claude-haiku-4.5"
-    "kr/claude-sonnet-4.5"
-    "kr/deepseek-3.2"
-    "kr/glm-5"
-    "kr/minimax-m2.1"
-    "kr/minimax-m2.5"
-    "kr/qwen3-coder-next"
-  ];
 in
 {
   home.stateVersion = "26.05";
@@ -59,7 +36,8 @@ in
   home.backupFileExtension = "hm-backup";
   home.overwriteBackup = true;
 
-  imports = [ ./packages.nix ./aria2.nix ] ++ (if (osConfig.my.features.spellChecker or false) then [ ./home-lexicon.nix ] else [ ]);
+  imports = [ ./packages.nix ./aria2.nix inputs.luciole.homeModules.default ]
+    ++ (if (osConfig.my.features.spellChecker or false) then [ ./home-lexicon.nix ] else [ ]);
 
   xdg.enable = true;
 
@@ -89,6 +67,12 @@ in
   };
 
   home.file.".local/share/icons/hicolor/512x512/apps/fightplanner.png".source = ./files/fightplanner.png;
+
+  # Two-disk data pool (see the mergerfs-pool unit in configuration.nix).
+  # ~/pool is the union of /home/pool and /mnt/data/pool, so anything written
+  # there goes to whichever SSD has the most free space.
+  home.file."pool".source = lib.mkIf (osConfig.fileSystems ? "/mnt/data")
+    (config.lib.file.mkOutOfStoreSymlink "/mnt/pool");
 
   # Epic Games Launcher — Epic's first-party native Linux client (Preview
   # since 2026-10-14) and the expected delivery vehicle for Fortnite on
@@ -130,38 +114,9 @@ in
   # $T3CODE_HOME/userdata/settings.json, NOT ~/.t3/settings.json);
   # its `opencode` driver asks OpenCode for the inventory of upstream
   # providers, so every model OpenCode can reach shows up in T3's model
-  # picker.
-  #
-  # OmniRoute reaches T3 through that chain: the global OpenCode config
-  # below declares an `omniroute` provider (OpenAI-compatible) pointing at
-  # the local gateway (127.0.0.1:20128/v1, see modules/ai-repair.nix). The
-  # gateway's client key never enters the store — OpenCode reads it from
-  # ~/.config/rea-studio/omniroute.key (the file REA Studio uses), and the
-  # activation hook below guarantees that file exists, so the {file:...}
-  # reference can never turn into a hard OpenCode config error.
-  home.file.".config/opencode/opencode.json" = lib.mkIf osConfig.my.features.aiRepairOmniroute {
-    text = builtins.toJSON {
-      "$schema" = "https://opencode.ai/config.json";
-      autoupdate = false;
-      share = "disabled";
-      provider.omniroute = {
-        npm = "@ai-sdk/openai-compatible";
-        name = "OmniRoute";
-        options = {
-          baseURL = "http://127.0.0.1:20128/v1";
-          apiKey = "{file:${config.home.homeDirectory}/.config/rea-studio/omniroute.key}";
-        };
-        models = lib.genAttrs omnirouteModels (id: { name = id; });
-      };
-    };
-  };
-
-  # T3 owns ~/.t3/userdata/settings.json and rewrites it from its own UI,
-  # so the OpenCode provider instance is seeded by a merge instead of a
-  # managed file: a Home Manager symlink there would be read-only and would
-  # break T3's own writes. The binary path is pinned to the store path so
-  # the instance also works when T3 is started from the app launcher, where
-  # the login PATH is not present.
+  # picker. The provider instance itself is seeded by the activation hook
+  # below (T3 owns that file and rewrites it from its own UI, so a managed
+  # file or symlink would break its writes).
   home.activation.t3CodeOpencodeProvider = lib.hm.dag.entryAfter [ "installPackages" ] ''
     ${lib.getExe pkgs.python3} - "${config.home.homeDirectory}/.t3/userdata/settings.json" "${lib.getExe pkgs.opencode}" <<'PY'
     import json, os, sys
@@ -201,18 +156,18 @@ in
     PY
   '';
 
-  # The OmniRoute client key lives outside the store: created empty here
-  # (mode 600) and filled by the operator, or by REA Studio's Setup panel,
-  # which writes the same path.
-  home.activation.omnirouteClientKey = lib.hm.dag.entryAfter [ "installPackages" ] ''
-    key="$HOME/.config/rea-studio/omniroute.key"
-    if [ ! -e "$key" ]; then
-      umask 077
-      mkdir -p "$HOME/.config/rea-studio"
-      : > "$key"
-    fi
-    chmod 600 "$key" || true
-  '';
+  # 9Router → opencode provider. A merge, not a managed file: the user's
+  # other providers and MCP servers stay untouched, and the model catalog is
+  # refreshed from /v1/models whenever the router is reachable. The API key
+  # lives outside the store at ~/.config/9router/key.
+  home.activation.opencode9routerProvider = lib.mkIf osConfig.my.features.aiRouter (
+    lib.hm.dag.entryAfter [ "installPackages" ] ''
+      ${lib.getExe pkgs.python3} ${./scripts/opencode-9router-sync.py} \
+        "${config.home.homeDirectory}/.config/opencode/opencode.jsonc" \
+        "${config.home.homeDirectory}/.config/9router/key" \
+        "http://127.0.0.1:20128/v1"
+    ''
+  );
 
   # BedrockOnLinux — replaces the desktop entry shipped in the package, which
   # runs `bedrock-on-linux` directly and so breaks under an app launcher; see
@@ -283,6 +238,125 @@ in
   programs.mise.enable = true;
   programs.fzf.enable = true;
   programs.eza.enable = true;
+
+  # ---- persistent terminal hub (modules/persistent-shell.nix) ----
+  # Server-side tmux on this host: every local terminal and every
+  # `ssh dramatis` auto-attaches to the shared "main" session (see
+  # dotfiles/fish/conf.d/persistent-shell.fish). resurrect/continuum give
+  # reboot survival; the rest of the config lives in dotfiles/tmux/tmux.conf
+  # (extraConfig) and the plugins are appended after it by home-manager.
+  programs.tmux = lib.mkIf osConfig.my.persistentShell.enable {
+    enable = true;
+    mouse = true;
+    keyMode = "vi";
+    historyLimit = 50000;
+    extraConfig = builtins.readFile ./dotfiles/tmux/tmux.conf;
+    plugins = [
+      {
+        plugin = pkgs.tmuxPlugins.resurrect;
+        extraConfig = ''
+          set -g @resurrect-capture-pane-contents 'on'
+          set -g @resurrect-strategy-nvim 'session'
+        '';
+      }
+      {
+        plugin = pkgs.tmuxPlugins.continuum;
+        extraConfig = ''
+          set -g @continuum-restore 'on'
+          set -g @continuum-save-interval '15'
+        '';
+      }
+    ];
+  };
+
+  # ssh aliases. win-pc = the Windows box this machine remotes INTO
+  # (jakep@192.168.1.108; this host's ~/.ssh/id_ed25519 is authorized there,
+  # host key pinned in ~/.ssh/known_hosts as SHA256:Y7XQ...+Hw, verified
+  # 2026-11-11). dramatis = this machine, for attaching to the hub from any
+  # other device (win-pc included — add its key to authorized_keys, see
+  # docs/PERSISTENT-SHELL.md).
+  #
+  # Written as a REAL 0600 file via activation, not via programs.ssh: HM
+  # symlinks store files, whose target here is owned by `nobody`, and
+  # OpenSSH refuses such configs with "Bad owner or permissions" — which is
+  # exactly what killed `ssh win-pc` inside the tmux win window.
+  home.activation.persistentShellSshConfig = lib.mkIf osConfig.my.persistentShell.enable (
+    lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+      $DRY_RUN_CMD mkdir -p "$HOME/.ssh"
+      $DRY_RUN_CMD install -m600 ${pkgs.writeText "ssh-config-persistent-shell" ''
+        Host win-pc
+            HostName 192.168.1.108
+            User jakep
+            # Moved off 22 by secure-tunnel (2026-11-18); alias users pick it
+            # up automatically, including ssh-win and the 38418 forward.
+            Port 2222
+            IdentityFile ~/.ssh/id_ed25519
+            ServerAliveInterval 60
+
+        Host dramatis
+            # DHCP address, so use the mDNS name instead of a literal IP:
+            # avahi advertises dramatis.local and win-pc resolves it to the
+            # current address (verified 2026-11-16: ping -n 1 dramatis.local
+            # answered). A literal IP here goes stale every time DHCP or the
+            # MAC randomisation in modules/spectrum-bypass.nix hands out a new
+            # one. Once my.features.dramatis enables Tailscale
+            # (modules/remote-access.nix), dramatis.<tailnet>.ts.net is the
+            # better target for off-LAN use.
+            HostName dramatis.local
+            User ${osConfig.ryoku.host.username}
+            IdentityFile ~/.ssh/id_ed25519
+            ServerAliveInterval 60
+
+        Host *
+            ServerAliveInterval 60
+            ServerAliveCountMax 3
+      ''} "$HOME/.ssh/config"
+    ''
+  );
+
+  # Auto-attach snippet (conf.d runs before config.fish, so it cannot rely on
+  # ~/.local/bin being on PATH yet — it calls tmux directly).
+  xdg.configFile."fish/conf.d/persistent-shell.fish" = lib.mkIf osConfig.my.persistentShell.enable {
+    source = ./dotfiles/fish/conf.d/persistent-shell.fish;
+  };
+
+  # Helper behind the tmux `g`/`l` toggle bindings (dotfiles/tmux/tmux.conf):
+  # jumps to a hub window, creating it (e.g. `ssh-win`) when missing.
+  home.file.".local/bin/tmux-win" = lib.mkIf osConfig.my.persistentShell.enable {
+    source = ./dotfiles/bin/tmux-win;
+    executable = true;
+  };
+
+  # The win window's shell. Not plain `ssh win-pc`: this wrapper reconnects
+  # with backoff when the peer reboots / sleeps / loses wifi, so the window
+  # repairs itself instead of holding a dead pane. `exit` still closes it.
+  home.file.".local/bin/ssh-win" = lib.mkIf osConfig.my.persistentShell.enable {
+    source = ./dotfiles/bin/ssh-win;
+    executable = true;
+  };
+
+  # Keep the hub alive from boot (the module sets linger = true): create the
+  # "main" session with its local + win-pc windows if nothing is there, so the
+  # first terminal — or the first `ssh dramatis` — attaches instantly, and
+  # continuum/resurrect restores everything across reboots.
+  systemd.user.services.tmux-hub = lib.mkIf osConfig.my.persistentShell.enable {
+    Unit.Description = "Persistent tmux hub (session 'main' with local + win-pc windows)";
+    Service = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+      ExecStart = "${pkgs.writeShellScript "tmux-hub" ''
+        T=${pkgs.tmux}/bin/tmux
+        if ! $T has-session -t main 2>/dev/null; then
+          $T new-session -d -s main -n local
+          # ssh-win (not plain ssh) so the window survives the peer rebooting.
+          $T new-window -t main -n win "$HOME/.local/bin/ssh-win"
+          $T select-window -t main:local
+        fi
+      ''}";
+      ExecStop = "${pkgs.tmux}/bin/tmux kill-server";
+    };
+    Install.WantedBy = [ "default.target" ];
+  };
 
   # MangoHud — FPS / frametime / CPU-GPU overlay. Opt-in per game
   # (Steam Launch Options: `mangohud %command%`, or combined
@@ -359,4 +433,56 @@ in
       WantedBy = [ "graphical-session.target" ];
     };
   };
+
+  # ---- Luciole (native Wayland file manager) -----------------------------
+  # Package, GVfs and the binary cache live in modules/luciole.nix. This is
+  # the declarative base configuration; Luciole's own Settings dialog keeps
+  # writing ~/.config/luciole/settings.toml, which takes precedence at runtime.
+  #
+  # thumbnail_policy = "all": ~/pool is mergerfs (FUSE), which the default
+  # "local" policy skips, so thumbnails there would never load.
+  programs.luciole = {
+    enable = true;
+    settings.browser = {
+      color_scheme = "auto";
+      view_mode = "grid";
+      show_preview = true;
+      preview_width = 340;
+      density = "compact";
+      thumbnail_policy = "all";
+      terminal_command = "ghostty";
+      directories_first = true;
+      show_hidden = false;
+      always_show_tab_bar = true;
+      restore_last_window = true;
+    };
+  };
+
+  # Ryoku writes its matugen palette to ~/.cache/ryoku/colors.json whenever the
+  # wallpaper/theme changes; Luciole reads ~/.config/luciole/colors.toml and
+  # hot-reloads it. Bridge the two so Luciole follows Ryoku's theme instead of
+  # Noctalia's template (Noctalia is not installed here).
+  home.file.".local/bin/luciole-colors" = {
+    source = ./files/luciole-colors.py;
+    executable = true;
+  };
+
+  systemd.user.services.luciole-colors = {
+    Unit.Description = "Bridge Ryoku's matugen palette into Luciole's colors.toml";
+    Service = {
+      Type = "oneshot";
+      ExecStart = "${config.home.homeDirectory}/.local/bin/luciole-colors";
+    };
+  };
+
+  systemd.user.paths.luciole-colors = {
+    Unit.Description = "Re-run the Luciole palette bridge when Ryoku regenerates colors";
+    Path.PathModified = "${config.home.homeDirectory}/.cache/ryoku/colors.json";
+    Install.WantedBy = [ "default.target" ];
+  };
+
+  # Theme before the first launch after a switch, not only at next login.
+  home.activation.lucioleColors = lib.hm.dag.entryAfter [ "linkGeneration" ] ''
+    $DRY_RUN_CMD ${pkgs.python3}/bin/python3 ${./files/luciole-colors.py} || true
+  '';
 }
