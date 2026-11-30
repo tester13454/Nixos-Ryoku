@@ -243,6 +243,17 @@
     curl
     pkgs.nur.repos.Ev357.helium
     wl-clipboard
+    # Exactly one terminal, for every user, from the first boot. It used to
+    # live only in the primary home (packages.nix), which meant a machine
+    # that had not run home-manager yet — fresh install, second user, live
+    # medium — had a launcher whose "terminal" entry opened nothing, and
+    # troubleshooting it needs the very shell that is missing. ghostty is the
+    # terminal the primary home declares (packages.nix, `$TERMINAL`, Luciole's
+    # terminal_command); tmux is the shell he lives in, so the binary must be
+    # here too and not only on hosts with my.persistentShell. The *config* is
+    # home-side (home.nix, gated on nothing since the tmux rework).
+    ghostty
+    tmux
     pins # pins.nix registry toolkit: check/apply/resolve (runs in `nixified update`)
     check-updates # upstream version checker for pkgs/* (also runs in `nixified update`)
     mergerfs # two-disk union for /mnt/pool (see the mergerfs-pool unit below)

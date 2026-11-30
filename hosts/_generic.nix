@@ -48,6 +48,11 @@
   # CPU vendor selects the right microcode + KVM module. Pick "amd" or "intel".
   myHost.cpuVendor = "amd";
 
+  # GPU vendor selects the vendor userspace stack. "amd" is mesa-only (the
+  # common case); "intel" adds the iHD VA-API driver + oneVPL runtime, without
+  # which hardware video decode/encode falls back to the CPU.
+  myHost.gpuVendor = "amd";
+
   # ---------------------------------------------------------------------
   # Feature toggles (modules/features.nix)
   # ---------------------------------------------------------------------

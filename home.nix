@@ -36,6 +36,14 @@ in
   home.backupFileExtension = "hm-backup";
   home.overwriteBackup = true;
 
+  # The one terminal this home guarantees: packages.nix installs ghostty for
+  # the primary user (and home.nix points Luciole's terminal_command at it).
+  # kitty is only in the guardian child templates (home/child.nix,
+  # home/mstalt.nix) — it is NOT on the owner's PATH, so nothing may assume
+  # it exists here. $TERMINAL makes that contract explicit for programs that
+  # honour it instead of hardcoding a name.
+  home.sessionVariables.TERMINAL = "ghostty";
+
   imports = [ ./packages.nix ./aria2.nix inputs.luciole.homeModules.default ]
     ++ (if (osConfig.my.features.spellChecker or false) then [ ./home-lexicon.nix ] else [ ]);
 
@@ -248,13 +256,16 @@ in
   programs.fzf.enable = true;
   programs.eza.enable = true;
 
-  # ---- persistent terminal hub (modules/persistent-shell.nix) ----
-  # Server-side tmux on this host: every local terminal and every
-  # `ssh dramatis` auto-attaches to the shared "main" session (see
-  # dotfiles/fish/conf.d/persistent-shell.fish). resurrect/continuum give
-  # reboot survival; the rest of the config lives in dotfiles/tmux/tmux.conf
-  # (extraConfig) and the plugins are appended after it by home-manager.
-  programs.tmux = lib.mkIf osConfig.my.persistentShell.enable {
+  # ---- tmux, configured everywhere; the hub stays per host ------------
+  # tmux is the default shell environment, so its configuration must not be
+  # gated on the hub. `my.persistentShell` is a *host* feature (sshd, the
+  # win-pc alias, the boot-time hub service in systemd.user.services below),
+  # and hosts/_generic.nix leaves it off — which used to mean a template
+  # machine had no tmux config at all. resurrect/continuum give reboot
+  # survival with or without a hub; the rest of the config lives in
+  # dotfiles/tmux/tmux.conf (extraConfig) and the plugins are appended after
+  # it by home-manager.
+  programs.tmux = {
     enable = true;
     mouse = true;
     keyMode = "vi";
