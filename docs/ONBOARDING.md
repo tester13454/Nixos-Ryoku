@@ -21,10 +21,24 @@ once the subvolume exists. zram swap covers you either way.
 ## 2. Clone and name the host
 
 ```
-git clone <this-repo> ~/nixos && cd ~/nixos
+git clone https://github.com/tester13454/Nixos-Ryoku.git ~/nixos && cd ~/nixos
 cp hosts/_generic.nix hosts/<name>.nix
 git add hosts/<name>.nix
 ```
+
+Use `git clone`, **not** GitHub's "Download ZIP" or a release tarball: `.gitattributes`
+marks several paths `export-ignore`, so archives intentionally omit `platform/`,
+`memory-worker/`, `scripts/aegis`, `scripts/age` and `scripts/agevision`. A clone gets
+everything (1287 tracked files).
+
+Check you actually have a working tree before typing `sudo`:
+
+```
+ls scripts/setup.sh hosts/_generic.nix   # both must exist
+```
+
+If `ls` shows nothing but `.git`, the checkout never happened (e.g. `git init` +
+`git fetch` without a checkout) — run `git checkout -f main` in that directory.
 
 Edit `hosts/<name>.nix` (or just run `sudo ./scripts/setup.sh <name>`, which now
 auto-fills hostname, username, CPU vendor and architecture from this machine):
