@@ -30,8 +30,9 @@ type attestRequest struct {
 }
 
 // handleAttest scores one onboarding attestation and routes the account.
-// Idempotent and re-runnable: a flagged user who re-attests clean on a
-// real device is unblocked, which is the false-positive escape hatch.
+// Monitor-grade: attestation may add a block for a suspicious account but
+// never clears an existing one. Re-attesting clean does not unblock earning;
+// the Linkvertise strict hash is the real anti-farm gate.
 // Rate-limited like everything else, so farms cannot probe-score for free.
 func (s *Server) handleAttest(w http.ResponseWriter, r *http.Request, u *domain.User) {
 	var req attestRequest
@@ -100,6 +101,11 @@ func (s *Server) handleAttest(w http.ResponseWriter, r *http.Request, u *domain.
 	}
 
 	blocked, monitored := attest.Route(score, failed)
+	// Attestation is monitor-grade: it may add a block for a suspicious
+	// account, but it must never clear one. A single synthetic, passing
+	// attestation is not proof of legitimacy -- the Linkvertise strict
+	// hash is the real anti-farm gate. Preserve any existing block.
+	blocked = blocked || u.CoinEarningBlocked
 
 	flagPayload, _ := json.Marshal(failedFlags(failed))
 	if err := s.store.SetAttestation(ctx, u.ID, score, blocked, string(flagPayload)); err != nil {

@@ -68,13 +68,27 @@ func (f *fakeStore) UserByEmail(_ context.Context, email string) (*domain.User, 
 	if !ok {
 		return nil, fmt.Errorf("no such user")
 	}
+	if u.EmailVerifiedAt == nil {
+		now := time.Now().UTC()
+		u.EmailVerifiedAt = &now
+	}
 	return u, nil
 }
 
+func (f *fakeStore) IssueEmailVerifyToken(_ context.Context, _ string, _ time.Duration) (string, error) {
+	return "fake-token", nil
+}
+func (f *fakeStore) EnqueueMail(_ context.Context, _, _, _, _ string) (string, error) {
+	return "queued", nil
+}
 func (f *fakeStore) UserBySessionHash(_ context.Context, hash string) (*domain.User, error) {
 	u, ok := f.byHash[hash]
 	if !ok {
 		return nil, fmt.Errorf("no such session")
+	}
+	if u.EmailVerifiedAt == nil {
+		now := time.Now().UTC()
+		u.EmailVerifiedAt = &now
 	}
 	return u, nil
 }

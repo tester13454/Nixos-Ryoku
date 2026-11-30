@@ -112,12 +112,20 @@ func peerIP(r *http.Request) string {
 		host = r.RemoteAddr
 	}
 	ip := net.ParseIP(host)
-	if ip != nil && ip.IsLoopback() {
+	// Tailscale Funnel (and Anubis, when enabled) sit in front of the
+	// platform and append the real visitor address to X-Forwarded-For.
+	// Their peer addresses are loopback or Tailscale's CGNAT range, so
+	// trust the header only from those hops. Taking the LAST entry keeps a
+	// spoofed first hop from overriding the proxy's appended value.
+	trusted := ip != nil && ip.IsLoopback() ||
+		(ip != nil && isTailscaleCGNAT(ip) &&
+			(r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")))
+	if trusted {
 		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-			for _, part := range splitXFF(xff) {
-				if p := net.ParseIP(part); p != nil {
-					return p.String()
-				}
+			parts := splitXFF(xff)
+			last := strings.TrimSpace(parts[len(parts)-1])
+			if p := net.ParseIP(last); p != nil {
+				return p.String()
 			}
 		}
 		if xr := r.Header.Get("X-Real-IP"); xr != "" {
@@ -127,6 +135,16 @@ func peerIP(r *http.Request) string {
 		}
 	}
 	return host
+}
+
+// isTailscaleCGNAT reports whether ip is in 100.64.0.0/10, the range
+// Tailscale uses for node addresses. Used to recognise the funnel's hop.
+func isTailscaleCGNAT(ip net.IP) bool {
+	_, cidr, err := net.ParseCIDR("100.64.0.0/10")
+	if err != nil {
+		return false
+	}
+	return cidr.Contains(ip)
 }
 
 func splitXFF(v string) []string {

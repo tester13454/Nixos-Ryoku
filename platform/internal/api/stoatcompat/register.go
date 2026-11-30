@@ -14,6 +14,7 @@ import (
 	"github.com/mst/charplatform/internal/enforcement"
 	"github.com/mst/charplatform/internal/geoasn"
 	"github.com/mst/charplatform/internal/flags"
+	"github.com/mst/charplatform/internal/mail"
 	"github.com/mst/charplatform/internal/review"
 	"github.com/mst/charplatform/internal/store"
 )
@@ -76,7 +77,9 @@ func (f *Facade) handleAccountCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := f.store.UserByEmail(r.Context(), email); err == nil {
-		compatErr(w, http.StatusConflict, "EmailInUse")
+		// Neutral response: never reveal whether the address is registered.
+		f.log.Info("stoat register for an existing address", "email", email, "remote", peerIP(r))
+		writeJSON(w, http.StatusOK, map[string]any{})
 		return
 	}
 	ipHash := attest.IPHashOrEmpty(tokenSecret, peerIP(r), time.Now())
@@ -126,7 +129,7 @@ func (f *Facade) handleAccountCreate(w http.ResponseWriter, r *http.Request) {
 		// ToS/Privacy acceptance, stamped like any other agreement.
 		TosAgreedAt:   &now,
 		PolicyVersion: &policyVer,
-		// Blocked until a clean onboarding attestation clears it. The
+		// Blocked at registration; only a verified Linkvertise strict hash unblocks. The
 		// IP hash is empty when no secret is configured (tooling), in
 		// which case velocity attribution is skipped server-side.
 		CoinEarningBlocked: true,
@@ -162,6 +165,13 @@ func (f *Facade) handleAccountCreate(w http.ResponseWriter, r *http.Request) {
 		} else if err != nil {
 			f.log.Error("record strike", "err", err)
 		}
+	}
+	// Issue a verification link so Stoat-registered accounts can verify
+	// their address through the first-party flow. Best effort: a failure
+	// here must not block registration.
+	if raw, err := f.store.IssueEmailVerifyToken(r.Context(), u.ID, store.VerifyTokenTTL); err == nil {
+		subject, body := mail.VerifyLinkBody(f.baseURL, raw)
+		_, _ = f.store.EnqueueMail(r.Context(), u.Email, mail.TemplateVerifyLink, subject, body)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{})
 }

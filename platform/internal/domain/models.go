@@ -44,9 +44,9 @@ type User struct {
 	// excludes unverified accounts from model training data entirely.
 	AgeVerified bool `json:"age_verified"`
 
-	// Onboarding attestation (account-farming defense). New accounts start
-	// with CoinEarningBlocked set by the registration handlers until a
-	// clean attestation clears it; established rows default open.
+	// Onboarding attestation (account-farming defense). Monitor-grade:
+	// attestation may add a block but never clears one. New accounts start
+	// blocked; only a verified Linkvertise strict hash unblocks.
 	CoinEarningBlocked bool   `json:"coin_earning_blocked"`
 	RiskScore          int    `json:"risk_score"`
 	AttestationFlags   string `json:"attestation_flags"`

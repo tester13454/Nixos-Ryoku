@@ -30,6 +30,7 @@ import (
 	"github.com/mst/charplatform/internal/feedback"
 	"github.com/mst/charplatform/internal/flags"
 	"github.com/mst/charplatform/internal/gate"
+	"github.com/mst/charplatform/internal/mail"
 	"github.com/mst/charplatform/internal/geoasn"
 	"github.com/mst/charplatform/internal/ingress"
 	"github.com/mst/charplatform/internal/queue"
@@ -286,6 +287,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("X-Frame-Options", "DENY")
 	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+	w.Header().Set("Content-Security-Policy",
+		"default-src 'self'; script-src 'self' https://pagead2.googlesyndication.com; "+
+			"style-src 'self' 'unsafe-inline'; img-src 'self' data:; "+
+			"font-src 'self' data:; connect-src 'self' https://geo.revolt.chat; "+
+			"frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
 	s.cors.ServeHTTP(w, r)
 }
 
@@ -348,7 +355,7 @@ func (s *Server) routes() {
 	s.mux.Handle("POST /api/review/appeals/{id}/overturn", s.throttleAPI(s.requireReviewer(s.handleOverturnAppeal)))
 	// Support portal: account lookup (reviewer) plus money/role/test
 	// actions (admin). Every mutation needs a reason and audit row.
-	s.mux.Handle("GET /api/review/accounts", s.requireReviewer(s.handleLookupAccount))
+	s.mux.Handle("GET /api/review/accounts", s.throttleAPI(s.requireReviewer(s.handleLookupAccount)))
 	s.mux.Handle("POST /api/review/accounts/role", s.throttleAPI(s.authed(s.handleSetRole)))
 	s.mux.Handle("POST /api/review/accounts/coins", s.throttleAPI(s.requireAdmin(s.handleGrantCoins)))
 	s.mux.Handle("POST /api/review/accounts/entitlement", s.throttleAPI(s.requireAdmin(s.handleGrantEntitlement)))
@@ -356,13 +363,13 @@ func (s *Server) routes() {
 	s.mux.Handle("POST /api/review/devices/unban", s.throttleAPI(s.requireAdmin(s.handleUnbanHashes)))
 	// Ops console: quarantine, waves, kill-switches, mail. Reads for
 	// reviewers, mutations for admins.
-	s.mux.Handle("GET /api/review/quarantine", s.requireReviewer(s.handleListQuarantine))
+	s.mux.Handle("GET /api/review/quarantine", s.throttleAPI(s.requireReviewer(s.handleListQuarantine)))
 	s.mux.Handle("POST /api/review/quarantine/{id}/resolve", s.throttleAPI(s.requireAdmin(s.handleResolveQuarantine)))
-	s.mux.Handle("GET /api/review/waves", s.requireReviewer(s.handleListWaves))
+	s.mux.Handle("GET /api/review/waves", s.throttleAPI(s.requireReviewer(s.handleListWaves)))
 	s.mux.Handle("POST /api/review/waves/{id}/cancel", s.throttleAPI(s.requireAdmin(s.handleCancelWave)))
-	s.mux.Handle("GET /api/review/switches", s.requireReviewer(s.handleGetSwitches))
+	s.mux.Handle("GET /api/review/switches", s.throttleAPI(s.requireReviewer(s.handleGetSwitches)))
 	s.mux.Handle("POST /api/review/switches", s.throttleAPI(s.requireAdmin(s.handleSetSwitches)))
-	s.mux.Handle("GET /api/review/mail", s.requireReviewer(s.handleListMail))
+	s.mux.Handle("GET /api/review/mail", s.throttleAPI(s.requireReviewer(s.handleListMail)))
 	s.mux.Handle("POST /api/review/mail/{id}/requeue", s.throttleAPI(s.requireAdmin(s.handleRequeueMail)))
 	// Email verification: proving control of the account address before
 	// anything is ever sent to it.
@@ -374,7 +381,7 @@ func (s *Server) routes() {
 	s.mux.Handle("GET /api/me/device-status", s.authed(s.handleDeviceStatus))
 	s.mux.Handle("POST /api/review/appeals/{id}/grant", s.throttleAPI(s.requireReviewer(s.handleGrantAppeal)))
 	s.mux.Handle("POST /api/review/appeals/{id}/deny", s.throttleAPI(s.requireReviewer(s.handleDenyAppeal)))
-	s.mux.Handle("GET /api/review/bans", s.requireReviewer(s.handleListReviewBans))
+	s.mux.Handle("GET /api/review/bans", s.throttleAPI(s.requireReviewer(s.handleListReviewBans)))
 	// Escalated underage holds: reviewer release (hold cleared, monitoring
 	// stood down) or ban (full suspension with its own appeal). Same
 	// reviewer gate as appeal verdicts; the queue above already lists
@@ -474,6 +481,7 @@ func (s *Server) routes() {
 	// The server itself backs channel sends so replies bill and remember
 	// exactly like completion turns.
 	compatFacade := stoatcompat.New(s.store, s.auth, s.log)
+	compatFacade.SetBaseURL(s.cfg.BaseURL)
 	s.compat = compatFacade
 	stoatcompat.SetTokenSecret(s.cfg.TokenSecret)
 	stoatcompat.SetDevicesStore(compatFacade, s.devices)
@@ -524,7 +532,13 @@ func (s *Server) apiKey(r *http.Request) string {
 	if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
 		return "tok:" + strings.TrimPrefix(h, "Bearer ")
 	}
-	return "tok:" + r.URL.Query().Get("token")
+	if h := strings.TrimSpace(r.Header.Get("X-Session-Token")); h != "" {
+		return "tok:" + h
+	}
+	if t := r.URL.Query().Get("token"); t != "" {
+		return "tok:" + t
+	}
+	return ""
 }
 
 // --- middleware ----------------------------------------------------------
@@ -582,6 +596,16 @@ func (s *Server) authed(next authedHandler) http.Handler {
 				"error": map[string]any{"message": "this account has been suspended", "type": "invalid_request_error"}})
 			return
 		}
+		// Email verification gate: an account that has not confirmed
+		// control of its address may only read its own identity and
+		// request a verification link. This keeps unverified accounts
+		// from spending coins, chatting, or earning until the link is
+		// clicked, without locking them out of the verification flow.
+		if u.EmailVerifiedAt == nil && !emailVerifiedOpen(r.URL.Path, r.Method) {
+			writeJSON(w, http.StatusForbidden, map[string]any{
+				"error": map[string]any{"message": "email verification required", "type": "invalid_request_error"}})
+			return
+		}
 		// Device quarantine: a session minted under PENDING_AUTHORIZATION
 		// opens only the status and appeal doors until inspection clears
 		// it. The lookup failure mode is open (a missing row must not
@@ -613,6 +637,16 @@ func isAppealPath(path string) bool {
 // here is owner-only data or a self-service request; nothing reaches
 // another account.
 func suspendedOpen(path, method string) bool {
+	if isAppealPath(path) {
+		return true
+	}
+	if method == http.MethodGet && path == "/api/me" {
+		return true
+	}
+	return method == http.MethodPost && path == "/api/me/email/verify-request"
+}
+// emailVerifiedOpen reports the doors an unverified account may use.
+func emailVerifiedOpen(path, method string) bool {
 	if isAppealPath(path) {
 		return true
 	}
@@ -772,7 +806,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		// data request can show what was agreed to and when.
 		TosAgreedAt:   &now,
 		PolicyVersion: &policyVer,
-		// Blocked until a clean onboarding attestation clears it.
+		// Blocked at registration; only a verified Linkvertise strict hash unblocks.
 		CoinEarningBlocked: true,
 		RegistrationIPHash: attest.IPHashOrEmpty(s.cfg.TokenSecret, peerIP(r), time.Now()),
 	}
@@ -812,6 +846,12 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Registration burst block: too many accounts from one IP hash in
+	// 24h is a bot farm, not a household. Neutral 403 (no oracle).
+	if n, verr := s.store.SignupVelocity(r.Context(), u.RegistrationIPHash, 24*time.Hour); verr == nil && n >= 3 {
+		openAIErr(w, http.StatusForbidden, "registration is not available for this device", "invalid_request_error")
+		return
+	}
 	// Re-registration block: banned devices and IPs never get an account.
 	// Neutral message (no ban oracle); checked before any write.
 	if s.registrationBlocked(r.Context(), req.Device, u.RegistrationIPHash) {
@@ -842,7 +882,30 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 			s.log.Error("record strike", "err", err)
 		}
 	}
-	s.issueSession(w, r.Context(), u)
+	// If no SMTP is configured, verification mail cannot be delivered:
+	// mark the account verified and issue a session so the deployment
+	// stays usable (fail-open for mail, not for auth).
+	if strings.TrimSpace(s.cfg.SMTPHost) == "" {
+		now := time.Now().UTC()
+		u.EmailVerifiedAt = &now
+		_ = s.store.SetEmailVerified(r.Context(), u.ID, now)
+		s.issueSession(w, r.Context(), u)
+		return
+	}
+	// Otherwise require verification: mint a single-use link and queue it.
+	raw, err := s.store.IssueEmailVerifyToken(r.Context(), u.ID, store.VerifyTokenTTL)
+	if err != nil {
+		s.log.Error("issue verify token", "err", err)
+		openAIErr(w, http.StatusInternalServerError, "could not start verification", "server_error")
+		return
+	}
+	subject, body := mail.VerifyLinkBody(s.cfg.BaseURL, raw)
+	if _, err := s.store.EnqueueMail(r.Context(), u.Email, mail.TemplateVerifyLink, subject, body); err != nil {
+		s.log.Error("queue verify mail", "err", err)
+		openAIErr(w, http.StatusInternalServerError, "could not start verification", "server_error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": "check your email to continue"})
 }
 
 // registrationBlocked reports whether a device or IP blacklist covers this
@@ -1041,6 +1104,7 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request, u *domain.User
 		"username":      promptUserName(u),
 		"username_set":  u.Username != nil,
 		"tier":          u.Tier,
+		"role":          u.Role,
 		"coins":         u.Coins,
 		"geo_tier":      u.GeoTier,
 		"store_country": u.StoreCountry,
@@ -1560,6 +1624,14 @@ func (s *Server) handleCreateMemoryCard(w http.ResponseWriter, r *http.Request, 
 		}
 		req.CharacterID = conv.CharacterID
 		req.ConversationID = &conv.ID
+	}
+	if req.CharacterID != nil && strings.TrimSpace(*req.CharacterID) != "" {
+		trimmed := strings.TrimSpace(*req.CharacterID)
+		if err := s.store.CharacterUsableBy(r.Context(), u.ID, trimmed); err != nil {
+			openAIErr(w, http.StatusBadRequest, "character not found", "invalid_request_error")
+			return
+		}
+		req.CharacterID = &trimmed
 	}
 	card := domain.MemoryCard{
 		UserID:         u.ID,

@@ -177,7 +177,33 @@ func (f *Facade) broadcastChannelUpdate(r *http.Request, u *domain.User, dto map
 func peerIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
-		return r.RemoteAddr
+		host = r.RemoteAddr
+	}
+	ip := net.ParseIP(host)
+	trusted := ip != nil && ip.IsLoopback() ||
+		(ip != nil && isTailscaleCGNAT(ip) &&
+			(r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")))
+	if trusted {
+		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+			parts := strings.Split(xff, ",")
+			last := strings.TrimSpace(parts[len(parts)-1])
+			if p := net.ParseIP(last); p != nil {
+				return p.String()
+			}
+		}
+		if xr := r.Header.Get("X-Real-IP"); xr != "" {
+			if p := net.ParseIP(xr); p != nil {
+				return p.String()
+			}
+		}
 	}
 	return host
+}
+
+func isTailscaleCGNAT(ip net.IP) bool {
+	_, cidr, err := net.ParseCIDR("100.64.0.0/10")
+	if err != nil {
+		return false
+	}
+	return cidr.Contains(ip)
 }

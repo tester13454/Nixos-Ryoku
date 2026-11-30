@@ -48,8 +48,7 @@ func (s *Server) oaiFor(endpoint, key string) adapters.ModelPort {
 	return oai.New(oai.Options{BaseURL: endpoint, APIKey: key})
 }
 
-// handlePutProviderKey stores (or replaces) the caller's key after a
-// live validation call against their endpoint. The plaintext is read
+// handlePutProviderKey stores (or replaces) the caller's key. Validation is lazy (first BYOK turn). The plaintext is read
 // from the request body, validated, encrypted, and never echoed back.
 func (s *Server) handlePutProviderKey(w http.ResponseWriter, r *http.Request, u *domain.User) {
 	var req struct {
@@ -73,15 +72,10 @@ func (s *Server) handlePutProviderKey(w http.ResponseWriter, r *http.Request, u 
 			"endpoint must be https (loopback http allowed)", "invalid_request_error")
 		return
 	}
-	// Validate before storing: ping the user's endpoint. A wrong key
-	// should fail here, not on their first paid turn.
-	if p, ok := s.oaiFor(endpoint, key).(adapters.Pinger); ok {
-		if err := p.Ping(r.Context()); err != nil {
-			openAIErr(w, http.StatusBadGateway,
-				"could not reach the endpoint with that key", "provider_unreachable")
-			return
-		}
-	}
+	// Keys are validated lazily on the first BYOK turn rather than here.
+	// Pinging a user-supplied endpoint at store time turns this route into
+	// an authenticated internal-port scanner (200 vs 502 oracle), so we no
+	// longer make any outbound request during key registration.
 	if err := s.store.SetProviderKey(r.Context(), u.ID, byokProvider, endpoint, key); err != nil {
 		s.log.Error("byok store key", "err", err)
 		openAIErr(w, http.StatusInternalServerError, "could not store key", "server_error")
