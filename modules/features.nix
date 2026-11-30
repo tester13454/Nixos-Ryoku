@@ -22,7 +22,9 @@ in {
     fortniteReady = lib.mkEnableOption "Easy Anti-Cheat Linux v2 readiness: a separate protected-game boot entry (lockdown, IOMMU, kexec off) plus the fortnite-readiness checker";
     waydroid = lib.mkEnableOption "Waydroid and its extras";
     genymotion = lib.mkEnableOption "Genymotion on the VirtualBox host backend";
-    blissos = lib.mkEnableOption "BlissOS (Android-x86) VM on KVM with USB webcam passthrough";    cobalt = lib.mkEnableOption "the Cobalt media backend container";
+    blissos = lib.mkEnableOption "BlissOS (Android-x86) VM on KVM with USB webcam passthrough";
+    cobalt = lib.mkEnableOption "the Cobalt media backend container";
+    winboat = lib.mkEnableOption "WinBoat: Windows apps in a containerised KVM VM, integrated into the desktop with FreeRDP RemoteApps";
     flatpak = lib.mkEnableOption "Flatpak and the declarative app installer";
     appImage = lib.mkEnableOption "AppImage support";
     cloudflareWarp = lib.mkEnableOption "Cloudflare WARP";

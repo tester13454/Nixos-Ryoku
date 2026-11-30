@@ -83,7 +83,11 @@
     fortniteReady = true;
     waydroid = true;
     genymotion = true;
-    blissos = true;    cobalt = true;
+    blissos = true;
+    cobalt = true;
+    # WinBoat: Windows apps in a containerised VM (Docker + KVM). Windows
+    # itself is installed from WinBoat's first-run wizard.
+    winboat = true;
     flatpak = true;
     appImage = true;
     cloudflareWarp = true;

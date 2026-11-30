@@ -169,6 +169,13 @@ Verify: `./scripts/provision-secrets.sh --check`
   daily system and the kernel are untouched. Fortnite itself is not on Linux
   yet and still needs a kernel signed with a key on Epic's well-known list —
   see [docs/FORTNITE-LINUX.md](FORTNITE-LINUX.md).
+- **WinBoat**: `my.features.winboat` installs WinBoat and enables the Docker
+  daemon, adding the primary user to the `docker` group as upstream requires
+  (that account is already in `wheel`). KVM must be enabled in firmware — the
+  host's `kvm-amd`/`kvm-intel` module and `kvm` group membership come from the
+  generated hardware file and `modules/host-identity.nix`. Windows is not
+  provisioned by Nix: install it from WinBoat's first-run wizard (>=4 GB RAM,
+  ~32 GB free disk). See <https://github.com/winboat-org/winboat>.
 
 ## 6. Preflight: opt-in asset downloads (`modules/preflight.nix`)
 

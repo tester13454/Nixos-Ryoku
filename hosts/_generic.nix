@@ -83,6 +83,7 @@
   my.features.waydroid = false;
   my.features.genymotion = false;
   my.features.blissos = false;
+  my.features.winboat = false;
 
   # Media / downloads
   my.features.cobalt = false;

@@ -168,6 +168,7 @@ FEATURE_INFO=(
   "waydroid|Waydroid and its extras"
   "genymotion|Genymotion on the VirtualBox host backend"
   "blissos|BlissOS Android-x86 VM on KVM"
+  "winboat|WinBoat: Windows apps in a containerised VM (Docker + KVM)"
   "cobalt|Cobalt media backend container"
   "tiktok|TikTok desktop app"
   "ttOffline|TT-Offline downloader CLI + media toolchain"
