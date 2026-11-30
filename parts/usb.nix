@@ -1,10 +1,17 @@
-# parts/usb.nix — `nix build .#usb`, a bootable USB installer for this flake.
+# parts/usb.nix — `nix build .#usb`: a bootable USB installer for this flake.
 #
-# The image is a stock NixOS minimal installer plus this checkout at
-# /etc/nixos-flake. It is deliberately NOT built from a host configuration:
-# no machine's hardware UUIDs, accounts, secrets or feature toggles ride
-# along, so it boots the same on any machine and cannot half-install the
-# wrong host. See docs/USB.md for the build/write/install commands.
+# The image is the stock NixOS minimal installer profile (deliberately NOT
+# built from hosts/<name>.nix: no machine's UUIDs, accounts or secrets ride
+# along, so it boots the same anywhere) plus:
+#
+#   /etc/nixos-flake                 this checkout, exactly as built
+#   /etc/ryoku-installer/install.sh  scripts/install-to-disk.sh
+#
+# tty1 hands its autologin shell to that installer once per boot: it lists the
+# internal disks, wipes the one you confirm, creates the btrfs layout
+# configuration.nix expects (@, @nix, @home, @swap, @snapshots, a swapfile on
+# @swap), writes hosts/<host>.nix for the machine, and runs nixos-install.
+# tty2 is a normal root shell. See docs/USB.md.
 { inputs, lib, ... }:
 
 {
@@ -22,14 +29,62 @@
           ({ pkgs, lib, ... }: {
             # The exact revision this image was built from, so the USB can
             # install it without a network clone. Read-only (a store path);
-            # docs/USB.md copies it somewhere writable before editing.
+            # the installer copies it before editing.
             environment.etc."nixos-flake".source = lib.cleanSource ../.;
 
-            environment.systemPackages = with pkgs; [ git vim ];
+            # The guided installer the tty1 shell execs into.
+            environment.etc."ryoku-installer/install.sh".source = ../scripts/install-to-disk.sh;
 
-            # scripts/setup.sh, `nix build` and `nixos-rebuild --flake` all
-            # need flakes; the minimal installer profile leaves them off.
+            # Partitioning, formatting, and the inspection commands the
+            # installer prints. nixos-install/nixos-enter come with the
+            # installer profile itself.
+            environment.systemPackages = with pkgs; [
+              btrfs-progs
+              dosfstools
+              gptfdisk
+              openssl
+              parted
+              util-linux
+              git
+              vim
+            ];
+
+            # scripts/install-to-disk.sh, `nix build` and `nixos-rebuild
+            # --flake` all need flakes; the minimal installer leaves them off.
             nix.settings.experimental-features = [ "nix-command" "flakes" ];
+
+            # nixos-install builds the target closure in the live store, which
+            # is a tmpfs (RAM) on this image; zram keeps a first install from
+            # being OOM-killed on an 8 GiB machine.
+            zramSwap.enable = true;
+
+            # The stock installer profile autologins its unprivileged `nixos`
+            # user; this image's shell hands over to an installer that
+            # partitions disks, so the autologin shell has to be root. (The
+            # live medium is already passwordless by design.)
+            services.getty.autologinUser = lib.mkForce "root";
+
+            # Hand the autologin shell to the installer, once per boot, on the
+            # console a person is actually looking at: tty1 normally, or the
+            # serial console when the machine was booted headless with
+            # console=ttyS0. The marker means leaving the installer (its
+            # shell option) drops back to a normal root shell.
+            environment.loginShellInit = ''
+              if [ ! -e /run/ryoku-installer-started ]; then
+                _ryoku_console=$(cat /sys/class/tty/console/active 2>/dev/null || true)
+                if printf '%s' "$_ryoku_console" | grep -qE 'tty0|tty1'; then
+                  _ryoku_tty=/dev/tty1
+                elif printf '%s' "$_ryoku_console" | grep -q 'ttyS0'; then
+                  _ryoku_tty=/dev/ttyS0
+                else
+                  _ryoku_tty=/dev/tty1
+                fi
+                if [ "$(tty 2>/dev/null || true)" = "$_ryoku_tty" ]; then
+                  : > /run/ryoku-installer-started 2>/dev/null || true
+                  exec ${pkgs.bash}/bin/bash /etc/ryoku-installer/install.sh
+                fi
+              fi
+            '';
           })
         ];
       }).config.system.build.isoImage;

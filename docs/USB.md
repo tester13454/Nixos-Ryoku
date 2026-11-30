@@ -1,27 +1,27 @@
-# Bootable USB
+# Bootable USB installer
 
-`nix build .#usb` produces a bootable NixOS installer image that carries this
-checkout. Boot it on the target machine, install, then run the normal
-onboarding — the USB replaces "download a NixOS ISO and clone the repo".
+`nix build .#usb` produces a bootable NixOS image that carries this checkout
+*and* a guided installer. Boot it on the target machine, pick the disk, answer
+four questions, and end up with this flake installed on that machine.
 
 Two deliberate properties:
 
-- It is built from the stock **minimal installer** profile, not from
-  `hosts/<name>.nix`. No hardware UUIDs, accounts, secrets or feature
-  toggles from this machine end up on the stick, so it boots on any EFI or
-  BIOS machine and cannot half-install the wrong host.
+- It is built from the stock **minimal installer** profile plus
+  `scripts/install-to-disk.sh`, not from `hosts/<name>.nix`. No hardware UUIDs,
+  accounts, secrets or feature toggles from this machine end up on the stick,
+  so it boots the same anywhere and cannot half-install the wrong host. The
+  host profile on the target is written from `hosts/_generic.nix`.
 - The checkout is baked in at `/etc/nixos-flake` — the exact revision the
-  image was built from — so installing does not depend on GitHub being
-  reachable. It is a read-only store path: copy it somewhere writable before
-  editing it.
+  image was built from — so the target's host profile starts from that
+  revision, not from whatever is on GitHub later.
 
 ## 1. Build the image
 
     nix build .#usb
     ls -lh result/iso/
 
-`result/iso/*.iso` is a hybrid image: written to a whole disk it boots both
-EFI and legacy BIOS machines. Building activates nothing.
+`result/iso/*.iso` is a hybrid image: written to a whole disk it boots both EFI
+and legacy BIOS machines. Building activates nothing.
 
 ## 2. Write it to the stick
 
@@ -29,58 +29,93 @@ EFI and legacy BIOS machines. Building activates nothing.
     sudo dd if=result/iso/*.iso of=/dev/sdX bs=4M status=progress conv=fsync
     sync
 
-`of=` is the **whole disk**, never a partition (`/dev/sdb`, not
-`/dev/sdb1`). This erases the stick. Re-run `lsblk` after plugging it in and
-check the size before pressing Enter — the wrong device here destroys the
-wrong disk.
+`of=` is the **whole disk**, never a partition (`/dev/sdb`, not `/dev/sdb1`).
+This erases the stick.
 
-## 3. Install from it
+## 3. Boot it and install
 
-Boot the stick (usually F12/F11/Esc at power-on for the boot menu).
+Boot the stick (usually F12/F11/Esc at power-on). tty1 hands its autologin
+shell to the guided installer; tty2 is a normal root shell. When the machine
+is booted headless with `console=ttyS0`, the installer follows the serial
+console instead.
 
-### A. Guided (recommended)
+The installer asks, in order:
 
-Install NixOS normally from the stick — a stock minimal profile is enough —
-reboot into the new system, then follow [docs/ONBOARDING.md](ONBOARDING.md)
-using the checkout the stick already carries instead of a clone:
+1. **Flake host name** — becomes `hosts/<name>.nix` and the flake attribute
+   (`nixosConfigurations.<name>`); defaults to the current hostname.
+2. **Primary username** and **hostname** — written as `ryoku.host.username`
+   and `networking.hostName`.
+3. **Password** for that user (hashed into the profile; root stays locked).
+4. **Disk** — a numbered list of internal disks. The live medium and any disk
+   with a mounted partition are never offered.
 
-    cp -r /etc/nixos-flake ~/nixos && chmod -R u+w ~/nixos && cd ~/nixos
-    sudo ./scripts/setup.sh <host>
+It then prints the disk's current contents, and refuses to continue until you
+type the disk's name (e.g. `nvme0n1`) and confirm once more. Nothing is written
+before that.
 
-`setup.sh` generates the hardware file from the installed system (real
-UUIDs), writes the host profile with `programs.nixified.flakeAttr = "<host>"`
-so `nixified` targets the new machine rather than whichever attr built the
-installer, builds without activating, then switches.
+### What it creates
 
-### B. One shot, from the live image
+    /boot       1 GiB vfat EFI system partition (label NIXBOOT)
+    /           btrfs subvol=@            compress=zstd:3, noatime
+    /home       btrfs subvol=@home        compress=zstd:3, noatime
+    /nix        btrfs subvol=@nix         compress=zstd:3, noatime
+    /swap       btrfs subvol=@swap        nodatacow, noatime + /swap/swapfile
+    /.snapshots btrfs subvol=@snapshots   noatime
 
-Partition and mount the target at `/mnt` (NixOS manual, "Installation"), then:
+The swapfile is 16 GiB on disks ≥ 120 GiB, 8 GiB ≥ 60 GiB, otherwise 4 GiB;
+zram swap from `configuration.nix` is active in every case. This is the layout
+`configuration.nix` and the hardware template assume, so `btrfs.autoScrub`,
+btrbk snapshots and the swapfile unit all line up without further edits.
 
-    cp -r /etc/nixos-flake ~/nixos && chmod -R u+w ~/nixos && cd ~/nixos
+Then it generates `hosts/<name>-hardware.nix` from the real disks (with the
+canonical mount options above), writes `hosts/<name>.nix` from
+`hosts/_generic.nix`, sets `programs.nixified.flakeAttr = "<name>"`, and runs
+`nixos-install --flake`. Finally it copies the checkout to
+`/home/<user>/nixos`, which is where `nixified` and `provision-secrets.sh`
+expect it.
 
-    # Hardware for the target disk, not for the live stick
-    sudo nixos-generate-config --root /mnt
-    cp /mnt/etc/nixos/hardware-configuration.nix hosts/<host>-hardware.nix
+### Requirements and expectations
 
-    # Host profile from the template
-    cp hosts/_generic.nix hosts/<host>.nix
-    $EDITOR hosts/<host>.nix    # username, hostname, features; and change
-                                # ./_generic-hardware.nix to ./<host>-hardware.nix
+- **UEFI.** `configuration.nix` uses limine with `biosSupport = false`, so the
+  installed machine must boot in UEFI mode. The stick itself boots either way;
+  the installer warns when it is not in UEFI mode.
+- **Network.** The install fetches the flake inputs and builds the system. It
+  is the long step — a first Ryoku build can take hours on a laptop. The live
+  image has NetworkManager; `nmtui` is available on tty2 (or a second shell).
+- **RAM.** `nixos-install` builds into the live store, which is RAM-backed;
+  zram is enabled to soften that. 8 GiB is workable, 16 GiB comfortable.
 
-    sudo nixos-install --flake .#<host>
+### Non-interactive use
 
-`nixos-install` creates the accounts and copies the exact system closure; it
-runs no activation on the live image. `setup.sh` itself wants an installed
-system (it reads the real disks for the hardware file), so it is path A, not
-this one.
+`scripts/install-to-disk.sh` also accepts flags for automation:
+
+    install-to-disk.sh --device /dev/nvme0n1 --host myhost --user me \
+      --hostname myhost --password '…' --yes --force
+
+`--yes` on a non-loop device additionally requires `--force`;
+`--skip-install` stops after partitioning, mounting and writing the profiles.
+
+## 4. After the first boot
+
+Log in as the user you created and:
+
+    sudo ./scripts/provision-secrets.sh     # per-machine secrets (optional stacks)
+    sudo ./scripts/setup.sh <host>          # add features to the same host file later
+
+`setup.sh` is for an *installed* system: it regenerates the hardware file from
+the running machine, offers a swapfile if one is missing, and switches. All
+feature toggles start off except `nixified`, so the first install is the
+Ryoku desktop; enable gaming/AI/etc. afterwards with `setup.sh --preset`.
 
 ## What it does not do
 
-- **No persistence.** The live image is a read-only squashfs. Anything
-  written while booted from the stick — including a `nixos-rebuild switch` —
-  is gone after reboot. Install to disk (or boot the installed system) for a
-  writable machine.
+- **No persistence.** The live image is a read-only squashfs. Anything written
+  while booted from the stick — including a `nixos-rebuild switch` — is gone
+  after reboot. Install to disk (or boot the installed system) for a writable
+  machine.
 - **No secrets.** `/etc/secrets` is provisioned per machine by
   `scripts/provision-secrets.sh` after installation (ONBOARDING.md §4).
 - **No activation.** Building and writing the stick touch no system
   configuration; the only switch is the human-run one after installation.
+- **No dual-boot / shrink.** It erases the whole disk; it does not shrink an
+  existing OS or add entries for one.

@@ -1,0 +1,531 @@
+#!/usr/bin/env bash
+# scripts/install-to-disk.sh — guided installer for this flake, run from the
+# USB image (docs/USB.md). It is destructive on purpose: it wipes the disk you
+# name, so every choice is printed and confirmed.
+#
+# It creates the layout configuration.nix expects:
+#
+#   /boot       1 GiB vfat (ESP, label NIXBOOT)
+#   /           btrfs subvol=@            compress=zstd:3,noatime
+#   /home       btrfs subvol=@home        compress=zstd:3,noatime
+#   /nix        btrfs subvol=@nix         compress=zstd:3,noatime
+#   /swap       btrfs subvol=@swap        nodatacow,noatime + /swap/swapfile
+#   /.snapshots btrfs subvol=@snapshots   noatime
+#
+# It then generates the machine's hardware file, writes hosts/<host>.nix from
+# hosts/_generic.nix, creates the primary user with the password you type and
+# runs `nixos-install --flake`. zram swap is always on (configuration.nix), so
+# the machine swaps even before /swap/swapfile is used.
+#
+# Usage, on the USB image as root:
+#   install-to-disk.sh
+#
+# Flags (automation and testing):
+#   --device /dev/sdX   disk to erase (skips the menu)
+#   --host NAME         flake attribute / hosts/NAME.nix (default: machine NAME)
+#   --user NAME         primary user (default: same as --host)
+#   --hostname NAME     networking.hostName (default: same as --host)
+#   --password PW       primary user's password (otherwise prompted)
+#   --swap SIZE         swapfile size (default: 16G, 8G, or 4G by disk size)
+#   --flake-dir DIR     checkout to install (default: /etc/nixos-flake)
+#   --mount-point DIR   where the target is mounted while installing (/mnt)
+#   --yes               no prompts; also needs --force unless the target is a
+#                       loop device (so tests cannot wipe a real disk by typo)
+#   --force             allow --yes on a non-loop device
+#   --skip-install      partition, format, mount and write the profiles, then
+#                       stop (leaves the target mounted at /mnt)
+#   --help, -h          this text
+set -euo pipefail
+
+MNT=/mnt
+WORK=/tmp/ryoku-install-flake
+FLAKE_SRC=/etc/nixos-flake
+
+DEVICE=""
+HOST=""
+USER_NAME=""
+MACHINE_HOSTNAME=""
+PASSWORD=""
+SWAP_SIZE=""
+ASSUME_YES=0
+FORCE=0
+SKIP_INSTALL=0
+
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
+  C_RESET=$'\033[0m'; C_BOLD=$'\033[1m'; C_DIM=$'\033[2m'
+  C_CYAN=$'\033[36m'; C_GREEN=$'\033[32m'; C_YELLOW=$'\033[33m'; C_RED=$'\033[31m'
+else
+  C_RESET=''; C_BOLD=''; C_DIM=''; C_CYAN=''; C_GREEN=''; C_YELLOW=''; C_RED=''
+fi
+
+info() { printf '%s==>%s %s\n' "$C_GREEN" "$C_RESET" "$*"; }
+warn() { printf '%swarning:%s %s\n' "$C_YELLOW" "$C_RESET" "$*" >&2; }
+die() { printf '%serror:%s %s\n' "$C_RED" "$C_RESET" "$*" >&2; exit 1; }
+section() { printf '\n%s%s==> %s%s\n' "$C_CYAN" "$C_BOLD" "$*" "$C_RESET"; }
+
+usage() { sed -n '2,/^set -euo/{/^set -euo/d;p}' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+
+ask() {
+  local prompt="$1" default="${2-}" reply=""
+  if [ "$ASSUME_YES" -eq 1 ] || [ ! -t 0 ]; then
+    REPLY="$default"
+    return 0
+  fi
+  if [ -n "$default" ]; then
+    read -r -p "$prompt [$default]: " reply || true
+  else
+    read -r -p "$prompt: " reply || true
+  fi
+  REPLY="${reply:-$default}"
+}
+
+ask_yn() {
+  local prompt="$1" default="${2:-n}" reply
+  default="${default,,}"
+  if [ "$ASSUME_YES" -eq 1 ] || [ ! -t 0 ]; then
+    [ "$default" = y ]
+    return
+  fi
+  while :; do
+    read -r -p "$prompt [$default]: " reply || reply=""
+    reply="${reply:-$default}"
+    case "${reply,,}" in
+      y|yes) return 0 ;;
+      n|no) return 1 ;;
+      *) echo "Answer y or n." ;;
+    esac
+  done
+}
+
+section_banner() {
+  printf '\n%s%sRyoku NixOS installer%s\n' "$C_BOLD" "$C_CYAN" "$C_RESET"
+  printf '%sThis erases the disk you choose and installs this flake on it.%s\n' "$C_DIM" "$C_RESET"
+  printf '%sThe checkout being installed is at %s.%s\n' "$C_DIM" "$FLAKE_SRC" "$C_RESET"
+}
+
+# --- argument parsing -------------------------------------------------------
+parse_args() {
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --device) DEVICE="${2:?--device needs a value}"; shift 2 ;;
+      --device=*) DEVICE="${1#*=}"; shift ;;
+      --host) HOST="${2:?--host needs a value}"; shift 2 ;;
+      --host=*) HOST="${1#*=}"; shift ;;
+      --user) USER_NAME="${2:?--user needs a value}"; shift 2 ;;
+      --user=*) USER_NAME="${1#*=}"; shift ;;
+      --hostname) MACHINE_HOSTNAME="${2:?--hostname needs a value}"; shift 2 ;;
+      --hostname=*) MACHINE_HOSTNAME="${1#*=}"; shift ;;
+      --password) PASSWORD="${2:?--password needs a value}"; shift 2 ;;
+      --password=*) PASSWORD="${1#*=}"; shift ;;
+      --swap) SWAP_SIZE="${2:?--swap needs a value}"; shift 2 ;;
+      --swap=*) SWAP_SIZE="${1#*=}"; shift ;;
+      --flake-dir) FLAKE_SRC="${2:?--flake-dir needs a value}"; shift 2 ;;
+      --flake-dir=*) FLAKE_SRC="${1#*=}"; shift ;;
+      --mount-point) MNT="${2:?--mount-point needs a value}"; shift 2 ;;
+      --mount-point=*) MNT="${1#*=}"; shift ;;
+      --yes|-y) ASSUME_YES=1; shift ;;
+      --force) FORCE=1; shift ;;
+      --skip-install) SKIP_INSTALL=1; shift ;;
+      --help|-h) usage; exit 0 ;;
+      -*) die "unknown option '$1' (try --help)" ;;
+      *) die "unexpected argument '$1' (try --help)" ;;
+    esac
+  done
+}
+
+# --- validation -------------------------------------------------------------
+valid_name() { [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]]; }
+valid_hostname() { [[ "$1" =~ ^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?$ ]]; }
+
+require_root() {
+  [ "$(id -u)" -eq 0 ] || die "run this as root (it partitions disks)."
+  for c in sgdisk mkfs.vfat mkfs.btrfs btrfs nixos-generate-config nixos-install blkid lsblk; do
+    command -v "$c" >/dev/null 2>&1 || die "'$c' is missing from this image (expected on the USB installer)."
+  done
+  [ -f "$FLAKE_SRC/flake.nix" ] || die "no flake at $FLAKE_SRC (pass --flake-dir)."
+}
+
+# The device this live image boots from, so it is never offered as a target.
+live_disk() {
+  local dev parent root_src root_parents
+  dev=$(blkid -t TYPE=iso9660 -o device 2>/dev/null | head -n1 || true)
+  if [ -n "$dev" ]; then
+    parent=$(lsblk -no PKNAME "$dev" 2>/dev/null | head -n1 || true)
+    [ -n "$parent" ] && printf '%s\n' "$parent"
+  fi
+  # Booted from a normal system (not the ISO): also protect its root disk.
+  root_src=$(findmnt -no SOURCE / 2>/dev/null || true)
+  root_parents=$(lsblk -no PKNAME "$root_src" 2>/dev/null | head -n1 || true)
+  if [ -n "$root_parents" ]; then printf '%s\n' "$root_parents"; fi
+}
+
+disk_in_use() {
+  local dev="$1"
+  lsblk -rno MOUNTPOINT "$dev" 2>/dev/null | grep -q .
+}
+
+candidate_disks() {
+  local d name live
+  live=$(live_disk)
+  for d in /sys/block/*; do
+    name=${d##*/}
+    # Only real disks: skip loop, zram, ram, dm, md (no device symlink).
+    [ -e "$d/device" ] || continue
+    [ "$(cat "$d/removable" 2>/dev/null || echo 0)" = "0" ] || continue
+    [ -n "$live" ] && [ "$name" = "$live" ] && continue
+    disk_in_use "/dev/$name" && continue
+    printf '/dev/%s\n' "$name"
+  done
+}
+
+choose_disk() {
+  local i=1 d name size model
+  local -a disks=()
+  while IFS= read -r d; do disks+=("$d"); done < <(candidate_disks)
+  [ "${#disks[@]}" -gt 0 ] || die "no internal disk found. Plug the target disk in, or pass --device."
+
+  echo "Disks that can be erased and installed onto:"
+  for d in "${disks[@]}"; do
+    name=$(basename "$d")
+    size=$(lsblk -dno SIZE "$d")
+    model=$(lsblk -dno MODEL "$d" | sed 's/[[:space:]]*$//')
+    printf '  %d) %-12s %6s  %s\n' "$i" "$name" "$size" "$model"
+    i=$((i + 1))
+  done
+  while :; do
+    ask "Disk to erase [1-${#disks[@]}]" "1"
+    [[ "$REPLY" =~ ^[0-9]+$ ]] || { warn "Enter a number."; continue; }
+    [ "$REPLY" -ge 1 ] && [ "$REPLY" -le "${#disks[@]}" ] || { warn "Out of range."; continue; }
+    DEVICE="${disks[$((REPLY - 1))]}"
+    break
+  done
+}
+
+show_target() {
+  local disk="$1"
+  section "Target disk /dev/$(basename "$disk")"
+  lsblk -o NAME,SIZE,TYPE,FSTYPE,LABEL,MOUNTPOINT "$disk"
+  if [ "$(blockdev --getsize64 "$disk")" -lt $((48 * 1024 * 1024 * 1024)) ]; then
+    warn "This disk is smaller than 48 GiB; it is enough for a minimal install but tight."
+  fi
+}
+
+confirm_target() {
+  local disk="$1" name answer
+  name=$(basename "$disk")
+  if [ "$ASSUME_YES" -eq 1 ]; then
+    if [ ! -b "$(readlink -f "$disk")" ]; then die "--device must be a block device"; fi
+    if ! lsblk -dno NAME "$disk" | grep -q '^loop'; then
+      [ "$FORCE" -eq 1 ] || die "--yes on a real disk ($disk) also requires --force."
+    fi
+    return 0
+  fi
+  printf '\n%sEverything on /dev/%s is about to be destroyed.%s\n' "$C_RED" "$name" "$C_RESET"
+  printf 'Type %s%s%s to continue, anything else aborts: ' "$C_BOLD" "$name" "$C_RESET"
+  read -r answer || answer=""
+  [ "$answer" = "$name" ] || die "not confirmed; nothing was written."
+  ask_yn "Last chance: wipe /dev/$name and install?" n || die "aborted; nothing was written."
+}
+
+asked_identity() {
+  local default_host default_user
+  default_host=$(hostname -s 2>/dev/null || echo ryoku)
+  default_host=$(printf '%s' "$default_host" | tr -c 'A-Za-z0-9_-' '-' | sed 's/^-*//; s/-*$//')
+  [ -n "$default_host" ] || default_host=ryoku
+
+  if [ -z "$HOST" ]; then
+    ask "Flake host name (hosts/<name>.nix)" "$default_host"
+    HOST="$REPLY"
+  fi
+  valid_name "$HOST" || die "invalid host name '$HOST' (letters, digits, _ and -, not _generic)."
+  [ "$HOST" != "_generic" ] || die "'_generic' is the template, not a host."
+
+  if [ -z "$USER_NAME" ]; then
+    ask "Primary username" "${HOST}"
+    USER_NAME="$REPLY"
+  fi
+  valid_name "$USER_NAME" || die "invalid username '$USER_NAME'."
+  [ "$USER_NAME" != "root" ] || die "the primary user cannot be root."
+
+  if [ -z "$MACHINE_HOSTNAME" ]; then
+    ask "Hostname" "$HOST"
+    MACHINE_HOSTNAME="$REPLY"
+  fi
+  valid_hostname "$MACHINE_HOSTNAME" || die "invalid hostname '$MACHINE_HOSTNAME'."
+
+  if [ "$ASSUME_YES" -eq 0 ] && [ -z "$PASSWORD" ]; then
+    local p1 p2
+    while :; do
+      read -rsp "Password for $USER_NAME: " p1 || true; echo
+      read -rsp "Repeat password: " p2 || true; echo
+      if [ -z "$p1" ]; then warn "Password cannot be empty."; continue; fi
+      if [ "$p1" != "$p2" ]; then warn "Passwords do not match."; continue; fi
+      PASSWORD="$p1"
+      break
+    done
+  fi
+}
+
+# --- flake preparation (before anything is written to disk) ------------------
+prepare_flake() {
+  local host_file
+  section "Preparing the checkout"
+  if [ -e "$WORK" ] || [ -L "$WORK" ]; then rm -rf "$WORK"; fi
+  # /etc/nixos-flake is a symlink into the read-only store. cp -a would copy
+  # the link itself, and every chmod below would then fail with EROFS, so copy
+  # the target's contents instead.
+  mkdir -p "$WORK"
+  cp -a "$(readlink -f "$FLAKE_SRC")/." "$WORK/"
+  chmod -R u+w "$WORK"
+  [ -f "$WORK/hosts/_generic.nix" ] || die "$WORK does not contain the checkout (hosts/_generic.nix missing)."
+  host_file="$WORK/hosts/$HOST.nix"
+  if [ -e "$host_file" ]; then
+    die "$host_file already exists in this checkout; pick another host name (it is not overwritten)."
+  fi
+  [ -f "$WORK/hosts/_generic.nix" ] || die "$WORK/hosts/_generic.nix is missing."
+  info "Checkout copied to $WORK (writable; the image itself is read-only)."
+}
+
+# --- partitioning / formatting ----------------------------------------------
+part_dev() {
+  local dev="$1" n="$2"
+  case "$dev" in
+    *[0-9]) printf '%sp%s\n' "$dev" "$n" ;;
+    *) printf '%s%s\n' "$dev" "$n" ;;
+  esac
+}
+
+default_swap() {
+  local bytes="$1"
+  if [ "$bytes" -ge $((120 * 1024 * 1024 * 1024)) ]; then echo 16G
+  elif [ "$bytes" -ge $((60 * 1024 * 1024 * 1024)) ]; then echo 8G
+  else echo 4G; fi
+}
+
+partition_and_mount() {
+  local disk="$1" esp root bytes
+  bytes=$(blockdev --getsize64 "$disk")
+  [ -n "$SWAP_SIZE" ] || SWAP_SIZE=$(default_swap "$bytes")
+  esp=$(part_dev "$disk" 1)
+  root=$(part_dev "$disk" 2)
+
+  section "Partitioning $(basename "$disk")"
+  info "GPT: 1 GiB EFI system partition + the rest as btrfs."
+  sgdisk --zap-all "$disk"
+  sgdisk -n "1:0:+1G" -t "1:ef00" -c "1:NIXBOOT" "$disk"
+  sgdisk -n "2:0:0" -t "2:8300" -c "2:NIXROOT" "$disk"
+  partprobe "$disk" 2>/dev/null || blockdev --rereadpt "$disk" 2>/dev/null || true
+  udevadm settle 2>/dev/null || true
+  [ -b "$esp" ] && [ -b "$root" ] || die "partitions did not appear ($esp, $root)."
+
+  section "Formatting"
+  mkfs.vfat -F 32 -n NIXBOOT "$esp"
+  mkfs.btrfs -f -L NIXROOT "$root"
+
+  section "btrfs subvolumes"
+  mount "$root" "$MNT"
+  for sub in @ @nix @home @swap @snapshots; do
+    btrfs subvolume create "$MNT/$sub"
+  done
+  umount "$MNT"
+
+  mount -o subvol=@,compress=zstd:3,noatime "$root" "$MNT"
+  mkdir -p "$MNT"/{boot,nix,home,swap,.snapshots}
+  mount -o subvol=@nix,compress=zstd:3,noatime "$root" "$MNT/nix"
+  mount -o subvol=@home,compress=zstd:3,noatime "$root" "$MNT/home"
+  mount -o subvol=@swap,nodatacow,noatime "$root" "$MNT/swap"
+  mount -o subvol=@snapshots,noatime "$root" "$MNT/.snapshots"
+  mount "$esp" "$MNT/boot"
+
+  section "Swapfile on @swap"
+  btrfs filesystem mkswapfile --size "$SWAP_SIZE" "$MNT/swap/swapfile"
+  chmod 600 "$MNT/swap/swapfile"
+  info "Created $SWAP_SIZE /swap/swapfile (zram swap is on as well)."
+
+  findmnt -Rno TARGET "$MNT"
+  df -h "$MNT" | tail -n1
+}
+
+# Insert an attribute line inside the module's final `}` (the template ends
+# with a bare closing brace, so appending at EOF would be invalid Nix).
+insert_attr() {
+  local file="$1" line="$2" tmp
+  tmp="$file.tmp.$$"
+  awk -v line="$line" '
+    { lines[NR] = $0 }
+    END {
+      last = 0
+      for (i = 1; i <= NR; i++)
+        if (lines[i] ~ /^[[:space:]]*\}[[:space:]]*;?[[:space:]]*$/) last = i
+      for (i = 1; i <= NR; i++) {
+        if (i == last) print line
+        print lines[i]
+      }
+    }
+  ' "$file" > "$tmp" && mv "$tmp" "$file"
+}
+
+# nixos-generate-config keeps only the subvolume option, dropping the
+# compression/noatime/nodatacow settings configuration.nix expects and the
+# neededForBoot flag the template sets. Rewrite those lines canonically.
+canonical_hardware() {
+  local hw="$1" tmp mount
+  tmp="$hw.tmp.$$"
+  awk '
+    /^[[:space:]]*fileSystems\."/ {
+      match($0, /fileSystems\.[^=]*/)
+      mount = substr($0, RSTART, RLENGTH)
+      gsub(/[[:space:]]/, "", mount)
+    }
+    /^[[:space:]]*options[[:space:]]*=[[:space:]]*\[/ {
+      print_options = 1
+      if (mount == "fileSystems.\"/\"") {
+        print "      options = [ \"subvol=@\" \"compress=zstd:3\" \"noatime\" ];"; print "      neededForBoot = true;"
+      } else if (mount == "fileSystems.\"/nix\"") {
+        print "      options = [ \"subvol=@nix\" \"compress=zstd:3\" \"noatime\" ];"; print "      neededForBoot = true;"
+      } else if (mount == "fileSystems.\"/home\"") {
+        print "      options = [ \"subvol=@home\" \"compress=zstd:3\" \"noatime\" ];";
+      } else if (mount == "fileSystems.\"/swap\"") {
+        print "      options = [ \"subvol=@swap\" \"nodatacow\" \"noatime\" ];";
+      } else if (mount == "fileSystems.\"/.snapshots\"") {
+        print "      options = [ \"subvol=@snapshots\" \"noatime\" ];";
+      } else {
+        print
+      }
+      next
+    }
+    { print }
+  ' "$hw" > "$tmp" && mv "$tmp" "$hw"
+}
+
+# --- profiles ---------------------------------------------------------------
+write_profiles() {
+  local disk="$1" host_file hw_src hw_dst vendor
+  host_file="$WORK/hosts/$HOST.nix"
+  hw_dst="$WORK/hosts/$HOST-hardware.nix"
+  hw_src="$MNT/etc/nixos/hardware-configuration.nix"
+
+  section "Hardware configuration"
+  nixos-generate-config --root "$MNT"
+  [ -f "$hw_src" ] || die "nixos-generate-config did not write $hw_src."
+  # The live image itself may be swapping to zram; that is not a property of
+  # the target machine, so drop any zram entry the scan picked up.
+  sed -i '/\/dev\/zram/d' "$hw_src"
+  canonical_hardware "$hw_src"
+  cp "$hw_src" "$hw_dst"
+
+  section "Host profile"
+  cp "$WORK/hosts/_generic.nix" "$host_file"
+  vendor=amd
+  grep -qi 'GenuineIntel' /proc/cpuinfo 2>/dev/null && vendor=intel
+
+  sed -i \
+    -e "s|imports = \[ ./_generic-hardware.nix \];|imports = [ ./$HOST-hardware.nix ];|" \
+    -e "s|^  networking.hostName = \"nixos\";|  networking.hostName = \"$MACHINE_HOSTNAME\";|" \
+    -e "s|^  ryoku.host.username = \"CHANGE_ME\";|  ryoku.host.username = \"$USER_NAME\";|" \
+    -e "s|^  myHost.cpuVendor = \"amd\";|  myHost.cpuVendor = \"$vendor\";|" \
+    "$host_file"
+
+  # @swap exists and holds the swapfile, so the "no swap subvolume" opt-out
+  # in the template must not survive.
+  sed -i '/^[[:space:]]*swapDevices[[:space:]]*=[[:space:]]*lib\.mkForce/d' "$host_file"
+
+  # Pin what `nixified switch/update` rebuilds to the host just created.
+  if grep -q '^  # programs.nixified.flakeAttr' "$host_file"; then
+    sed -i "s|^  # programs.nixified.flakeAttr = \"<host>\";|  programs.nixified.flakeAttr = \"$HOST\";|" "$host_file"
+  else
+    printf '  programs.nixified.flakeAttr = "%s";\n' "$HOST" >> "$host_file"
+  fi
+
+  # The account's password. A hash (not the plaintext) goes into the profile,
+  # so nixos-install creates the user with it and nothing needs chpasswd
+  # inside the chroot.
+  if [ -n "$PASSWORD" ]; then
+    local hash
+    hash=$(openssl passwd -6 -salt "$(openssl rand -hex 8)" "$PASSWORD") \
+      || die "could not hash the password (is openssl available?)."
+    insert_attr "$host_file" "  users.users.\"$USER_NAME\".initialHashedPassword = \"$hash\";"
+  fi
+
+  # Flake evaluation only sees git-tracked files if this checkout has a .git.
+  if [ -d "$WORK/.git" ]; then git -C "$WORK" add -A; fi
+
+  info "Wrote hosts/$HOST.nix and hosts/$HOST-hardware.nix."
+  grep -nE 'ryoku\.host\.username|networking\.hostName|programs\.nixified\.flakeAttr|myHost\.cpuVendor|imports' "$host_file" | sed 's/^/  /'
+}
+
+# --- install ----------------------------------------------------------------
+install_system() {
+  section "Evaluating $HOST"
+  nix eval --raw "$WORK#nixosConfigurations.$HOST.config.system.build.toplevel.drvPath" >/dev/null \
+    || die "the generated configuration does not evaluate; nothing was built (the disk is already formatted: rerun or fix by hand)."
+
+  section "Installing (this fetches the flake inputs and builds the system)"
+  echo "This is the long step: it needs network access, and a first Ryoku build"
+  echo "can take hours on a laptop. Progress is printed as it goes."
+  nixos-install --root "$MNT" --flake "$WORK#$HOST" --no-root-passwd --no-channel-copy \
+    --option max-jobs 1 --option cores 2
+
+  section "Account"
+  if [ -n "$PASSWORD" ]; then
+    info "$USER_NAME was created with the password you chose (root is locked; use sudo)."
+  else
+    warn "No password given; set one after first boot with: sudo passwd $USER_NAME"
+  fi
+
+  section "Checkout for nixified"
+  mkdir -p "$MNT/home/$USER_NAME"
+  rm -rf "$MNT/home/$USER_NAME/nixos"
+  cp -a "$WORK" "$MNT/home/$USER_NAME/nixos"
+  nixos-enter --root "$MNT" -c "chown -R $USER_NAME:users /home/$USER_NAME/nixos && chmod u+rwX -R /home/$USER_NAME/nixos" \
+    || warn "could not chown the checkout; fix ownership after first boot."
+  info "Installed checkout at /home/$USER_NAME/nixos (what nixified expects)."
+
+  sync
+}
+
+summary() {
+  section "Done"
+  cat <<EOF
+  Disk        : $DEVICE
+  Host attr   : $HOST
+  Hostname    : $MACHINE_HOSTNAME
+  User        : $USER_NAME
+  Checkout    : /home/$USER_NAME/nixos
+  Swap        : zram + $SWAP_SIZE /swap/swapfile
+
+Remove the USB stick and reboot. First boot starts the Ryoku desktop; log in
+as $USER_NAME. After that:
+  sudo ./scripts/provision-secrets.sh   # per-machine secrets (optional stacks)
+  sudo ./scripts/setup.sh $HOST         # add features later; same host file
+EOF
+}
+
+main() {
+  parse_args "$@"
+  require_root
+  section_banner
+
+  [ -d /sys/firmware/efi ] || warn "not booted in UEFI mode; this flake's limine setup is EFI-only (biosSupport = false)."
+  [ "$(stat -f -c %T /)" = "tmpfs" ] || warn "this does not look like the live USB image; installing from a running system is not supported."
+
+  asked_identity
+  prepare_flake
+  if [ -z "$DEVICE" ]; then choose_disk; fi
+  [ -b "$DEVICE" ] || die "$DEVICE is not a block device."
+  show_target "$DEVICE"
+  confirm_target "$DEVICE"
+
+  partition_and_mount "$DEVICE"
+  write_profiles "$DEVICE"
+  if [ "$SKIP_INSTALL" -eq 1 ]; then
+    section "Stopped before nixos-install (--skip-install)"
+    echo "Target is mounted at $MNT with hosts/$HOST.nix written in $WORK."
+    return 0
+  fi
+  install_system
+  summary
+  if ask_yn "Reboot now?" y; then reboot; fi
+}
+
+main "$@"
