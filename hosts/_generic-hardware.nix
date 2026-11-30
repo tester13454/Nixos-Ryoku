@@ -43,9 +43,13 @@
 
   boot.initrd.availableKernelModules = [ "xhci_pci" "ahci" "nvme" "usbhid" "usb_storage" "sd_mod" ];
   boot.initrd.kernelModules = [ ];
-  # AMD example. Intel machines: [ "kvm-intel" ] (setup.sh fixes this up
-  # automatically from the generated config).
-  boot.kernelModules = [ "kvm-amd" ];
+  # Follows myHost.cpuVendor (hosts/<name>.nix), so the template is correct on
+  # an Intel machine without setup.sh having to patch it afterwards. A
+  # hardcoded kvm-amd here failed modprobe (and therefore
+  # systemd-modules-load.service) on every Intel host.
+  boot.kernelModules = [
+    (if config.myHost.cpuVendor == "intel" then "kvm-intel" else "kvm-amd")
+  ];
   boot.extraModulePackages = [ ];
 
   fileSystems."/" =
@@ -102,5 +106,6 @@
   swapDevices = [ ];
 
   nixpkgs.hostPlatform = lib.mkDefault "x86_64-linux";
-  hardware.cpu.amd.updateMicrocode = lib.mkDefault config.hardware.enableRedistributableFirmware;
+  # Microcode is NOT set here any more: modules/host-identity.nix owns it,
+  # because a vendor-blind default here enabled amd-ucode on Intel machines.
 }
