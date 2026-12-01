@@ -71,21 +71,23 @@ Hosts are auto-discovered from `hosts/*.nix`; no `flake.nix` edit is needed.
 ### Memory-safe first build
 
 Ryoku's Quickshell/Qt compile is the memory peak of a fresh install. The setup
-script provisions swap when needed, then builds with half the CPUs in
-parallel — never more than one build per 3 GiB of RAM — and a few compiler
-threads each, builds the toplevel **without activating**, and only then runs
-`nixos-rebuild switch`. If the build still runs out of memory, retry tighter:
+script provisions swap when needed, then builds **one derivation at a time** —
+several at once puts several toolchains' compilers in memory together, which is
+what gets the build OOM-killed — with as many compiler threads inside it as the
+RAM holds (~2 GiB each, up to one per CPU). It builds the toplevel **without
+activating**, and only then runs `nixos-rebuild switch`. If the build still runs
+out of memory, retry tighter:
 
 ```
-sudo ./scripts/setup.sh --host <name> --jobs 1 --cores 1
+sudo ./scripts/setup.sh --host <name> --jobs 1 --cores 2
 ```
 
 `setup.sh` writes those numbers into the host file as `nix.settings`, so
-every later rebuild on that machine builds the same way (on 12 CPUs / 15 GiB
-that is 5 builds × 3 compiler threads) instead of NixOS' default of one build
-per CPU with every core inside each. `modules/build-limits.nix` is the
-fallback for a host that sets nothing; an explicit `nix.settings` block in the
-host file always wins.
+every later rebuild on that machine builds the same way (12 CPUs / 15 GiB →
+1 build × 7 threads) instead of NixOS' default of one build per CPU with every
+core inside each. `modules/build-limits.nix` is the fallback for a host that
+sets nothing (a deliberately small 1 × 2, since evaluation cannot see the
+machine's RAM); an explicit `nix.settings` block in the host file always wins.
 
 ### Unattended / scripted use
 

@@ -100,10 +100,10 @@ Options:
   --preset NAME            minimal | desktop | gaming | full | keep
   --customize              review every feature toggle individually
   --yes, -y                accept defaults (no prompts; new hosts use "minimal")
-  --jobs N                 Nix max-jobs for the first build (default: half the
-                           CPUs, capped at one build per 3 GiB of RAM)
-  --cores N                compiler cores per derivation (default: the rest of
-                           the CPUs, spread over the builds)
+  --jobs N                 Nix max-jobs for the first build (default: 1 — more
+                           than one derivation at a time is what OOM-kills it)
+  --cores N                compiler threads inside each derivation (default: as
+                           many as the RAM holds, up to one per CPU)
   --swap SIZE              swapfile size, e.g. 16G (0 disables)
   --no-swap                do not offer a swapfile
   --skip-build             write the profile, hardware file and secrets only
@@ -115,11 +115,11 @@ What it prompts for:
 
 Memory safety:
   A fresh Ryoku build compiles Quickshell/Qt and is the memory peak. This
-  script offers a swapfile first, then builds half the CPUs in parallel
-  (never more than one build per 3 GiB of RAM) with a few compiler threads
-  each, builds the toplevel without activating it, and only then runs
-  nixos-rebuild switch. If the build still dies, retry with:
-  sudo ./scripts/setup.sh --host <name> --jobs 1 --cores 1
+  script offers a swapfile first, then builds one derivation at a time with
+  as many compiler threads as the RAM holds (~2 GiB each), builds the
+  toplevel without activating it, and only then runs nixos-rebuild switch.
+  If the build still dies, retry with:
+  sudo ./scripts/setup.sh --host <name> --jobs 1 --cores 2
 EOF
 }
 
@@ -616,29 +616,28 @@ run_secrets() {
 }
 
 choose_build_limits() {
-  local ncpu ram_gb ram_cap
+  local ncpu ram_gb
   ncpu=$(nproc 2>/dev/null || echo 2)
   ram_gb=$(read_ram_gb)
-  # Same rule as scripts/install-to-disk.sh and modules/build-limits.nix: half
-  # the CPUs as concurrent builds, at most one build per 3 GiB of RAM, and the
-  # rest of the CPUs as compiler threads inside each build.
-  if [ -z "$JOBS" ]; then
-    JOBS=$(( (ncpu + 1) / 2 ))
-    ram_cap=$(( ram_gb / 3 ))
-    [ "$ram_cap" -lt 1 ] && ram_cap=1
-    [ "$JOBS" -gt "$ram_cap" ] && JOBS=$ram_cap
-  fi
+  # Same rule as scripts/install-to-disk.sh and modules/build-limits.nix: one
+  # derivation at a time — several at once is what gets a Ryoku build OOM-killed
+  # — with as many compiler threads inside it as the RAM holds (~2 GiB each).
+  if [ -z "$JOBS" ]; then JOBS=1; fi
   [ "$JOBS" -lt 1 ] && JOBS=1
   if [ -z "$CORES" ]; then
-    CORES=$(( (ncpu + JOBS - 1) / JOBS ))
+    CORES=$(( ram_gb / 2 ))
+    [ "$CORES" -lt 2 ] && CORES=2
   fi
   [ "$CORES" -gt "$ncpu" ] && CORES="$ncpu"
   [ "$CORES" -lt 1 ] && CORES=1
   info "Detected ${ram_gb} GiB RAM and ${ncpu} CPUs."
   info "Using max-jobs=$JOBS and cores=$CORES for the first build."
-  echo "  half the CPUs build in parallel, $CORES compiler job(s) each; the RAM"
-  echo "  cap is what keeps Ryoku's Qt/Quickshell compile from being OOM-killed."
+  echo "  $CORES compiler thread(s) per build (~2 GiB each); running more than"
+  echo "  one build at a time is what gets Ryoku's Qt/Quickshell compile OOM-killed."
   echo "  Override with --jobs N / --cores N."
+  if [ "$JOBS" -gt 1 ]; then
+    warn "max-jobs=$JOBS builds that many derivations at once; more than one is what has OOM-killed this build. --jobs 1 --cores $CORES is the setting that finishes."
+  fi
 
   # Keep the same numbers for every later rebuild. Without them the installed
   # system builds with NixOS' default (one build per CPU, every core inside

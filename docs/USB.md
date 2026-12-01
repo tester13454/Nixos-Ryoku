@@ -114,19 +114,26 @@ later takes one command and no reinstall (§4).
 - **Disk space and RAM.** `nixos-install` builds the system into the
   *target's* own store, on the disk being installed, so the build does not
   have to fit in RAM; the live store only holds the checkout and the flake
-  inputs. A fresh profile's closure is about 33 GiB, which is checked after
-  formatting (the installer warns, and asks, on a smaller disk). zram keeps an
-  8 GiB machine comfortable.
-- **Build parallelism.** The build is the long step, so the installer uses the
-  whole machine: `max-jobs` is half the CPUs (capped at one build per 3 GiB of
-  RAM, so a small laptop backs off instead of being OOM-killed) and `cores`
-  fills the remaining CPUs. On an idle 12-core box that is 5 builds × 3
-  compiler jobs; the chosen values are printed before the build starts. Pass
-  `--jobs N` / `--cores N` to change them — e.g. `--jobs 2 --cores 2` for a
-  quiet, cooler run on battery. The installer writes those numbers into
-  `hosts/<name>.nix` as `nix.settings`, so a later `nixos-rebuild` on the
-  installed machine builds the same way instead of falling back to NixOS'
-  default of one build per CPU with every core inside each.
+  inputs.   A fresh profile's closure is about 33 GiB, which is checked after
+  formatting (the installer warns, and asks, on a smaller disk). zram is on,
+  and the target's swapfile is enabled for the live system while it builds, so
+  a memory spike during the compile goes to disk instead of stopping the
+  install.
+- **Build parallelism.** RAM, not CPU, decides how the build goes: `max-jobs`
+  stays at **1**. Two derivations at once means two toolchains' compilers in
+  memory at the same time, and that is what has OOM-killed installs on this
+  image — the kernel kills the build, the console comes back as a bare root
+  prompt, and it looks like a crash with no error. The speed comes from
+  `cores`: as many compiler threads inside that one derivation as the RAM holds
+  (~2 GiB each, up to one per CPU), so a 12-core / 16 GiB box builds with 8
+  threads. The values are printed before the build starts, and the installer
+  adds the target's swapfile to the live system's swap for the duration so a
+  spike goes to disk. Pass `--jobs N` / `--cores N` to change them (`--cores 2`
+  for a quiet, cooler run on battery); `--jobs 2` and up still works but warns,
+  because that is the setting that runs out of memory. The installer writes the
+  same numbers into `hosts/<name>.nix` as `nix.settings`, so a later
+  `nixos-rebuild` builds the same way instead of falling back to NixOS' default
+  of one build per CPU with every core inside each.
 
 ### Non-interactive use
 

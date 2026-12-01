@@ -20,15 +20,14 @@
 
   myHost.cpuVendor = "amd";
 
-  # Build resources. modules/build-limits.nix falls back to one build per CPU
-  # with one compiler thread each; this machine has 12 CPUs and ~15 GiB, so
-  # the installer's rule (half the CPUs in parallel, at most one build per
-  # 3 GiB of RAM, the rest of the CPUs inside each build) gives 5 × 3 — the
-  # whole box working on a rebuild without the 12 × 12 process storm NixOS'
-  # default produced. Delete the block to take the module's default.
+  # Build resources. One derivation at a time, seven compiler threads inside it
+  # (this machine has 12 CPUs and ~15 GiB, and the rule the installer writes is
+  # one thread per ~2 GiB of RAM). More builds at once is what runs a
+  # 15 GiB box out of RAM — NixOS' own default would start 12 builds × 12
+  # compilers here. Delete the block to take modules/build-limits.nix' 1 × 2.
   nix.settings = {
-    max-jobs = 5;
-    cores = 3;
+    max-jobs = 1;
+    cores = 7;
   };
 
   # amd_pstate reports a 2.385 GHz floor in scaling_min_freq on this APU (the

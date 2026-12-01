@@ -26,10 +26,10 @@
 #   --user NAME         primary user (default: same as --host)
 #   --hostname NAME     networking.hostName (default: same as --host)
 #   --password PW       primary user's password (otherwise prompted)
-#   --jobs N            derivations built at the same time (default: half the
-#                       CPUs, capped so each one has ~3 GiB of RAM)
-#   --cores N           compiler jobs inside each derivation (default: enough
-#                       to keep every CPU busy)
+#   --jobs N            derivations built at the same time (default: 1 — more
+#                       than one at a time is what OOM-kills this build)
+#   --cores N           compiler jobs inside each derivation (default: as many
+#                       as the RAM holds, up to one per CPU)
 #   --swap SIZE         swapfile size (default: 16G, 8G, or 4G by disk size)
 #   --flake-dir DIR     checkout to install (default: /etc/nixos-flake)
 #   --mount-point DIR   where the target is mounted while installing (/mnt)
@@ -105,6 +105,10 @@ on_error() {
      && mkdir -p "$MNT/var/log" 2>/dev/null \
      && cp -f "$LOG" "$MNT/var/log/ryoku-install.log" 2>/dev/null; then
     printf '  kept on : %s\n' "$MNT/var/log/ryoku-install.log" >&2
+  fi
+  if dmesg 2>/dev/null | grep -qE 'Out of memory: Killed process|oom-kill:'; then
+    printf '  The kernel log shows an out-of-memory kill: the build ran out of RAM.\n' >&2
+    printf '  Rerun with fewer compiler threads: --jobs 1 --cores 2.\n' >&2
   fi
   printf '  The disk may be partially installed. Rerunning this installer\n' >&2
   printf '  repartitions it and starts over.\n' >&2
@@ -609,8 +613,9 @@ write_profiles() {
   # The build parallelism this install used, kept for the installed system:
   # without it a later `nixos-rebuild` falls back to NixOS' default of one
   # build per CPU with every core inside each (a 12-core box starts 144
-  # compilers). modules/build-limits.nix is only the fallback for a host that
-  # sets nothing.
+  # compilers, which is both slower and an OOM). One build, wide inside, is
+  # the setting that survives a small machine. modules/build-limits.nix is
+  # only the fallback for a host that sets nothing.
   insert_attr "$host_file" "  nix.settings = { max-jobs = $JOBS; cores = $CORES; };"
 
   # The account's password. A hash (not the plaintext) goes into the profile,
@@ -662,37 +667,59 @@ ensure_boot_entry() {
   fi
 }
 
-# How hard to build. The first install is CPU-bound for hours, so the point is
-# to keep every core busy without exhausting RAM: roughly two compiler threads
-# per concurrent derivation, and one derivation per 3 GiB (Quickshell/Qt is the
-# memory peak). A machine with nothing else running gets all of itself; on a
-# low-RAM box this backs off to fewer, wider builds instead of an OOM kill.
+# How hard to build. Memory, not CPU, is the limit here, and it is the thing
+# that has actually killed installs on this image: `max-jobs > 1` runs several
+# derivations at once, each one a whole toolchain's worth of compiler RAM, and
+# the kernel's OOM killer takes the biggest process it finds — the build, and
+# with it the console, which lands the user back at a root prompt mid-install.
+# (The old note in hosts/_generic.nix said the same: "building many derivations
+# at once is what triggered the OOM".) So: exactly one derivation at a time,
+# and the speed bought inside it instead, with as many compiler threads as the
+  # RAM holds (~2 GiB per thread, which is the peak of a compile-heavy
+  # derivation; zram and the target's swapfile cover the rest). A 12-core /
+  # 15 GiB machine gets 1 x 7 rather than 1 x 2 — still none of the 12 x 12
+  # process storm NixOS' own default would start.
 detect_build_limits() {
-  local ncpu ram_gib ram_cap
+  local ncpu ram_gib
   ncpu=$(nproc 2>/dev/null || echo 1)
   [ "$ncpu" -ge 1 ] 2>/dev/null || ncpu=1
   ram_gib=$(( $(awk '/^MemTotal:/{print $2}' /proc/meminfo 2>/dev/null || echo 0) / 1048576 ))
-  if [ -z "$JOBS" ]; then
-    JOBS=$(( (ncpu + 1) / 2 ))
-    ram_cap=$(( ram_gib / 3 ))
-    [ "$ram_cap" -lt 1 ] && ram_cap=1
-    [ "$JOBS" -gt "$ram_cap" ] && JOBS=$ram_cap
-  fi
+  if [ -z "$JOBS" ]; then JOBS=1; fi
   [ "$JOBS" -ge 1 ] 2>/dev/null || die "--jobs must be a number >= 1."
   if [ -z "$CORES" ]; then
-    CORES=$(( (ncpu + JOBS - 1) / JOBS ))
+    CORES=$(( ram_gib / 2 ))
+    [ "$CORES" -lt 2 ] && CORES=2
     [ "$CORES" -gt "$ncpu" ] && CORES=$ncpu
   fi
   [ "$CORES" -ge 1 ] 2>/dev/null || die "--cores must be a number >= 1."
   info "Building with max-jobs=$JOBS cores=$CORES (${ncpu} CPUs, ${ram_gib} GiB RAM)."
-  [ $(( JOBS * CORES )) -lt $(( (ncpu * 9 + 9) / 10 )) ] && \
-    warn "that leaves CPU idle; raise it with --jobs $(( (ncpu + 1) / 2 )) --cores 2."
+  if [ "$JOBS" -gt 1 ]; then
+    warn "max-jobs=$JOBS builds that many derivations at once; more than one is what has OOM-killed installs on this image. --jobs 1 --cores $CORES is the setting that finishes."
+  fi
+  if [ $(( JOBS * CORES )) -gt "$ncpu" ]; then
+    warn "$(( JOBS * CORES )) compiler threads on ${ncpu} CPUs; they will time-share."
+  fi
 }
 
 install_system() {
   section "Evaluating $HOST"
   nix eval --raw "$WORK#nixosConfigurations.$HOST.config.system.build.toplevel.drvPath" >/dev/null \
     || die "the generated configuration does not evaluate; nothing was built (the disk is already formatted: rerun or fix by hand)."
+
+  # The build's compilers are what the OOM killer takes, and this machine may
+  # not have much RAM. The target's swapfile was created while partitioning, so
+  # let the live system swap into it for the duration instead of losing the
+  # install (and the console with it) halfway through.
+  local swapped=0
+  if [ -f "$MNT/swap/swapfile" ] \
+     && ! swapon --show=NAME --noheadings 2>/dev/null | grep -qxF "$MNT/swap/swapfile"; then
+    if swapon "$MNT/swap/swapfile" 2>/dev/null; then
+      swapped=1
+      info "Swapping into $MNT/swap/swapfile while the build runs."
+    else
+      warn "could not enable $MNT/swap/swapfile as swap; continuing without it."
+    fi
+  fi
 
   section "Installing (this fetches the flake inputs and builds the system)"
   echo "This is the long step: it needs network access, and a first Ryoku build"
@@ -709,6 +736,11 @@ install_system() {
    nixos-install --root $MNT --flake $WORK#$HOST --no-root-passwd --no-channel-copy \\
      --option max-jobs $JOBS --option cores $CORES"
     fi
+  fi
+
+  if [ "$swapped" -eq 1 ]; then
+    swapoff "$MNT/swap/swapfile" 2>/dev/null \
+      || warn "could not disable the install-time swap; it is gone at reboot."
   fi
 
   # Even a successful nixos-install can end with limine installed but no

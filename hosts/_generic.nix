@@ -141,12 +141,13 @@
   # Build resources
   # ---------------------------------------------------------------------
   # scripts/install-to-disk.sh and scripts/setup.sh write this machine's own
-  # numbers here: half the CPUs as concurrent builds, capped at one build per
-  # 3 GiB of RAM (Ryoku's Quickshell/Qt compile is the memory peak), and the
-  # rest of the CPUs as compiler threads inside each build. A host that sets
-  # nothing gets modules/build-limits.nix's default (one build per CPU, one
-  # compiler thread each). Pin it by hand like this:
-  #   nix.settings = { max-jobs = 2; cores = 8; };
+  # numbers here: one derivation at a time, and as many compiler threads inside
+  # it as the RAM holds (~2 GiB each, up to one per CPU). Never several
+  # derivations at once — that runs several toolchains' compilers side by side
+  # and is what gets a Ryoku build OOM-killed, which is how an install ends up
+  # dumping you back at a root prompt. A host that sets nothing gets
+  # modules/build-limits.nix' small 1 × 2 fallback. Pin it by hand like this:
+  #   nix.settings = { max-jobs = 1; cores = 7; };
 
   # No btrfs @swap subvolume on a fresh disk until you create one
   # (see hosts/_generic-hardware.nix header). setup.sh offers to create
