@@ -53,7 +53,10 @@ if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
   C_GREEN=$'\033[32m'; C_YELLOW=$'\033[33m'; C_RED=$'\033[31m'
 fi
 
-info() { printf '%s==>%s %s\n' "$C_GREEN" "$C_RESET" "$*"; }
+# Progress goes to stderr: probe_root/describe_root return their answer on
+# stdout and are read with $( ), so anything informational written there ends up
+# spliced into the caller's value.
+info() { printf '%s==>%s %s\n' "$C_GREEN" "$C_RESET" "$*" >&2; }
 warn() { printf '%swarning:%s %s\n' "$C_YELLOW" "$C_RESET" "$*" >&2; }
 die() { printf '%serror:%s %s\n' "$C_RED" "$C_RESET" "$*" >&2; exit 1; }
 section() { printf '\n%s%s==> %s%s\n' "$C_CYAN" "$C_BOLD" "$*" "$C_RESET"; }
@@ -112,6 +115,48 @@ require_root() {
 disk_of() { lsblk -nro PKNAME "$1" 2>/dev/null | head -1; }
 partnum_of() { lsblk -nro PARTN "$1" 2>/dev/null | head -1; }
 
+# Resolve a path inside the mounted target the way the *target* would, not the
+# way this machine would. NixOS profiles are absolute links
+# (/nix/var/nix/profiles/system-1-link -> /nix/store/...-nixos-system-...), so
+# asking the live system about them answers for the live store: on a real
+# install the target's store paths exist only on the target, and every check
+# here used to fail with "no installed NixOS found". Prints a path relative to
+# the mount, or fails when the link chain is broken.
+target_realpath() {
+  local mnt="$1" p="$2" link hops=0
+  p="${p#"$mnt"}"
+  while [ "$hops" -lt 8 ]; do
+    if [ ! -L "$mnt$p" ]; then
+      printf '%s\n' "$p"
+      return 0
+    fi
+    link=$(readlink "$mnt$p") || return 1
+    case "$link" in
+      /*) p="$link" ;;
+      *) p="$(dirname "$p")/$link" ;;
+    esac
+    hops=$((hops + 1))
+  done
+  return 1
+}
+
+# boot.json of the target's current generation, as a path usable on this
+# machine ($MNT + the resolved relative path).
+target_boot_json() {
+  local mnt="$1" sys
+  sys=$(target_realpath "$mnt" /nix/var/nix/profiles/system) || return 1
+  printf '%s%s/boot.json\n' "$mnt" "$sys"
+}
+
+# The block device behind an existing mount point. btrfs reports the source as
+# "/dev/sda2[/@]", so drop the subvolume suffix; the caller resolves symlinks.
+mount_source() {
+  local src
+  src=$(findmnt -no SOURCE --target "$1" 2>/dev/null | head -n1) || return 1
+  [ -n "$src" ] || return 1
+  printf '%s\n' "${src%%\[*}"
+}
+
 # Disks that host something currently mounted: the live medium itself and
 # anything the user has open. Installing/repairing them is never intended.
 live_disks() {
@@ -131,11 +176,14 @@ probe_root() {
     [ -n "$sub" ] && tried="${dev} (subvol=$sub)"
     mkdir -p "$MNT"
     if mount -o ro${sub:+,subvol=$sub} "$dev" "$MNT" 2>/dev/null; then
-      if [ -f "$MNT/nix/var/nix/profiles/system/boot.json" ]; then
+      mount_target_nix
+      if [ -f "$(target_boot_json "$MNT" 2>/dev/null)" ]; then
         echo "$sub"
+        unmount_target_nix
         umount "$MNT"
         return 0
       fi
+      unmount_target_nix
       umount "$MNT"
     fi
   done
@@ -244,10 +292,14 @@ fstab_file() {
   return 1
 }
 
-esp_from_fstab() {
-  local spec fstab
-  fstab=$(fstab_file "$1") || return 1
-  spec=$(awk '$2=="/boot"{print $1; exit}' "$fstab")
+# Device (and options) for a mount point in the target's own fstab. The same
+# fstab that names the ESP names /nix, which is a separate btrfs subvolume in
+# the installer's layout: without it the store, the profile and the kernel are
+# not visible at all.
+fstab_device() {
+  local mnt="$1" mp="$2" spec fstab
+  fstab=$(fstab_file "$mnt") || return 1
+  spec=$(awk -v mp="$mp" '$2 == mp { print $1; exit }' "$fstab")
   [ -n "$spec" ] || return 1
   case "$spec" in
     UUID=*) spec=$(blkid -U "${spec#UUID=}") || return 1 ;;
@@ -260,11 +312,58 @@ esp_from_fstab() {
   readlink -f "$spec"
 }
 
+fstab_options() {
+  local fstab
+  fstab=$(fstab_file "$1") || return 1
+  awk -v mp="$2" '$2 == mp { print $4; exit }' "$fstab"
+}
+
+esp_from_fstab() { fstab_device "$1" /boot; }
+
+NIX_MOUNTED=0
+
+# Mount the target's /nix when it lives on its own subvolume. Nothing in an
+# installed system can be read without it, and a plain `mount subvol=@` does
+# not include it.
+mount_target_nix() {
+  local dev opts
+  mountpoint -q "$MNT/nix" 2>/dev/null && return 0
+  [ -d "$MNT/nix" ] || return 0
+  dev=$(fstab_device "$MNT" /nix 2>/dev/null || true)
+  opts=$(fstab_options "$MNT" /nix 2>/dev/null || true)
+  [ -n "$dev" ] && [ -b "$dev" ] || return 0
+  mount -o "ro${opts:+,$opts}" "$dev" "$MNT/nix" 2>/dev/null \
+    || mount -o "${opts:-defaults}" "$dev" "$MNT/nix" 2>/dev/null \
+    || return 0
+  NIX_MOUNTED=1
+  info "mounted the target's /nix: $dev"
+}
+
+unmount_target_nix() {
+  [ "$NIX_MOUNTED" = 1 ] || return 0
+  umount "$MNT/nix" 2>/dev/null || true
+  NIX_MOUNTED=0
+}
+
 choose_boot() {
   local esp disk vfats
   if [ -n "$BOOT_DEV" ]; then
     [ -b "$BOOT_DEV" ] || die "$BOOT_DEV is not a block device."
     return 0
+  fi
+
+  # The installer calls this with the ESP already mounted (--boot-mount), so ask
+  # the kernel which device backs that mount instead of reading the target's
+  # fstab: a freshly installed system has no /etc/fstab at all, because NixOS
+  # writes it during activation at first boot, not during nixos-install.
+  if [ -n "$BOOT_MOUNT" ] && mountpoint -q "$BOOT_MOUNT" 2>/dev/null; then
+    esp=$(mount_source "$BOOT_MOUNT" || true)
+    [ -n "$esp" ] && esp=$(readlink -f "$esp")
+    if [ -n "$esp" ] && [ -b "$esp" ]; then
+      BOOT_DEV="$esp"
+      info "EFI system partition from the mounted $BOOT_MOUNT: $BOOT_DEV"
+      return 0
+    fi
   fi
 
   esp=$(esp_from_fstab "$MNT" || true)
@@ -297,6 +396,7 @@ choose_boot() {
 cleanup() {
   local status=$?
   if [ -z "$BOOT_MOUNT" ] && mountpoint -q "$BOOTMNT" 2>/dev/null; then umount "$BOOTMNT" || true; fi
+  unmount_target_nix
   if [ -z "$ROOT_MOUNT" ] && mountpoint -q "$MNT" 2>/dev/null; then umount "$MNT" || true; fi
   return $status
 }
@@ -339,9 +439,12 @@ write_limine() {
   # Nix store on the root.
   local system spec kernel initrd init label cmdline
   local -a params=()
-  system=$(readlink -f "$MNT/nix/var/nix/profiles/system")
-  [ -f "$system/boot.json" ] || die "installed system has no boot.json; cannot build a rescue entry."
-  spec="$system/boot.json"
+  # Relative to the mount: the profile is an absolute /nix/store/... link that
+  # only means something inside the installed system.
+  system=$(target_realpath "$MNT" /nix/var/nix/profiles/system) \
+    || die "could not resolve the installed system profile."
+  [ -f "$MNT$system/boot.json" ] || die "installed system has no boot.json; cannot build a rescue entry."
+  spec="$MNT$system/boot.json"
   kernel=$(jq -r '."org.nixos.bootspec.v1".kernel' "$spec")
   initrd=$(jq -r '."org.nixos.bootspec.v1".initrd // empty' "$spec")
   init=$(jq -r '."org.nixos.bootspec.v1".init' "$spec")
@@ -402,6 +505,15 @@ add_efi_entry() {
   [ -n "$DISK_DEV" ] && disk="$DISK_DEV"
   command -v efibootmgr >/dev/null 2>&1 || { warn "efibootmgr not available; the fallback loader still boots without an entry."; return 0; }
 
+  # limine's own installer adds a "Limine" entry when
+  # boot.loader.efi.canTouchEfiVariables is on, and that entry follows rebuilds.
+  # This script's entry points at the copy of the menu written below, which does
+  # not, so never put a second entry in front of it.
+  if efibootmgr -v 2>/dev/null | grep -qi 'efi\\limine\\BOOTX64.EFI'; then
+    info "the firmware already has limine's entry; leaving the boot order alone"
+    return 0
+  fi
+
   # Replace an entry this script created earlier instead of piling up.
   for existing in $(efibootmgr 2>/dev/null | awk '/^Boot[0-9A-Fa-f]{4}\*? /{print $1}' | sed 's/^Boot//'); do
     if efibootmgr -v -b "$existing" 2>/dev/null | grep -qi 'Ryoku rescue'; then
@@ -427,8 +539,14 @@ main() {
   echo "Nothing on the installed root is changed and nothing is rebuilt."
 
   if [ -n "$ROOT_MOUNT" ]; then
-    [ -d "$ROOT_MOUNT/nix/var/nix/profiles/system" ] || die "$ROOT_MOUNT is not an installed root."
+    [ -f "$(target_boot_json "$ROOT_MOUNT" 2>/dev/null)" ] \
+      || die "$ROOT_MOUNT is not an installed root (no boot.json in its current generation)."
     MNT="$ROOT_MOUNT"
+    # Reported in the summary and used to check the ESP is on the same disk.
+    if [ -z "$ROOT_DEV" ]; then
+      ROOT_DEV=$(mount_source "$MNT" || true)
+      [ -n "$ROOT_DEV" ] && ROOT_DEV=$(readlink -f "$ROOT_DEV")
+    fi
   else
     choose_root
     [ "$LIST_ONLY" -eq 1 ] && exit 0
@@ -436,6 +554,9 @@ main() {
     mount -o ro${ROOT_SUBVOL:+,subvol=$ROOT_SUBVOL} "$ROOT_DEV" "$MNT" 2>/dev/null \
       || mount -o rw${ROOT_SUBVOL:+,subvol=$ROOT_SUBVOL} "$ROOT_DEV" "$MNT"
   fi
+
+  # /nix on its own subvolume; the installer's layout always does this.
+  mount_target_nix
 
   choose_boot
   if [ -n "$BOOT_MOUNT" ]; then

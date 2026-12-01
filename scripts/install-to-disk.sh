@@ -39,6 +39,9 @@
 #                       is already on a disk (scripts/repair-boot.sh)
 #   --help, -h          this text
 set -euo pipefail
+# errtrace: the ERR trap below must fire for a failure inside a function
+# (partition_and_mount, install_system, ...), not only at top level.
+set -E
 
 MNT=/mnt
 WORK=/tmp/ryoku-install-flake
@@ -62,10 +65,46 @@ else
   C_RESET=''; C_BOLD=''; C_DIM=''; C_CYAN=''; C_GREEN=''; C_YELLOW=''; C_RED=''
 fi
 
+# Every run is kept in a file. When a step fails the console has usually
+# scrolled away (or the stick is rebooted), and the reason is the only thing
+# that can turn "it just fails" into something fixable.
+STAGE=startup
+LOG=/tmp/ryoku-install.log
+if ! : > "$LOG" 2>/dev/null; then
+  # A log left behind by an earlier run (or another user) must not cost us the
+  # log of this one.
+  LOG="/tmp/ryoku-install.$$.log"
+  : > "$LOG" 2>/dev/null || LOG=/dev/null
+fi
+exec > >(tee -a "$LOG") 2>&1
+
 info() { printf '%s==>%s %s\n' "$C_GREEN" "$C_RESET" "$*"; }
 warn() { printf '%swarning:%s %s\n' "$C_YELLOW" "$C_RESET" "$*" >&2; }
-die() { printf '%serror:%s %s\n' "$C_RED" "$C_RESET" "$*" >&2; exit 1; }
-section() { printf '\n%s%s==> %s%s\n' "$C_CYAN" "$C_BOLD" "$*" "$C_RESET"; }
+die() {
+  printf '%serror:%s %s\n' "$C_RED" "$C_RESET" "$*" >&2
+  [ "$LOG" != /dev/null ] && printf '  log     : %s\n' "$LOG" >&2
+  exit 1
+}
+section() { STAGE="$*"; printf '\n%s%s==> %s%s\n' "$C_CYAN" "$C_BOLD" "$*" "$C_RESET"; }
+
+# `set -e` alone stops on the first failing command and says nothing about
+# which step it was, leaving the user at a bare root prompt.
+on_error() {
+  local rc=$?
+  printf '\n%serror:%s the install stopped during "%s" (exit %s).\n' \
+    "$C_RED" "$C_RESET" "$STAGE" "$rc" >&2
+  printf '  The cause is the last error printed above this line.\n' >&2
+  [ "$LOG" != /dev/null ] && printf '  log     : %s\n' "$LOG" >&2
+  if mountpoint -q "$MNT" 2>/dev/null \
+     && mkdir -p "$MNT/var/log" 2>/dev/null \
+     && cp -f "$LOG" "$MNT/var/log/ryoku-install.log" 2>/dev/null; then
+    printf '  kept on : %s\n' "$MNT/var/log/ryoku-install.log" >&2
+  fi
+  printf '  The disk may be partially installed. Rerunning this installer\n' >&2
+  printf '  repartitions it and starts over.\n' >&2
+  exit "$rc"
+}
+trap on_error ERR
 
 usage() { sed -n '2,/^set -euo/{/^set -euo/d;p}' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 
@@ -443,6 +482,16 @@ partition_and_mount() {
   chmod 600 "$MNT/swap/swapfile"
   info "Created $SWAP_SIZE /swap/swapfile (zram swap is on as well)."
 
+  # nixos-install builds the target's *own* store, and this flake's system
+  # closure is about 33 GiB for a fresh profile (measured). On a smaller disk
+  # the build dies hours in with ENOSPC, which looks like a random failure.
+  local avail
+  avail=$(df -B1 --output=avail "$MNT" 2>/dev/null | tail -n1 || true)
+  if [ -n "$avail" ] && [ "$avail" -lt $((30 * 1024 * 1024 * 1024)) ]; then
+    warn "only $((avail / 1073741824)) GiB free after formatting, but the system that gets built here needs about 33 GiB."
+    ask_yn "Install anyway?" n || die "aborted before installing anything."
+  fi
+
   findmnt -Rno TARGET "$MNT"
   df -h "$MNT" | tail -n1
 }
@@ -564,14 +613,22 @@ write_profiles() {
 # nothing boots. Put limine at the path firmware falls back to
 # (EFI/BOOT/BOOTX64.EFI) so the disk boots regardless.
 ensure_boot_entry() {
-  local reason="${1:-after install}"
+  local reason="${1:-after install}" esp
+  local -a args
   if [ -f "$MNT/boot/EFI/BOOT/BOOTX64.EFI" ]; then
     info "Boot loader present: /boot/EFI/BOOT/BOOTX64.EFI ($reason)."
     return 0
   fi
-  warn "no firmware boot path on the ESP ($reason); installing the fallback loader."
+  warn "no boot path firmware finds on its own ($reason); installing the fallback loader."
+  # Hand over the device backing $MNT/boot. A target that has not booted yet
+  # has no /etc/fstab (NixOS writes it during activation at first boot, not
+  # during nixos-install), so repair-boot cannot read the ESP out of it.
+  esp=$(findmnt -no SOURCE --target "$MNT/boot" 2>/dev/null | head -n1 || true)
+  [ -n "$esp" ] && esp=$(readlink -f "${esp%%\[*}")
+  [ -n "$esp" ] && args+=(--boot "$esp")
+  [ -n "$DEVICE" ] && args+=(--device "$DEVICE")
   if /etc/ryoku-installer/repair-boot.sh \
-       --root-mount "$MNT" --boot-mount "$MNT/boot" --device "$DEVICE" --yes; then
+       --root-mount "$MNT" --boot-mount "$MNT/boot" "${args[@]}" --yes; then
     info "Boot loader installed at /boot/EFI/BOOT/BOOTX64.EFI."
   else
     warn "could not install a fallback loader; the disk may not boot."
@@ -593,7 +650,10 @@ install_system() {
       warn "nixos-install failed after the system was built (see the output above)."
       warn "The system is installed; making the disk bootable before carrying on."
     else
-      die "nixos-install failed before a system was installed (see the output above)."
+      warn "nixos-install failed before a system was installed (see the error above)."
+      df -h "$MNT" 2>/dev/null | sed 's/^/  /' >&2 || true
+      die "nothing is bootable yet. The disk is formatted and mounted at $MNT, so once the cause above is fixed you can retry the build without repartitioning:
+   nixos-install --root $MNT --flake $WORK#$HOST --no-root-passwd --no-channel-copy"
     fi
   fi
 

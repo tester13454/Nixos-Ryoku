@@ -105,8 +105,12 @@ expect it.
   "install anyway" (or pass `--force`), so the worst case is a refused
   install rather than a wiped disk with nothing on it. tty2 is a root shell if
   you would rather run `nmtui` there.
-- **RAM.** `nixos-install` builds into the live store, which is RAM-backed;
-  zram is enabled to soften that. 8 GiB is workable, 16 GiB comfortable.
+- **Disk space and RAM.** `nixos-install` builds the system into the
+  *target's* own store, on the disk being installed, so the build does not
+  have to fit in RAM; the live store only holds the checkout and the flake
+  inputs. A fresh profile's closure is about 33 GiB, which is checked after
+  formatting (the installer warns, and asks, on a smaller disk). zram keeps an
+  8 GiB machine comfortable.
 
 ### Non-interactive use
 
@@ -151,6 +155,12 @@ mode, choose **2) Repair the boot of an existing install**, and pick the disk.
   instead: kernel and initrd copied onto the ESP plus a generated config, using
   limine from the live image.
 
+The repair reads the ESP's device from the mounted `/boot` and the installed
+system from the target's own store, so it works on a system that was installed
+minutes ago and has never booted — that is exactly the state in which the
+fstab- and store-based lookups used to fail with "no installed NixOS found".
+`/nix`, a separate subvolume in this layout, is mounted for it.
+
 Nothing on the installed root is modified, nothing is rebuilt, and no data is
 touched. It is also callable from a shell on a running system:
 
@@ -159,6 +169,12 @@ touched. It is also callable from a shell on a running system:
 
 Once the installed system boots, reinstall the real boot menu the normal way
 (`sudo nixos-rebuild boot --flake ~/nixos`), which also writes the NVRAM entry.
+
+If instead the build itself stopped (no system on the disk at all), the
+installer prints the failure's log path, `df -h` of the target, and the exact
+`nixos-install --root /mnt --flake …` line that resumes the build without
+repartitioning. Every run is also written to `/tmp/ryoku-install.log`, and to
+`/var/log/ryoku-install.log` on the target once it is mounted.
 
 ## What it does not do
 
