@@ -52,6 +52,10 @@
   # it created here; without the line, parts/hosts.nix falls back to this
   # file's name. Uncomment and point elsewhere to rebuild a different attr.
   # programs.nixified.flakeAttr = "<host>";
+  # GPU vendor selects the vendor userspace stack. "amd" is mesa-only (the
+  # common case); "intel" adds the iHD VA-API driver + oneVPL runtime, without
+  # which hardware video decode/encode falls back to the CPU.
+  myHost.gpuVendor = "amd";
 
   # ---------------------------------------------------------------------
   # Feature toggles (modules/features.nix)

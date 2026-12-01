@@ -108,7 +108,9 @@ Edit `hosts/<name>.nix`:
 
 - `networking.hostName` — the machine's hostname
 - `ryoku.host.username` — the primary user; home defaults to `/home/<username>`
-- `myHost.cpuVendor` — `"amd"` or `"intel"`
+- `myHost.cpuVendor` — `"amd"` or `"intel"` (microcode + the kvm module)
+- `myHost.gpuVendor` — `"amd"` (mesa only) or `"intel"` (adds the iHD VA-API
+  driver and the oneVPL runtime, needed for hardware video decode/encode)
 - `my.features.*` — every toggle is already present; flip what you want
 - `myPlatform.corsOrigins` — leave `[]` until tailscale gives you a MagicDNS name
 - `swapDevices = lib.mkForce [ ];` — delete the line once `/swap/swapfile` exists
@@ -253,6 +255,93 @@ A LAN client that arrives after an idle period waits for the model to
 load (~74s measured) rather than getting a refused connection. Check
 what is resident with `cat /sys/class/drm/card1/device/mem_info_vram_used`
 and what the models are doing with `ollama ps`.
+
+## The live desktop medium (`hosts/live.nix`)
+
+`hosts/live.nix` is a bootable Ryoku desktop, not an installer: a squashfs
+root with a tmpfs overlay, the `live` user auto-logged into the desktop session
+(Ryoku's niri session) with home-manager already applied, no password, no disk
+writes.
+
+```
+nix build .#nixosConfigurations.live.config.system.build.isoImage
+# → result/iso/ryoku-live-*.iso
+sudo dd if=result/iso/ryoku-live-*.iso of=/dev/sdX bs=4M status=progress conv=fsync
+```
+
+It is deliberately a *separate machine* rather than `.#nixos` aimed at an ISO
+builder. A live medium has no disk UUIDs, no `/swap/swapfile`, no EFI
+variables worth writing, no `/etc/secrets` and no `/var/lib/ryoku`, so
+`hosts/live.nix` forces those installed-system defaults off; what remains is
+the real desktop (`configuration.nix` + `ryoku.nix` + `home.nix`). Everything
+comes from the binary cache — nothing under `modules/` is compiled for the
+image itself.
+
+The image is large (a Ryoku closure is several GiB) because it carries the
+Quickshell/Qt stack the installed system compiles. If the goal is a *faster
+install* rather than a portable desktop, `nixos-anywhere --flake .#<host>
+root@machine` pushes the config over SSH from a rescue system and needs no ISO
+at all.
+
+## Repairing a machine installed from an older revision
+
+An install made before the portability fixes has no terminal in the system
+profile, so the desktop comes up and no launcher entry opens a shell. Nothing
+needs reinstalling — three steps.
+
+**1. Get a shell.** The compositor is healthy; only the terminal is missing, and
+systemd already runs text consoles behind it:
+
+```sh
+# Ctrl+Alt+F3 (F2–F6 also give a getty; F1 is the graphical session)
+# log in with your normal user and password, then Ctrl+Alt+F1 to go back
+```
+
+If `my.persistentShell.enable` was on, `ssh <host>.local` from another machine
+reaches the same account. Exploration is not blocked by the missing terminal.
+
+**2. Update the checkout and rebuild.**
+
+```sh
+cd ~/nixos
+git fetch --all
+git switch fix/portability-intel-preflight-terminal   # or main once merged
+git pull
+sudo nixos-rebuild switch --flake ~/nixos#nixos
+```
+
+The `switch` is the only privileged step. It puts `ghostty` and `tmux` in the
+system profile immediately; home-manager's activation in the same run writes the
+tmux config. An Intel machine also picks up its microcode, `kvm-intel` and the
+IHD/oneVPL stack on that switch (`myHost.gpuVendor = "intel"`).
+
+**3. If the build fails with a hash or store error, check the store first.**
+A mismatched store path is not a flake bug, and editing this repository cannot
+fix it:
+
+```sh
+nix-store --verify-path /nix/store/<path>    # one path, unprivileged
+sudo nix-store --verify --check-contents     # full audit (slow, read-only)
+sudo nix store repair /nix/store/<path>      # re-substitute or rebuild it
+```
+
+Two mechanisms produce that error class, both environmental:
+
+- a fixed-output fetch that came back truncated — GitHub rate-limits and proxy
+error pages deliver a well-formed but wrong body, and the hash check catches it;
+  `nix store repair` fetches it again;
+- an interrupted first build. The Ryoku/Quickshell closure is multi-GB at
+  `max-jobs = 1`, so a killed build or a full disk leaves a partially written
+  path.
+
+`nix.settings.auto-optimise-store = true` (`configuration.nix`) hardlinks
+identical files across store paths, so one corrupted file reports as a hash
+mismatch in several unrelated paths at once. That is expected, and
+`--verify --check-contents --repair` is the entire fix.
+
+The AI repair agent (`docs/REPAIR.md`) is independent of all this: `nixified`
+only *offers* it after a failed switch and returns early when `nix-repair` is
+not installed (`pkgs/nixified/default.nix`), so no build path requires it.
 
 ## What is intentionally NOT portable
 

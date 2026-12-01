@@ -109,16 +109,23 @@
           exit 1
         fi
       fi
-      unzip -o -d "$staging/extracted" "$staging/lang.zip"
-      # Archives unpack to <lang>/{1,2,3}grams at the top level; the
-      # staging check catches any upstream layout change before install.
-      if ! ls -d "$staging/extracted/$lang"/*grams >/dev/null 2>&1; then
-        echo "preflight/ngrams: archive for $lang did not unpack to $lang/*grams — layout change? nothing installed" >&2
+      unzip -o -q -d "$staging/extracted" "$staging/lang.zip"
+      # LanguageTool reads <languageModel>/<lang>/{1,2,3}grams, but the
+      # upstream zips do not all nest the same way: <lang>/*grams,
+      # <ngrams-lang-DATE>/<lang>/*grams and <ngrams-lang-DATE>/*grams all
+      # occur. Find the *grams directory wherever it landed instead of
+      # assuming one layout — assuming <lang>/*grams is what made this unit
+      # exit 1 without installing anything on a fresh machine (on the
+      # operator machine the data was already on disk, so it never showed).
+      grams_dir="$(find "$staging/extracted" -maxdepth 3 -type d -name '*grams' -print -quit)"
+      if [ -z "$grams_dir" ]; then
+        echo "preflight/ngrams: archive for $lang contains no *grams directory — layout change? nothing installed" >&2
         exit 1
       fi
       rm -rf "$dir"
-      # Same-filesystem rename: the install step is atomic.
-      mv "$staging/extracted/$lang" "$dir"
+      # Same-filesystem rename: the install step is atomic. The parent of the
+      # *grams directories is the language directory LanguageTool expects.
+      mv "$(dirname "$grams_dir")" "$dir"
       touch "$dir/.preflight-complete"
       rm -rf "$staging"
       echo "preflight/ngrams: $lang installed"
@@ -370,12 +377,18 @@ in {
         # without a restart.
         after = [ "network-online.target" ];
         wants = [ "network-online.target" ];
-        path = [ pkgs.curl pkgs.unzip pkgs.coreutils ];
+        # findutils: the archive layout is discovered with `find` (see
+        # fetch_lang) — without it the unit dies on a bare command-not-found.
+        path = [ pkgs.curl pkgs.unzip pkgs.coreutils pkgs.findutils ];
         serviceConfig = {
           Type = "oneshot";
           RemainAfterExit = true;
           ExecStart = "${ngramFetch}";
           TimeoutStartSec = "4h";
+          # A failed multi-GB transfer used to leave the unit dead until the
+          # next boot; retry it on a slow link instead.
+          Restart = "on-failure";
+          RestartSec = "5min";
         };
       };
     })
@@ -401,13 +414,42 @@ in {
       systemd.services.preflight-waydroid-images = {
         description = "Preflight: headless waydroid init (skip-if-complete)";
         wantedBy = [ "multi-user.target" ];
-        after = [ "network-online.target" "waydroid-container.service" ];
+        # Images must exist BEFORE the container comes up: waydroid-container
+        # has no retry of its own, so an init that ran after it left the
+        # session dead until a manual restart. (init -f also refuses while the
+        # container is running, which is why this cannot just run alongside.)
+        before = [ "waydroid-container.service" ];
+        after = [ "network-online.target" ];
         wants = [ "network-online.target" ];
+        # `waydroid init` is a Python program that shells out to curl, tar,
+        # unzip, sed and friends by name. Under systemd's minimal PATH none of
+        # them resolve, so on a fresh machine it died with a
+        # command-not-found/FileNotFoundError before downloading anything.
+        path = with pkgs; [
+          curl
+          unzip
+          gnutar
+          gzip
+          xz
+          bzip2
+          coreutils
+          gnused
+          gawk
+          findutils
+        ];
+        unitConfig = {
+          # Retry a failed OTA download instead of leaving the unit failed
+          # until the next boot.
+          StartLimitIntervalSec = "1h";
+          StartLimitBurst = 6;
+        };
         serviceConfig = {
           Type = "oneshot";
           RemainAfterExit = true;
           ExecStart = "${waydroidFetch}";
           TimeoutStartSec = "1h";
+          Restart = "on-failure";
+          RestartSec = "2min";
         };
       };
     })
