@@ -32,8 +32,11 @@
             # the installer copies it before editing.
             environment.etc."nixos-flake".source = lib.cleanSource ../.;
 
-            # The guided installer the tty1 shell execs into.
+            # The guided installer the tty1 shell execs into, and the boot repair
+            # it hands over to when an install finished building but the disk
+            # still has no boot entry.
             environment.etc."ryoku-installer/install.sh".source = ../scripts/install-to-disk.sh;
+            environment.etc."ryoku-installer/repair-boot.sh".source = ../scripts/repair-boot.sh;
 
             # Partitioning, formatting, and the inspection commands the
             # installer prints. nixos-install/nixos-enter come with the
@@ -54,6 +57,15 @@
               wpa_supplicant
               iw
               curl
+              # Boot repair: limine is the loader the installed system uses
+              # (configuration.nix), so the image needs it to write a fallback
+              # EFI/BOOT/BOOTX64.EFI when the install's own limine step failed.
+              # efibootmgr comes with the installer profile, but the repair
+              # relies on it too, so pin it. jq reads the installed system's
+              # boot.json (kernel, initrd, kernel params).
+              jq
+              limine
+              efibootmgr
             ];
 
             # Wi-Fi association on the live medium. The installer profile

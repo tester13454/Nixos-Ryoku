@@ -35,6 +35,8 @@
 #                       network preflight that refuses to wipe a disk offline
 #   --skip-install      partition, format, mount and write the profiles, then
 #                       stop (leaves the target mounted at /mnt)
+#   --repair            do not install: repair the boot loader of a system that
+#                       is already on a disk (scripts/repair-boot.sh)
 #   --help, -h          this text
 set -euo pipefail
 
@@ -51,6 +53,7 @@ SWAP_SIZE=""
 ASSUME_YES=0
 FORCE=0
 SKIP_INSTALL=0
+REPAIR=0
 
 if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
   C_RESET=$'\033[0m'; C_BOLD=$'\033[1m'; C_DIM=$'\033[2m'
@@ -127,6 +130,7 @@ parse_args() {
       --yes|-y) ASSUME_YES=1; shift ;;
       --force) FORCE=1; shift ;;
       --skip-install) SKIP_INSTALL=1; shift ;;
+      --repair) REPAIR=1; shift ;;
       --help|-h) usage; exit 0 ;;
       -*) die "unknown option '$1' (try --help)" ;;
       *) die "unexpected argument '$1' (try --help)" ;;
@@ -552,6 +556,29 @@ write_profiles() {
 }
 
 # --- install ----------------------------------------------------------------
+# --- boot loader check ------------------------------------------------------
+# `nixos-install`'s last step is switch-to-configuration boot, which for this
+# flake is the limine installer: it writes <ESP>/limine/ and then adds a
+# firmware entry with efibootmgr. That needs a UEFI-booted live medium and
+# writable EFI variables; when it fails, the whole system is installed and
+# nothing boots. Put limine at the path firmware falls back to
+# (EFI/BOOT/BOOTX64.EFI) so the disk boots regardless.
+ensure_boot_entry() {
+  local reason="${1:-after install}"
+  if [ -f "$MNT/boot/EFI/BOOT/BOOTX64.EFI" ]; then
+    info "Boot loader present: /boot/EFI/BOOT/BOOTX64.EFI ($reason)."
+    return 0
+  fi
+  warn "no firmware boot path on the ESP ($reason); installing the fallback loader."
+  if /etc/ryoku-installer/repair-boot.sh \
+       --root-mount "$MNT" --boot-mount "$MNT/boot" --device "$DEVICE" --yes; then
+    info "Boot loader installed at /boot/EFI/BOOT/BOOTX64.EFI."
+  else
+    warn "could not install a fallback loader; the disk may not boot."
+    return 1
+  fi
+}
+
 install_system() {
   section "Evaluating $HOST"
   nix eval --raw "$WORK#nixosConfigurations.$HOST.config.system.build.toplevel.drvPath" >/dev/null \
@@ -560,8 +587,19 @@ install_system() {
   section "Installing (this fetches the flake inputs and builds the system)"
   echo "This is the long step: it needs network access, and a first Ryoku build"
   echo "can take hours on a laptop. Progress is printed as it goes."
-  nixos-install --root "$MNT" --flake "$WORK#$HOST" --no-root-passwd --no-channel-copy \
-    --option max-jobs 1 --option cores 2
+  if ! nixos-install --root "$MNT" --flake "$WORK#$HOST" --no-root-passwd --no-channel-copy \
+      --option max-jobs 1 --option cores 2; then
+    if [ -f "$MNT/nix/var/nix/profiles/system/boot.json" ]; then
+      warn "nixos-install failed after the system was built (see the output above)."
+      warn "The system is installed; making the disk bootable before carrying on."
+    else
+      die "nixos-install failed before a system was installed (see the output above)."
+    fi
+  fi
+
+  # Even a successful nixos-install can end with limine installed but no
+  # firmware entry; make sure there is a boot path either way.
+  ensure_boot_entry || true
 
   section "Account"
   if [ -n "$PASSWORD" ]; then
@@ -601,9 +639,32 @@ EOF
 main() {
   parse_args "$@"
   require_root
+
+  # Same USB, second job: fix the boot loader of a system that is already on a
+  # disk, without reinstalling or rebuilding it (scripts/repair-boot.sh).
+  if [ "$REPAIR" -eq 1 ]; then
+    exec /etc/ryoku-installer/repair-boot.sh
+  fi
+
+  if [ "$ASSUME_YES" -eq 0 ] && [ -t 0 ] && [ -z "$DEVICE" ]; then
+    section "What do you want to do?"
+    printf '  1) Install this flake on a disk  %s(erases that disk)%s\n' "$C_DIM" "$C_RESET"
+    printf '  2) Repair the boot of an existing install  %s(keeps everything)%s\n' "$C_DIM" "$C_RESET"
+    ask "Choice" 1
+    if [ "$REPLY" = 2 ]; then
+      exec /etc/ryoku-installer/repair-boot.sh
+    fi
+  fi
+
   section_banner
 
-  [ -d /sys/firmware/efi ] || warn "not booted in UEFI mode; this flake's limine setup is EFI-only (biosSupport = false)."
+  if [ ! -d /sys/firmware/efi ]; then
+    if [ "$FORCE" -eq 1 ]; then
+      warn "not booted in UEFI mode (--force): limine is EFI-only, so the disk may not boot."
+    else
+      die "this USB booted in legacy BIOS mode, but this flake's bootloader (limine) is UEFI-only, so the installed disk would not boot. Reboot the stick and choose its UEFI entry (often 'UEFI: <stick>' in the boot menu), then run this again. Pass --force to install anyway."
+    fi
+  fi
   [ "$(stat -f -c %T /)" = "tmpfs" ] || warn "this does not look like the live USB image; installing from a running system is not supported."
 
   asked_identity

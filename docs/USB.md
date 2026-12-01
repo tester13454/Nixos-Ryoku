@@ -35,11 +35,17 @@ This erases the stick.
 ## 3. Boot it and install
 
 Boot the stick (usually F12/F11/Esc at power-on). tty1 hands its autologin
-shell to the guided installer; tty2 is a normal root shell. When the machine
-is booted headless with `console=ttyS0`, the installer follows the serial
-console instead.
+shell to a small menu — **install** or **repair an existing install's boot** —
+and tty2 is a normal root shell. When the machine is booted headless with
+`console=ttyS0`, the menu follows the serial console instead.
 
-The installer asks, in order:
+**Pick the UEFI entry for the stick**, not the legacy/CSM one. This flake's
+bootloader is limine in EFI mode (`biosSupport = false`), so an install done
+from a legacy-BIOS boot produces a disk the firmware cannot boot. The
+installer now refuses to partition in that case instead of building for hours
+and failing at the last step.
+
+The install path asks, in order:
 
 1. **Flake host name** — becomes `hosts/<name>.nix` and the flake attribute
    (`nixosConfigurations.<name>`); defaults to the current hostname.
@@ -78,7 +84,13 @@ expect it.
 
 - **UEFI.** `configuration.nix` uses limine with `biosSupport = false`, so the
   installed machine must boot in UEFI mode. The stick itself boots either way;
-  the installer warns when it is not in UEFI mode.
+  the installer stops when it is not in UEFI mode (override with `--force`).
+- **Boot loader check.** `nixos-install` finishes with limine writing the ESP
+  and adding a firmware NVRAM entry. If that step fails — or succeeds but the
+  firmware keeps no entry — the disk would have nothing to boot. After the
+  install the image checks for `<ESP>/EFI/BOOT/BOOTX64.EFI` and writes it
+  (limine + its config) when it is missing, so there is always a boot path.
+  The same check runs when `nixos-install` fails after the build finished.
 - **Network — wired or Wi-Fi, no cable needed.** The install fetches the
   flake inputs and builds the system, so it needs the internet, and it is the
   long step (a first Ryoku build can take hours on a laptop). The image ships
@@ -118,6 +130,35 @@ Log in as the user you created and:
 the running machine, offers a swapfile if one is missing, and switches. All
 feature toggles start off except `nixified`, so the first install is the
 Ryoku desktop; enable gaming/AI/etc. afterwards with `setup.sh --preset`.
+
+## 5. Repair a system that does not boot
+
+If the install finished (the build takes hours and succeeds) but the machine
+then shows **nothing to boot** — no entry in the firmware boot menu — the
+bootloader step is missing, not the system. Boot the stick again, in **UEFI**
+mode, choose **2) Repair the boot of an existing install**, and pick the disk.
+
+`scripts/repair-boot.sh` then:
+
+- finds the installed root (`/nix/var/nix/profiles/system/boot.json`) and its
+  ESP (the `/boot` entry in that system's `fstab`),
+- copies the installed limine to `EFI/BOOT/BOOTX64.EFI` with its `limine.conf`
+  beside it — the path every UEFI firmware falls back to, so it boots with no
+  NVRAM entry at all,
+- adds a `Ryoku rescue` firmware entry when the EFI variables are writable
+  (a full NVRAM is reported, not fatal),
+- if the ESP holds no limine at all, writes a self-contained rescue entry
+  instead: kernel and initrd copied onto the ESP plus a generated config, using
+  limine from the live image.
+
+Nothing on the installed root is modified, nothing is rebuilt, and no data is
+touched. It is also callable from a shell on a running system:
+
+    sudo ./scripts/repair-boot.sh --list
+    sudo ./scripts/repair-boot.sh --root /dev/nvme0n1p2
+
+Once the installed system boots, reinstall the real boot menu the normal way
+(`sudo nixos-rebuild boot --flake ~/nixos`), which also writes the NVRAM entry.
 
 ## What it does not do
 
