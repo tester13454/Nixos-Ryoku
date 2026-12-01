@@ -26,6 +26,10 @@
 #   --user NAME         primary user (default: same as --host)
 #   --hostname NAME     networking.hostName (default: same as --host)
 #   --password PW       primary user's password (otherwise prompted)
+#   --jobs N            derivations built at the same time (default: half the
+#                       CPUs, capped so each one has ~3 GiB of RAM)
+#   --cores N           compiler jobs inside each derivation (default: enough
+#                       to keep every CPU busy)
 #   --swap SIZE         swapfile size (default: 16G, 8G, or 4G by disk size)
 #   --flake-dir DIR     checkout to install (default: /etc/nixos-flake)
 #   --mount-point DIR   where the target is mounted while installing (/mnt)
@@ -53,6 +57,8 @@ USER_NAME=""
 MACHINE_HOSTNAME=""
 PASSWORD=""
 SWAP_SIZE=""
+JOBS=""
+CORES=""
 ASSUME_YES=0
 FORCE=0
 SKIP_INSTALL=0
@@ -160,6 +166,10 @@ parse_args() {
       --hostname=*) MACHINE_HOSTNAME="${1#*=}"; shift ;;
       --password) PASSWORD="${2:?--password needs a value}"; shift 2 ;;
       --password=*) PASSWORD="${1#*=}"; shift ;;
+      --jobs) JOBS="${2:?--jobs needs a value}"; shift 2 ;;
+      --jobs=*) JOBS="${1#*=}"; shift ;;
+      --cores) CORES="${2:?--cores needs a value}"; shift 2 ;;
+      --cores=*) CORES="${1#*=}"; shift ;;
       --swap) SWAP_SIZE="${2:?--swap needs a value}"; shift 2 ;;
       --swap=*) SWAP_SIZE="${1#*=}"; shift ;;
       --flake-dir) FLAKE_SRC="${2:?--flake-dir needs a value}"; shift 2 ;;
@@ -636,6 +646,33 @@ ensure_boot_entry() {
   fi
 }
 
+# How hard to build. The first install is CPU-bound for hours, so the point is
+# to keep every core busy without exhausting RAM: roughly two compiler threads
+# per concurrent derivation, and one derivation per 3 GiB (Quickshell/Qt is the
+# memory peak). A machine with nothing else running gets all of itself; on a
+# low-RAM box this backs off to fewer, wider builds instead of an OOM kill.
+detect_build_limits() {
+  local ncpu ram_gib ram_cap
+  ncpu=$(nproc 2>/dev/null || echo 1)
+  [ "$ncpu" -ge 1 ] 2>/dev/null || ncpu=1
+  ram_gib=$(( $(awk '/^MemTotal:/{print $2}' /proc/meminfo 2>/dev/null || echo 0) / 1048576 ))
+  if [ -z "$JOBS" ]; then
+    JOBS=$(( (ncpu + 1) / 2 ))
+    ram_cap=$(( ram_gib / 3 ))
+    [ "$ram_cap" -lt 1 ] && ram_cap=1
+    [ "$JOBS" -gt "$ram_cap" ] && JOBS=$ram_cap
+  fi
+  [ "$JOBS" -ge 1 ] 2>/dev/null || die "--jobs must be a number >= 1."
+  if [ -z "$CORES" ]; then
+    CORES=$(( (ncpu + JOBS - 1) / JOBS ))
+    [ "$CORES" -gt "$ncpu" ] && CORES=$ncpu
+  fi
+  [ "$CORES" -ge 1 ] 2>/dev/null || die "--cores must be a number >= 1."
+  info "Building with max-jobs=$JOBS cores=$CORES (${ncpu} CPUs, ${ram_gib} GiB RAM)."
+  [ $(( JOBS * CORES )) -lt $(( (ncpu * 9 + 9) / 10 )) ] && \
+    warn "that leaves CPU idle; raise it with --jobs $(( (ncpu + 1) / 2 )) --cores 2."
+}
+
 install_system() {
   section "Evaluating $HOST"
   nix eval --raw "$WORK#nixosConfigurations.$HOST.config.system.build.toplevel.drvPath" >/dev/null \
@@ -644,8 +681,9 @@ install_system() {
   section "Installing (this fetches the flake inputs and builds the system)"
   echo "This is the long step: it needs network access, and a first Ryoku build"
   echo "can take hours on a laptop. Progress is printed as it goes."
+  detect_build_limits
   if ! nixos-install --root "$MNT" --flake "$WORK#$HOST" --no-root-passwd --no-channel-copy \
-      --option max-jobs 1 --option cores 2; then
+      --option max-jobs "$JOBS" --option cores "$CORES"; then
     if [ -f "$MNT/nix/var/nix/profiles/system/boot.json" ]; then
       warn "nixos-install failed after the system was built (see the output above)."
       warn "The system is installed; making the disk bootable before carrying on."
@@ -653,7 +691,8 @@ install_system() {
       warn "nixos-install failed before a system was installed (see the error above)."
       df -h "$MNT" 2>/dev/null | sed 's/^/  /' >&2 || true
       die "nothing is bootable yet. The disk is formatted and mounted at $MNT, so once the cause above is fixed you can retry the build without repartitioning:
-   nixos-install --root $MNT --flake $WORK#$HOST --no-root-passwd --no-channel-copy"
+   nixos-install --root $MNT --flake $WORK#$HOST --no-root-passwd --no-channel-copy \\
+     --option max-jobs $JOBS --option cores $CORES"
     fi
   fi
 

@@ -111,6 +111,13 @@ expect it.
   inputs. A fresh profile's closure is about 33 GiB, which is checked after
   formatting (the installer warns, and asks, on a smaller disk). zram keeps an
   8 GiB machine comfortable.
+- **Build parallelism.** The build is the long step, so the installer uses the
+  whole machine: `max-jobs` is half the CPUs (capped at one build per 3 GiB of
+  RAM, so a small laptop backs off instead of being OOM-killed) and `cores`
+  fills the remaining CPUs. On an idle 12-core box that is 5 builds × 3
+  compiler jobs; the chosen values are printed before the build starts. Pass
+  `--jobs N` / `--cores N` to change them — e.g. `--jobs 2 --cores 2` for a
+  quiet, cooler run on battery.
 
 ### Non-interactive use
 
@@ -122,6 +129,7 @@ expect it.
 `--yes` on a non-loop device additionally requires `--force`, and `--yes`
 without a working network is refused unless `--force` is also given;
 `--skip-install` stops after partitioning, mounting and writing the profiles.
+`--jobs` / `--cores` set the build parallelism described above.
 
 ## 4. After the first boot
 
