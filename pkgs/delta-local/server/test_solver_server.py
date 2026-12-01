@@ -232,6 +232,21 @@ def main():
                 check(name, out.get("ok") and out.get("answer") == want,
                       "want %r got %r" % (want, out))
 
+        # v0.7.13: completeTheSquarePart2 asks for every x, not the completed
+        # square. The solver used to answer "(x-4)^2-4" for "(x-4)^2=4".
+        for expr, want in [
+            ("(x-4)^2=4", "2, 6"),
+            ("(x+3)^2=11", "-3-sqrt(11), -3+sqrt(11)"),
+            ("(x-7)^2=-4", "7-2i, 7+2i"),
+            ("(x-4)^2=0", "4"),
+        ]:
+            out = solve({"expr": expr, "kind": "completesquare",
+                         "prompt": "Solve the equation for all values of x in <i>simplest form</i>:",
+                         "skillcode": "completeTheSquarePart2"})
+            check("complete the square: solve %s" % expr,
+                  out.get("ok") and out.get("display") == want,
+                  "want %r got %r" % (want, out))
+
         # conversions reported for the numeric-rationalize path
         out = solve({"expr": "0.35*2", "kind": "arithmetic", "hints": {"ways": {"float→exact rational": 3}}})
         check("hinted conversion used", out.get("ok") and out.get("answer") == "7/10" and out.get("converted") == "float→exact rational", str(out))

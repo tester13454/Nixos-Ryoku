@@ -66,7 +66,21 @@ pkgs.stdenv.mkDerivation {
     export GOTOOLCHAIN=local
     export CGO_ENABLED=0
 
-    go test ./...
+    # Upstream's E2E suite is flaky in the build sandbox: successive runs
+    # failed different tests (TestPreviewPaletteIsIsolatedCachedAndRestored,
+    # preview_test.go:394, then TestE2EJSONRequestsAndEventsShareOneConnection,
+    # e2e_test.go:235) while a serialized run passed. Keep the suite as a gate,
+    # but serialize it and retry instead of failing the package on a flake.
+    export GOMAXPROCS=1
+    attempt=1
+    until go test -p 1 -parallel 1 ./...; do
+      if [ "$attempt" -ge 3 ]; then
+        echo "ryogami: tests failed on $attempt consecutive attempts" >&2
+        exit 1
+      fi
+      attempt=$((attempt + 1))
+      echo "ryogami: test attempt failed, retrying ($attempt/3)" >&2
+    done
 
     go build \
       -trimpath \

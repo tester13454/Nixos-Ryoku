@@ -631,7 +631,8 @@ def _quad_coefficients(v, x):
 def engine_complete_square(e, prompt, mode):
     """complete-the-square family. mode: 'vertexform' outputs a(x-h)^2+k;
     'vertex' outputs (h,k); 'axis' outputs x=h; 'intermediate' outputs the
-    (x+a)^2=b step after normalizing both sides by a (the textbook method)."""
+    (x+a)^2=b step after normalizing both sides by a (the textbook method);
+    'solve' outputs the two roots of the equation (the Part2 question)."""
     # equation input "-5x^2-40x = -320": work on lhs-rhs as one polynomial.
     # "y = x^2-4x+3" is a DEFINITION: the polynomial is the rhs alone.
     if re.search(r"(?<![<>!=])=(?!=)", e):
@@ -683,6 +684,32 @@ def engine_complete_square(e, prompt, mode):
         k2 = -c / a + h2**2
         inner = ("x+" + fmt_val(h2)) if h2 > 0 else (("x-" + fmt_val(-h2)) if h2 < 0 else "x")
         return ["(%s)^2=%s" % (inner, fmt_val(k2))]
+    if mode == "solve":
+        # Part2 asks for every x that satisfies the equation, not the
+        # completed-square form. The platform takes the roots comma-separated
+        # in ascending order ("2, 6"), and releases them as separate values.
+        disc = b * b - 4 * a * c
+        if disc == 0:
+            return [fmt_val(-b / (2 * a))]
+        sq = sp.sqrt(disc)
+        h = -b / (2 * a)
+        pos = sq / (2 * abs(a))
+        if sq.is_rational:
+            roots = [(h + pos, fmt_val(h + pos)), (h - pos, fmt_val(h - pos))]
+        else:
+            # Irrational/complex roots: sympy prints "-sqrt(11)-3"; the
+            # platform writes "-3-sqrt(11)". Keep the rational part first.
+            hs, ps = fmt_val(h, True), fmt_val(pos, True)
+            if h == 0:
+                roots = [(pos, ps), (-pos, "-" + ps)]
+            else:
+                roots = [(h + pos, hs + "+" + ps), (h - pos, hs + "-" + ps)]
+
+        def root_key(rp):
+            n = sp.N(rp[0], 20)
+            return (float(sp.re(n)), float(sp.im(n)))
+        roots.sort(key=root_key)
+        return [s for _, s in roots]
     inner = "x-" + fmt_val(h) if h > 0 else ("x+" + fmt_val(-h) if h < 0 else "x")
     tail = ("+" + fmt_val(k)) if k > 0 else (("-" + fmt_val(-k)) if k < 0 else "")
     if a == 1:
@@ -1216,6 +1243,7 @@ def do_solve(payload):
             return solve_inequality(e), None
         if kind == "completesquare" and primary:
             low = str(payload.get("prompt") or "").lower()
+            skill = str(payload.get("skillcode") or "").lower()
             mode = "vertexform"
             if re.search(r"intermediate step", low):
                 mode = "intermediate"
@@ -1223,6 +1251,9 @@ def do_solve(payload):
                 mode = "axis"
             elif re.search(r"what is the vertex|the vertex of|find the vertex", low):
                 mode = "vertex"
+            elif re.search(r"solve (?:the|this) equation|solve for x|all values of x|values of x", low) \
+                    or "completethesquarepart2" in skill:
+                mode = "solve"
             return engine_complete_square(e, payload.get("prompt"), mode), None
         if kind == "squareconstant" and primary:
             return engine_square_constant(e), None

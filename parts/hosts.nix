@@ -5,12 +5,16 @@
 # hosts/<name>.nix, editing it, and `git add` — no other file changes.
 #
 # Aliases: two flake attrs may point at the same host file. The operator
-# machine is reachable as both `.#nixos` (the pins toolkit's default,
-# NIXIFIED_FLAKE) and `.#Dramatis` (its hostname); both must exist.
+# machine is reachable as both `.#nixos` (its host file name, and the pins
+# toolkit's default) and `.#Dramatis` (its hostname); both must exist.
 #
-# flakeAttr: `programs.nixified.flakeAttr` is derived from the attr name
-# by a per-host shim below — it can no longer drift from the attr it
-# names (previously hand-maintained inside each host file).
+# flakeAttr: `programs.nixified.flakeAttr` (-> NIXIFIED_FLAKE, i.e. what
+# `nixified switch/update` rebuilds by default) is derived from the HOST
+# FILE name, never from the alias used to build the system. An alias must
+# not change the machine's identity: before this, building `.#Dramatis` made
+# every shell on that machine default to `--flake .#Dramatis`. The value is
+# a mkDefault, so a host file can set `programs.nixified.flakeAttr`
+# explicitly — scripts/setup.sh writes the host name it just created there.
 { self, inputs, lib, ... }:
 
 let
@@ -35,12 +39,17 @@ let
   # Same host file under extra attr names.
   aliases = {
     nixos = "nixos"; # pins toolkit default (NIXIFIED_FLAKE=nixos) -> operator machine
-    Dramatis = "nixos"; # its hostname (programs.nixified.flakeAttr)
+    Dramatis = "nixos"; # its hostname; an alias, not a second machine
   };
 
-  # The machine's flake attr, injected so it always matches the key.
+  # The canonical attr of a host: its file name, even when the system is
+  # built through an alias (`.#Dramatis` -> "nixos").
+  canonicalAttr = name: aliases.${name} or name;
+
+  # Injected so it cannot drift from the host file it names. mkDefault keeps
+  # an explicit `programs.nixified.flakeAttr` in the host file authoritative.
   flakeAttrShim = name: {
-    programs.nixified.flakeAttr = name;
+    programs.nixified.flakeAttr = lib.mkDefault (canonicalAttr name);
   };
 
   mkHost = name: file: inputs.nixpkgs.lib.nixosSystem {
@@ -73,6 +82,14 @@ let
         home-manager.useUserPackages = true;
         home-manager.backupFileExtension = "hm-backup";
         home-manager.extraSpecialArgs = { inherit inputs; };
+        # Home Manager's release check compares its own release with nixpkgs'.
+        # On 2026-11-29 nixpkgs-unstable branched to 27.05, while HM master is
+        # still on the 26.11 cycle (release.json) — the warning is that version
+        # string lag, not an API mismatch: HM master follows nixpkgs-unstable.
+        # Re-enable once home-manager's release.json reports 27.05.
+        home-manager.sharedModules = [
+          { home.enableNixpkgsReleaseCheck = false; }
+        ];
       }
     ];
   };

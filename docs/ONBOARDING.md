@@ -11,7 +11,9 @@ the one rule to remember.
 
 ## 1. Install NixOS (any profile)
 
-Install with the minimal installer. Disk layout does not need to match the
+Install with the minimal installer — or with the installer USB this repo
+builds, which also carries the checkout (`nix build .#usb`, see
+[docs/USB.md](USB.md)). Disk layout does not need to match the
 operator machine, but if you want the same btrfs subvolume layout
 (`@`, `@nix`, `@swap`, `@snapshots`, `@home`), partition accordingly.
 Without `/swap` (nodatacow subvolume hosting `/swap/swapfile`), the template
@@ -45,7 +47,10 @@ sudo ./scripts/setup.sh <name>
 ```
 
 `setup.sh` creates `hosts/<name>.nix` from `hosts/_generic.nix` (it never
-overwrites an existing host file) and walks through:
+overwrites an existing host file) and writes
+`programs.nixified.flakeAttr = "<name>"`, so `nixified switch/update`
+rebuild `.#<name>` — the host just created, not whichever attr the machine
+(or an installer image) was built from. It walks through:
 
 1. **Identity** — hostname, primary user, home directory, CPU vendor.
 2. **Features** — a preset (`minimal`, `desktop`, `gaming`, `full`, `keep`),
@@ -66,17 +71,21 @@ Hosts are auto-discovered from `hosts/*.nix`; no `flake.nix` edit is needed.
 ### Memory-safe first build
 
 Ryoku's Quickshell/Qt compile is the memory peak of a fresh install. The setup
-script provisions swap when needed, builds one derivation at a time
-(`max-jobs=1`) with a RAM-based `--cores` value, builds the toplevel **without
-activating**, and only then runs `nixos-rebuild switch`. If the build still
-runs out of memory, retry tighter:
+script provisions swap when needed, then builds with half the CPUs in
+parallel — never more than one build per 3 GiB of RAM — and a few compiler
+threads each, builds the toplevel **without activating**, and only then runs
+`nixos-rebuild switch`. If the build still runs out of memory, retry tighter:
 
 ```
 sudo ./scripts/setup.sh --host <name> --jobs 1 --cores 1
 ```
 
-The generated host file also sets `nix.settings.max-jobs = 1` and
-`nix.settings.cores = 2` for future rebuilds; raise them on a larger machine.
+`setup.sh` writes those numbers into the host file as `nix.settings`, so
+every later rebuild on that machine builds the same way (on 12 CPUs / 15 GiB
+that is 5 builds × 3 compiler threads) instead of NixOS' default of one build
+per CPU with every core inside each. `modules/build-limits.nix` is the
+fallback for a host that sets nothing; an explicit `nix.settings` block in the
+host file always wins.
 
 ### Unattended / scripted use
 
@@ -166,6 +175,13 @@ Verify: `./scripts/provision-secrets.sh --check`
   daily system and the kernel are untouched. Fortnite itself is not on Linux
   yet and still needs a kernel signed with a key on Epic's well-known list —
   see [docs/FORTNITE-LINUX.md](FORTNITE-LINUX.md).
+- **WinBoat**: `my.features.winboat` installs WinBoat and enables the Docker
+  daemon, adding the primary user to the `docker` group as upstream requires
+  (that account is already in `wheel`). KVM must be enabled in firmware — the
+  host's `kvm-amd`/`kvm-intel` module and `kvm` group membership come from the
+  generated hardware file and `modules/host-identity.nix`. Windows is not
+  provisioned by Nix: install it from WinBoat's first-run wizard (>=4 GB RAM,
+  ~32 GB free disk). See <https://github.com/winboat-org/winboat>.
 
 ## 6. Preflight: opt-in asset downloads (`modules/preflight.nix`)
 

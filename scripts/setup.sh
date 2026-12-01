@@ -14,8 +14,8 @@
 #   4. offers a swapfile so the first build has memory headroom;
 #   5. generates hosts/<host>-hardware.nix from this machine's disks;
 #   6. runs scripts/provision-secrets.sh and guides you through placeholders;
-#   7. builds the toplevel with max-jobs=1 and a safe --cores value, then
-#      activates it. The build is a separate stage, so a failed/OOM build
+#   7. builds the toplevel with the machine's own max-jobs/--cores values,
+#      then activates it. The build is a separate stage, so a failed/OOM build
 #      never leaves a half-activated system.
 #
 # Every step is idempotent: rerun it with the same host to adjust features or
@@ -100,8 +100,10 @@ Options:
   --preset NAME            minimal | desktop | gaming | full | keep
   --customize              review every feature toggle individually
   --yes, -y                accept defaults (no prompts; new hosts use "minimal")
-  --jobs N                 Nix max-jobs for the first build (default: 1)
-  --cores N                compiler cores per derivation (default depends on RAM)
+  --jobs N                 Nix max-jobs for the first build (default: half the
+                           CPUs, capped at one build per 3 GiB of RAM)
+  --cores N                compiler cores per derivation (default: the rest of
+                           the CPUs, spread over the builds)
   --swap SIZE              swapfile size, e.g. 16G (0 disables)
   --no-swap                do not offer a swapfile
   --skip-build             write the profile, hardware file and secrets only
@@ -113,10 +115,11 @@ What it prompts for:
 
 Memory safety:
   A fresh Ryoku build compiles Quickshell/Qt and is the memory peak. This
-  script builds one derivation at a time (max-jobs=1) with a RAM-based
-  --cores value, offers a swapfile first, builds the toplevel without
-  activating it, and only then runs nixos-rebuild switch. If the build still
-  dies, retry with: sudo ./scripts/setup.sh --host <name> --jobs 1 --cores 1
+  script offers a swapfile first, then builds half the CPUs in parallel
+  (never more than one build per 3 GiB of RAM) with a few compiler threads
+  each, builds the toplevel without activating it, and only then runs
+  nixos-rebuild switch. If the build still dies, retry with:
+  sudo ./scripts/setup.sh --host <name> --jobs 1 --cores 1
 EOF
 }
 
@@ -168,6 +171,7 @@ FEATURE_INFO=(
   "waydroid|Waydroid and its extras"
   "genymotion|Genymotion on the VirtualBox host backend"
   "blissos|BlissOS Android-x86 VM on KVM"
+  "winboat|WinBoat: Windows apps in a containerised VM (Docker + KVM)"
   "cobalt|Cobalt media backend container"
   "tiktok|TikTok desktop app"
   "ttOffline|TT-Offline downloader CLI + media toolchain"
@@ -612,29 +616,40 @@ run_secrets() {
 }
 
 choose_build_limits() {
-  local ncpu ram_gb
+  local ncpu ram_gb ram_cap
   ncpu=$(nproc 2>/dev/null || echo 2)
   ram_gb=$(read_ram_gb)
-  if [ -z "$JOBS" ]; then JOBS=1; fi
+  # Same rule as scripts/install-to-disk.sh and modules/build-limits.nix: half
+  # the CPUs as concurrent builds, at most one build per 3 GiB of RAM, and the
+  # rest of the CPUs as compiler threads inside each build.
+  if [ -z "$JOBS" ]; then
+    JOBS=$(( (ncpu + 1) / 2 ))
+    ram_cap=$(( ram_gb / 3 ))
+    [ "$ram_cap" -lt 1 ] && ram_cap=1
+    [ "$JOBS" -gt "$ram_cap" ] && JOBS=$ram_cap
+  fi
+  [ "$JOBS" -lt 1 ] && JOBS=1
   if [ -z "$CORES" ]; then
-    if [ "$ram_gb" -le 8 ]; then
-      CORES=1
-    elif [ "$ram_gb" -le 16 ]; then
-      CORES=2
-    elif [ "$ram_gb" -le 32 ]; then
-      CORES=4
-    else
-      CORES=$(( ncpu > 8 ? 8 : ncpu ))
-    fi
+    CORES=$(( (ncpu + JOBS - 1) / JOBS ))
   fi
   [ "$CORES" -gt "$ncpu" ] && CORES="$ncpu"
   [ "$CORES" -lt 1 ] && CORES=1
-  [ "$JOBS" -lt 1 ] && JOBS=1
   info "Detected ${ram_gb} GiB RAM and ${ncpu} CPUs."
   info "Using max-jobs=$JOBS and cores=$CORES for the first build."
-  echo "  max-jobs=1 means one derivation at a time; cores caps the compiler"
-  echo "  jobs inside it. This is what keeps Ryoku's Qt/Quickshell compile"
-  echo "  from exhausting memory. Raise them later in the host file."
+  echo "  half the CPUs build in parallel, $CORES compiler job(s) each; the RAM"
+  echo "  cap is what keeps Ryoku's Qt/Quickshell compile from being OOM-killed."
+  echo "  Override with --jobs N / --cores N."
+
+  # Keep the same numbers for every later rebuild. Without them the installed
+  # system builds with NixOS' default (one build per CPU, every core inside
+  # each — 12 × 12 processes on a 12-core box). An existing nix.settings block
+  # is left alone: explicit values always win over the module's default.
+  if [ -f "$HOST_FILE" ] && grep -qE '^[[:space:]]*nix\.settings[[:space:]]*=' "$HOST_FILE"; then
+    info "Keeping the nix.settings already in $HOST_FILE."
+  elif [ -f "$HOST_FILE" ]; then
+    append_attr_line "  nix.settings = { max-jobs = $JOBS; cores = $CORES; };"
+    info "Wrote max-jobs=$JOBS cores=$CORES to $HOST_FILE for later rebuilds."
+  fi
 }
 
 generate_hardware() {
@@ -868,6 +883,14 @@ main() {
     NEW_HOST=1
     info "Created $HOST_FILE."
   fi
+
+  # `nixified` rebuilds `--flake <dir>#<attr>` from NIXIFIED_FLAKE, which the
+  # running system exports. An image built through an alias (this repo's
+  # `.#Dramatis`) would otherwise make every shell on the new machine default
+  # to that alias. Write the attr this script just created, so the first
+  # switch and every later `nixified` run target the new host.
+  set_string programs.nixified.flakeAttr "$HOST"
+  info "nixified target: .#$HOST (programs.nixified.flakeAttr in $HOST_FILE)."
 
   if grep -qE '^[[:space:]]*my\.features[[:space:]]*=[[:space:]]*\{' "$HOST_FILE"; then
     HAS_FEATURES_BLOCK=1
