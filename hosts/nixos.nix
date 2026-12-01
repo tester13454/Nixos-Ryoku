@@ -20,6 +20,17 @@
 
   myHost.cpuVendor = "amd";
 
+  # Build resources. modules/build-limits.nix falls back to one build per CPU
+  # with one compiler thread each; this machine has 12 CPUs and ~15 GiB, so
+  # the installer's rule (half the CPUs in parallel, at most one build per
+  # 3 GiB of RAM, the rest of the CPUs inside each build) gives 5 × 3 — the
+  # whole box working on a rebuild without the 12 × 12 process storm NixOS'
+  # default produced. Delete the block to take the module's default.
+  nix.settings = {
+    max-jobs = 5;
+    cores = 3;
+  };
+
   # amd_pstate reports a 2.385 GHz floor in scaling_min_freq on this APU (the
   # CPPC lowest non-linear point), while the hardware minimum is 421 MHz. The
   # value is not set anywhere in this repository (no scaling_min_freq, no

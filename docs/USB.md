@@ -80,6 +80,12 @@ canonical mount options above), writes `hosts/<name>.nix` from
 `/home/<user>/nixos`, which is where `nixified` and `provision-secrets.sh`
 expect it.
 
+The profile it writes is the **minimal** one: `nixified` on, every other
+toggle off. That is the install's own speed-up — far fewer packages to fetch
+and build, and no background stacks on a machine nobody has configured yet —
+and the desktop is still the complete Ryoku/Hyprland session. Adding stacks
+later takes one command and no reinstall (§4).
+
 ### Requirements and expectations
 
 - **UEFI.** `configuration.nix` uses limine with `biosSupport = false`, so the
@@ -117,7 +123,10 @@ expect it.
   fills the remaining CPUs. On an idle 12-core box that is 5 builds × 3
   compiler jobs; the chosen values are printed before the build starts. Pass
   `--jobs N` / `--cores N` to change them — e.g. `--jobs 2 --cores 2` for a
-  quiet, cooler run on battery.
+  quiet, cooler run on battery. The installer writes those numbers into
+  `hosts/<name>.nix` as `nix.settings`, so a later `nixos-rebuild` on the
+  installed machine builds the same way instead of falling back to NixOS'
+  default of one build per CPU with every core inside each.
 
 ### Non-interactive use
 
@@ -133,15 +142,27 @@ without a working network is refused unless `--force` is also given;
 
 ## 4. After the first boot
 
-Log in as the user you created and:
+Log in as the user you created. The greeter preselects **Hyprland**
+(`programs.ryoku.defaultCompositor` in `ryoku.nix`); the niri and mango
+sessions are installed too, so the session picker switches compositor at login
+without a rebuild.
 
-    sudo ./scripts/provision-secrets.sh     # per-machine secrets (optional stacks)
-    sudo ./scripts/setup.sh <host>          # add features to the same host file later
+All feature toggles start off except `nixified`, so the first install is the
+Ryoku desktop and nothing else. Add stacks to the same host file whenever you
+want them:
 
-`setup.sh` is for an *installed* system: it regenerates the hardware file from
-the running machine, offers a swapfile if one is missing, and switches. All
-feature toggles start off except `nixified`, so the first install is the
-Ryoku desktop; enable gaming/AI/etc. afterwards with `setup.sh --preset`.
+    sudo ./scripts/setup.sh <host> --preset desktop    # flatpak, AppImages, AI gateways
+    sudo ./scripts/setup.sh <host> --preset gaming     # Steam, OBS, Sunshine, Epic, Android VMs
+    sudo ./scripts/setup.sh <host> --preset full       # every public stack
+    sudo ./scripts/setup.sh <host> --customize         # decide toggle by toggle
+    sudo ./scripts/provision-secrets.sh                # per-machine secrets (optional stacks)
+
+`setup.sh` is for an *installed* system: it keeps the hardware file generated
+from the running machine, offers a swapfile if one is missing, builds with the
+machine's own parallelism, and switches. Each preset only flips
+`my.features.*` lines in `hosts/<host>.nix`, so `git diff` shows exactly what
+was enabled and turning a stack off is the same command with the preset
+re-applied or the flag edited by hand.
 
 ## 5. Repair a system that does not boot
 

@@ -136,17 +136,13 @@
   # ---------------------------------------------------------------------
   # Build resources
   # ---------------------------------------------------------------------
-  # Ryoku's Quickshell/Qt compile is the memory peak of a fresh install.
-  # One derivation at a time (max-jobs = 1) with two compiler jobs keeps that
-  # peak inside an 8–16 GiB machine; building many derivations at once is
-  # what triggered the OOM. Raise these on a larger box, e.g.
-  #   nix.settings.max-jobs = 2;
-  #   nix.settings.cores = 8;
-  # scripts/setup.sh passes the same limits explicitly for the first build.
-  nix.settings = {
-    max-jobs = lib.mkDefault 1;
-    cores = lib.mkDefault 2;
-  };
+  # scripts/install-to-disk.sh and scripts/setup.sh write this machine's own
+  # numbers here: half the CPUs as concurrent builds, capped at one build per
+  # 3 GiB of RAM (Ryoku's Quickshell/Qt compile is the memory peak), and the
+  # rest of the CPUs as compiler threads inside each build. A host that sets
+  # nothing gets modules/build-limits.nix's default (one build per CPU, one
+  # compiler thread each). Pin it by hand like this:
+  #   nix.settings = { max-jobs = 2; cores = 8; };
 
   # No btrfs @swap subvolume on a fresh disk until you create one
   # (see hosts/_generic-hardware.nix header). setup.sh offers to create

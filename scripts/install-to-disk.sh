@@ -562,6 +562,11 @@ canonical_hardware() {
 write_profiles() {
   local disk="$1" host_file hw_src hw_dst vendor
   host_file="$WORK/hosts/$HOST.nix"
+
+  # How hard this machine builds. Detected before the host file is written so
+  # the installed system keeps the same numbers for every later rebuild.
+  section "Build resources"
+  detect_build_limits
   hw_dst="$WORK/hosts/$HOST-hardware.nix"
   hw_src="$MNT/etc/nixos/hardware-configuration.nix"
 
@@ -575,6 +580,10 @@ write_profiles() {
   cp "$hw_src" "$hw_dst"
 
   section "Host profile"
+  # The template is the minimal profile: nixified on, every other toggle off.
+  # That is the point of the ISO install — the fewest packages to fetch and
+  # build, and none running that the person did not ask for. setup.sh toggles
+  # the rest later; the summary prints how.
   cp "$WORK/hosts/_generic.nix" "$host_file"
   vendor=amd
   grep -qi 'GenuineIntel' /proc/cpuinfo 2>/dev/null && vendor=intel
@@ -596,6 +605,13 @@ write_profiles() {
   else
     printf '  programs.nixified.flakeAttr = "%s";\n' "$HOST" >> "$host_file"
   fi
+
+  # The build parallelism this install used, kept for the installed system:
+  # without it a later `nixos-rebuild` falls back to NixOS' default of one
+  # build per CPU with every core inside each (a 12-core box starts 144
+  # compilers). modules/build-limits.nix is only the fallback for a host that
+  # sets nothing.
+  insert_attr "$host_file" "  nix.settings = { max-jobs = $JOBS; cores = $CORES; };"
 
   # The account's password. A hash (not the plaintext) goes into the profile,
   # so nixos-install creates the user with it and nothing needs chpasswd
@@ -681,7 +697,6 @@ install_system() {
   section "Installing (this fetches the flake inputs and builds the system)"
   echo "This is the long step: it needs network access, and a first Ryoku build"
   echo "can take hours on a laptop. Progress is printed as it goes."
-  detect_build_limits
   if ! nixos-install --root "$MNT" --flake "$WORK#$HOST" --no-root-passwd --no-channel-copy \
       --option max-jobs "$JOBS" --option cores "$CORES"; then
     if [ -f "$MNT/nix/var/nix/profiles/system/boot.json" ]; then
@@ -725,13 +740,20 @@ summary() {
   Host attr   : $HOST
   Hostname    : $MACHINE_HOSTNAME
   User        : $USER_NAME
+  Profile     : minimal (Ryoku desktop + nixified only)
   Checkout    : /home/$USER_NAME/nixos
   Swap        : zram + $SWAP_SIZE /swap/swapfile
 
-Remove the USB stick and reboot. First boot starts the Ryoku desktop; log in
-as $USER_NAME. After that:
-  sudo ./scripts/provision-secrets.sh   # per-machine secrets (optional stacks)
-  sudo ./scripts/setup.sh $HOST         # add features later; same host file
+Remove the USB stick and reboot. First boot starts Hyprland; log in as
+$USER_NAME (the greeter can also start niri or mango). The install is
+deliberately minimal — fewer packages to fetch and build, and nothing running
+that you did not ask for. Everything else is added to the same host file, no
+reinstall:
+  sudo ./scripts/setup.sh $HOST --preset desktop   # flatpak, AppImages, AI gateways
+  sudo ./scripts/setup.sh $HOST --preset gaming    # Steam, OBS, Sunshine, Epic, Android VMs
+  sudo ./scripts/setup.sh $HOST --preset full      # every public stack
+  sudo ./scripts/setup.sh $HOST --customize        # decide toggle by toggle
+  sudo ./scripts/provision-secrets.sh              # per-machine secrets (optional stacks)
 EOF
 }
 
