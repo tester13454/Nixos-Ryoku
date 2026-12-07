@@ -31,6 +31,9 @@
 #                              fixed-output hash mismatch (e.g. npmDepsHash)
 #                              by parsing "specified/got" from the log,
 #                            - leave git changes uncommitted.
+#   check-updates --only <name>
+#                            restrict both modes to one registry entry (the
+#                            unattended per-package timers use this).
 #
 # Env: NIXIFIED_DIR (default $HOME/nixos), NIXIFIED_FLAKE (default nixos).
 {
@@ -54,12 +57,20 @@ writeShellApplication {
     FLAKE="''${NIXIFIED_FLAKE:-nixos}"
 
     MODE="check"
-    for a in "$@"; do
-      case "$a" in
+    ONLY=""
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
         --check) MODE="check" ;;
         --apply) MODE="apply" ;;
-        *) echo "usage: check-updates [--check|--apply]" >&2; exit 2 ;;
+        --only)
+          shift
+          ONLY="''${1:-}"
+          [ -n "$ONLY" ] || { echo "usage: check-updates [--check|--apply] [--only <name>]" >&2; exit 2; }
+          ;;
+        --only=*) ONLY="''${1#--only=}" ;;
+        *) echo "usage: check-updates [--check|--apply] [--only <name>]" >&2; exit 2 ;;
       esac
+      shift
     done
 
     [ -d "$DIR" ] || { echo "check-updates: flake dir not found: $DIR" >&2; exit 2; }
@@ -146,6 +157,7 @@ writeShellApplication {
     entry() {
       local line="$1" name attr file tmpl cur new
       IFS='|' read -r name attr file ptype tmpl <<< "$line"
+      [ -z "$ONLY" ] || [ "$name" = "$ONLY" ] || return 0
       cur="$(current_version "$file")" || { echo "check-updates: $name: no version line in $file" >&2; return 0; }
       new="$(latest_upstream "$ptype" "$tmpl" "$cur")"
       if [ -z "$new" ] || [ "$new" = "$cur" ]; then

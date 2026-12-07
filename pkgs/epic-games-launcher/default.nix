@@ -2,9 +2,12 @@
 # client, released in Preview on 2026-10-14 and the delivery vehicle for
 # "Fortnite on Linux" once Easy Anti-Cheat Linux v2 lands.
 #
-# There is no nixpkgs package for it (only `heroic`, the third-party client,
-# and `legendary-gl` exist). Epic ships a native Linux build as an AppImage
-# and a .deb; we package the **AppImage**.
+# Epic ships a native Linux build as an AppImage and a .deb; we package the
+# **AppImage**. nixpkgs now carries an `epic-games-launcher` too, but it
+# packages the .deb — the same artifact that renders a blank window here —
+# so this vendored package stays the source of truth. It tracks the CDN by
+# itself: `check-updates` (redirect probe) bumps version+hash, and
+# programs.epic-games-launcher.autoUpdate installs that on a daily timer.
 #
 # WHY THE APPIMAGE AND NOT THE .deb
 # ---------------------------------
@@ -48,6 +51,8 @@
   coreutils,
   gnugrep,
   jq,
+  vulkan-loader,
+  gamescope,
 }:
 
 let
@@ -57,14 +62,14 @@ let
   url = "https://launcher-public-service-prod06.ol.epicgames.com/launcher/api/installer/download/EpicGamesLauncher-x86_64.AppImage";
 
   # Flat sha256 of the AppImage the CDN redirect currently serves.
-  hash = "sha256-sEXRZttejTLeUgABfOr5prMCsjiuP3oW74x+asnbynY=";
+  hash = "sha256-GNbM//lMC7ZaT5/EJAAeZCNjii0IC41T+TkiknMdBYo=";
 
   # The version Epic is publishing (parsed from the redirect's Location
   # header by check-updates; the +g suffix is Epic's git hash). Cosmetic —
   # it only names the derivation — but kept in sync so the update check can
   # compare it against upstream.
   pname = "epic-games-launcher";
-  version = "0.123.0+gee1223b";
+  version = "0.129.0+gd00e274";
 
   src = fetchurl {
     inherit url hash;
@@ -88,10 +93,115 @@ let
   #   error while loading shared libraries: libgpg-error.so.0
   # Adding it here fixes the loader lookup for every future AppImage build,
   # not just the current one.
+  #
+  # gnutls and freetype are for Proton. Epic's launcher spawns GE-Proton
+  # *inside* this FHS sandbox, and Wine dlopens its TLS backend
+  # (libgnutls.so.30) and font engine (libfreetype.so.6) at runtime. Neither
+  # is bundled in GE-Proton, and a library missing from this sandbox is
+  # missing for Wine too: without libgnutls the EAC bootstrapper dies with
+  # "SSL connect error (35)" / "Could not reach the Easy Anti-Cheat CDN" and
+  # FortniteLauncher's Go TLS reports "certificate signed by unknown
+  # authority", so the game exits 202 before its window opens.
+  #
+  # vulkan-loader is for the launcher's own Proton bootstrap. GE-Proton 11.x
+  # rewrote `proton` and now does `CDLL('libvulkan.so.1')` from utilities.py
+  # on every start, to probe the GPU before Wine runs. On NixOS nothing
+  # provides libvulkan.so.1 in the default loader path, so inside this sandbox
+  # the bootstrap dies before Wine with
+  #   OSError: libvulkan.so.1: cannot open shared object file
+  # and the launcher reports the game as exiting with code 1 after ~5 s
+  # (no bootstrapper log, no game window). The launcher downloads new Proton
+  # builds on its own, so this has to be provided here rather than by pinning
+  # an older runtime.
   fhsEnv = appimageTools.wrapAppImage {
     inherit pname version;
     contents = extracted;
-    extraPkgs = pkgs: [ pkgs.libgpg-error ];
+    extraPkgs = pkgs: [
+      pkgs.libgpg-error
+      pkgs.gnutls
+      pkgs.freetype
+      pkgs.vulkan-loader
+    ];
+  };
+
+  # GE-Proton 11.x's `proton` script does `CDLL('libvulkan.so.1')` from
+  # utilities.py on every start to probe the GPU before Wine runs. That code
+  # path uses the *host* python (the script's shebang is `#!/usr/bin/env
+  # python3`, and this sandbox ships no python3), whose ld.so.cache does not
+  # include the FHS environment's targetPkgs — so despite vulkan-loader above,
+  # the bootstrap still died with
+  #   OSError: libvulkan.so.1: cannot open shared object file
+  # and the launcher reported the game as exiting 1 after ~5 s, with no
+  # bootstrapper log and no window. Putting the loader on LD_LIBRARY_PATH for
+  # the launcher fixes it for the bootstrap and for every child it spawns
+  # (Proton and Wine inherit it), and is harmless for the launcher itself.
+  launcher = writeShellApplication {
+    name = "epic-games-launcher";
+    runtimeInputs = [ coreutils ];
+    text = ''
+      export LD_LIBRARY_PATH=${vulkan-loader}/lib''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+      exec ${fhsEnv}/bin/epic-games-launcher "$@"
+    '';
+  };
+
+  # ---------------------------------------------------------------------
+  # Fortnite at 720p, upscaled to 1080p.
+  #
+  # Lossless Scaling itself cannot do this on Linux. Its scaler (LS1/FSR/NIS)
+  # is a D3D11 application that captures another window through DXGI or WGC
+  # and composites over it; Wine has no such capture path, so LS.exe does not
+  # run under Proton at all. lsfg-vk, the Linux port of Lossless Scaling, is
+  # frame generation only — it inserts frames into a swapchain and never
+  # changes the output resolution.
+  #
+  # The Linux equivalent of "render 1280x720, present 1920x1080" is
+  # gamescope's FSR filter: the child gets a 1280x720 screen and gamescope
+  # upscales the composited result into a 1920x1080 fullscreen window. The
+  # launcher has to be the wrapped process because it spawns Proton itself;
+  # the game cannot be wrapped on its own.
+  #
+  # The consequence is that the whole session runs on a 720p desktop (the
+  # launcher UI included), while the game renders a true, unscaled 1280x720
+  # frame with its HUD laid out for 720p — which is what the previous
+  # in-game 3D-resolution trick got wrong.
+  launcher720p = writeShellApplication {
+    name = "epic-games-launcher-720p";
+    runtimeInputs = [ coreutils ];
+    text = ''
+      export LD_LIBRARY_PATH=${vulkan-loader}/lib''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+      # Deliberately NOT /run/wrappers/bin/gamescope (programs.gamescope's
+      # setcap wrapper). A binary with file capabilities execs in AT_SECURE
+      # mode, and Fortnite's Proton bootstrapper then dies ~5 s in with exit
+      # code 1 before the EAC bootstrapper writes anything: the launcher logs
+      # Launch.SessionEnded exit_code_hex=0x00000001 and FortniteLauncher.log
+      # never gets a new line. The plain binary only loses gamescope's
+      # realtime-scheduling hint ("No CAP_SYS_NICE, falling back to
+      # regular-priority compute and threads"), which measured 117 FPS in the
+      # lobby, so it is worth far more than the capability.
+      gs=${gamescope}/bin/gamescope
+      # WAYLAND_DISPLAY is deliberately kept for gamescope itself (it is a
+      # Wayland client of the host compositor) and stripped only for the
+      # launcher: with it still set, GTK opens the launcher on the host and
+      # its window would sit outside gamescope, where nothing upscales it.
+      exec "$gs" \
+        -w 1280 -h 720 -W 1920 -H 1080 \
+        -f -F fsr --adaptive-sync \
+        -- ${coreutils}/bin/env -u WAYLAND_DISPLAY GDK_BACKEND=x11 \
+             ${fhsEnv}/bin/epic-games-launcher "$@"
+    '';
+  };
+
+  # One-click entry: launch Fortnite straight into the 720p->1080p session.
+  # The deep link must name the full app id; a bare `id=fn` fails with
+  # DeepLink.AppNameUnresolved. The URI lives here rather than in the
+  # .desktop Exec line so no '%' escapes are needed there.
+  fortnite720p = writeShellApplication {
+    name = "fortnite-720p";
+    runtimeInputs = [ coreutils ];
+    text = ''
+      exec ${launcher720p}/bin/epic-games-launcher-720p \
+        'com.epicgames.launcher://apps/fn%3A4fe75bbc5a674f4f9b356b5c90567da5%3AFortnite?action=launch&silent=true'
+    '';
   };
 
   # The upstream .desktop file (Exec=EpicGamesLauncher %u) is not usable
@@ -104,12 +214,25 @@ let
     Name=Epic Games Launcher
     GenericName=Epic Games Store
     Comment=Epic Games Store launcher
-    Exec=${fhsEnv}/bin/epic-games-launcher %u
+    Exec=${launcher}/bin/epic-games-launcher %u
     Icon=EpicGamesLauncher
     Terminal=false
     Categories=Game;
     StartupWMClass=EpicGamesLauncher
     MimeType=x-scheme-handler/com.epicgames.launcher;
+    EOF
+
+    cat > "$out/share/applications/fortnite-720p.desktop" <<EOF
+    [Desktop Entry]
+    Type=Application
+    Name=Fortnite (720p upscaled to 1080p)
+    GenericName=Fortnite
+    Comment=Fortnite rendered at 1280x720, upscaled to 1920x1080 by gamescope FSR
+    Exec=${fortnite720p}/bin/fortnite-720p
+    Icon=EpicGamesLauncher
+    Terminal=false
+    Categories=Game;
+    StartupWMClass=gamescope
     EOF
   '';
 
@@ -133,7 +256,8 @@ symlinkJoin {
   name = "${pname}-${version}";
 
   paths = [
-    fhsEnv
+    launcher
+    fortnite720p
     desktop
     icons
   ];

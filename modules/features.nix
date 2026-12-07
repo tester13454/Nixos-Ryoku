@@ -19,7 +19,7 @@ in {
     vader3Pro = lib.mkEnableOption "the Flydigi Vader 3 Pro controller fix";
     bedrock = lib.mkEnableOption "the Minecraft Bedrock launcher";
     epicGamesLauncher = lib.mkEnableOption "the Epic Games Store launcher (Epic's native Linux Preview build)";
-    fortniteReady = lib.mkEnableOption "Easy Anti-Cheat Linux v2 readiness: a separate protected-game boot entry (lockdown, IOMMU, kexec off) plus the fortnite-readiness checker";
+    fortniteReady = lib.mkEnableOption "Fortnite / Easy Anti-Cheat Linux v2: a separate boot entry running the prebuilt, CachyOS-signed linux-cachyos-eac kernel (plus the readiness checker and boot-chain helpers), so protected games can start under Secure Boot";
     waydroid = lib.mkEnableOption "Waydroid and its extras";
     genymotion = lib.mkEnableOption "Genymotion on the VirtualBox host backend";
     blissos = lib.mkEnableOption "BlissOS (Android-x86) VM on KVM with USB webcam passthrough";
@@ -77,6 +77,9 @@ in {
     programs.wallpaper-engine.enable = lib.mkDefault cfg.wallpaperEngine;
     programs.bedrock-on-linux.enable = lib.mkDefault cfg.bedrock;
     programs.epic-games-launcher.enable = lib.mkDefault cfg.epicGamesLauncher;
+    # The AppImage in the store cannot self-update, so follow Epic's CDN on a
+    # timer (bump + rebuild + sign + commit) instead of by hand.
+    programs.epic-games-launcher.autoUpdate.enable = lib.mkDefault cfg.epicGamesLauncher;
     hardware.vader3-pro.enable = lib.mkDefault cfg.vader3Pro;
     my.guardian.enable = lib.mkDefault cfg.guardian;
     my.deltaLocal.enable = lib.mkDefault cfg.deltaLocal;
