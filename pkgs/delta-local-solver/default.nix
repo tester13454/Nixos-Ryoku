@@ -39,7 +39,7 @@
 }:
 
 let
-  version = "0.5.0";
+  version = "0.5.1";
   py = python3.withPackages (ps: [ ps.sympy ]);
 in
 stdenvNoCC.mkDerivation {

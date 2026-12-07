@@ -219,7 +219,7 @@ MATH_TOOL = {
                 "expr": {"type": "string",
                          "description": "the expression/equation, e.g. \"3x^2-2x+8\", \"x^2-5x+6=0\", \"(3x^3-8x^2+12x-16)/(x-2)\", \"(3+2i)(3-2i)\""},
                 "kind": {"type": "string", "default": "auto",
-                         "description": "auto | arithmetic | equation | system | division | factor | simplify | polynomial | complex | squareconstant | quadprops | binomial | percent | completesquare | transform | endbehavior | regression | magicnumber | coordinate_plane | remainder | factorcheck"},
+                         "description": "auto | arithmetic | equation | system | division | factor | simplify | polynomial | complex | squareconstant | quadprops | binomial | percent | completesquare | transform | endbehavior | regression | magicnumber | coordinate_plane | remainder | factorcheck | funcarithmetic | growthdecay | inversefunc"},
                 # v0.7.12: several engine families route on the SENTENCE, not
                 # just the expression (completesquare -> vertex form / vertex /
                 # axis / intermediate; division -> quotient vs remainder;
@@ -1008,6 +1008,248 @@ def engine_division(e, prompt):
     return [q_s, r_s]
 
 
+_FN_DEF = re.compile(r"\b([a-z])\s*\(\s*x\s*\)\s*=\s*(.+)$", re.I)
+
+
+def _function_defs(text):
+    """`f(x)=...` / `g(x)=...` out of a sentence -> {name: sympy expr}."""
+    out = {}
+    for chunk in re.split(r"\band\b|[,;]", text or ""):
+        m = _FN_DEF.search(chunk.strip())
+        if not m:
+            continue
+        body = re.split(r"\s+(?:then|find|where|for|if)\b", m.group(2).strip())[0]
+        try:
+            out[m.group(1).lower()] = sympify_safe(body.replace("^", "**"))
+        except SolveError:
+            return {}
+    return out
+
+
+def engine_function_arithmetic(prompt):
+    """DeltaMath functionArithmeticOperations: f(x) and g(x) are defined in
+    the sentence and it asks for (f+g)(x), (f-g)(x), (f*g)(x), (f/g)(x) or
+    (f∘g)(x) — sometimes evaluated at a number. Exact: expands to the
+    polynomial the box wants. Declines (never guesses) when a definition or
+    the operation does not parse."""
+    text = plain_math(prompt)
+    if not text:
+        raise SolveError("no prompt")
+    defs = _function_defs(text)
+    if len(defs) < 2:
+        raise SolveError("no function definitions")
+    t = re.sub(r"([a-z])\s*circ\s*([a-z])", r"\1∘\2", text)
+
+    op = arg = None
+    left = right = None
+    m = re.search(r"\(\s*([a-z])\s*∘\s*([a-z])\s*\)\s*\(\s*([^)]*)\s*\)", t, re.I)
+    if not m:
+        m = re.search(r"\b([a-z])\s*\(\s*([a-z])\s*\(\s*([^()]*)\s*\)\s*\)", t, re.I)
+    if m:
+        left, right, arg = m.group(1).lower(), m.group(2).lower(), m.group(3).strip()
+    else:
+        m = re.search(r"\(\s*([a-z])\s*([+\-*/])\s*([a-z])\s*\)\s*\(\s*([^)]*)\s*\)", t, re.I)
+        if m:
+            op, arg = m.group(2), m.group(4).strip()
+            left, right = m.group(1).lower(), m.group(3).lower()
+        else:
+            m = re.search(r"\(\s*([a-z])\s*([a-z])\s*\)\s*\(\s*([^)]*)\s*\)", t, re.I)
+            if m:
+                op, arg = "*", m.group(3).strip()
+                left, right = m.group(1).lower(), m.group(2).lower()
+            else:
+                m = re.search(r"\b([a-z])\s*\(\s*x\s*\)\s*([+\-*/])\s*([a-z])\s*\(\s*x\s*\)", t, re.I)
+                if not m:
+                    raise SolveError("no function operation found")
+                op, arg = m.group(2), "x"
+                left, right = m.group(1).lower(), m.group(3).lower()
+    if left not in defs or right not in defs:
+        raise SolveError("unknown function in the operation")
+
+    x = sp.Symbol("x")
+    if op is None:                                   # composition (f∘g)(x)
+        res = defs[left].subs(x, defs[right])
+        op = "∘"
+    else:
+        a, b = defs[left], defs[right]
+        if op == "+":
+            res = a + b
+        elif op == "-":
+            res = a - b
+        elif op == "/":
+            res = sp.cancel(a / b)
+            # DeltaMath writes the simplified quotient with the denominator
+            # expanded ("1/(x^2+2x)"), not factored
+            num, den = sp.fraction(res)
+            res = sp.expand(num) / sp.expand(den)
+        else:
+            res = a * b
+    if arg and arg != "x":
+        try:
+            val = sympify_safe(arg.replace("^", "**"))
+        except SolveError:
+            raise SolveError("cannot parse the evaluation point: %s" % arg)
+        res = res.subs(x, val)
+    if op != "/":
+        res = sp.expand(res)
+    return [fmt_val(sp.simplify(res))]
+
+
+def _trim_decimal(d):
+    s = format(d.normalize(), "f")
+    if "." in s:
+        s = s.rstrip("0").rstrip(".")
+    return s
+
+
+def engine_growth_decay(prompt, e):
+    """Exponential growth/decay: y = a(b)^x -> "Growth|Decay, <percent>".
+    The DeltaMath box is a dropdown plus a "% increase/decrease" input, so
+    both values belong in the answer. Declines (never guesses) when the base
+    cannot be read or the sentence is not a growth/decay question."""
+    from decimal import Decimal, InvalidOperation
+    # the equation usually lives in qlines (`e`), not in the sentence — search
+    # both, and normalize the prepared `**` back to `^`
+    text = (plain_math(prompt) + " " + plain_math(e)).strip().replace("**", "^")
+    low = text.lower()
+    if not re.search(r"growth\s+(?:or|/|and)\s+decay|exponential\s+(?:growth|decay)", low):
+        raise SolveError("not a growth/decay question")
+    if not re.search(r"percent|rate", low):
+        raise SolveError("not asking for the percentage rate")
+    m = re.search(r"\(\s*([0-9]*\.?[0-9]+)\s*\)\s*\^\s*\(?\s*[a-z]\s*\)?", text)
+    if not m:
+        m = re.search(r"(?<![\d.])([0-9]*\.?[0-9]+)\s*\^\s*\(?\s*[a-z]\s*\)?", text)
+    if not m:
+        raise SolveError("no exponential base found")
+    try:
+        b = Decimal(m.group(1))
+    except InvalidOperation:
+        raise SolveError("cannot read the base: %s" % m.group(1))
+    if b <= 0:
+        raise SolveError("bad base")
+    if b == 1:
+        raise SolveError("no growth or decay (base 1)")
+    if b > 1:
+        kind, rate = "Growth", (b - 1) * 100
+    else:
+        kind, rate = "Decay", (1 - b) * 100
+    return ["%s, %s" % (kind, _trim_decimal(rate))]
+
+
+def _choice_expr(text):
+    """A DeltaMath multiple-choice answer in LaTeX -> sympy expression.
+
+    `f^{-1}(x)=\\frac{x^{3}}{5}` and `\\sqrt[7]{x-9}` both have to become
+    comparable math; the prefix up to `=` is dropped first.
+    """
+    s = str(text or "")
+    if "=" in s:
+        s = s.split("=", 1)[1]
+    s = s.replace("\\left", "").replace("\\right", "")
+    # superscripts first: the nested braces in "\frac{x^{3}}{5}" would
+    # otherwise stop the \frac pattern from matching
+    s = re.sub(r"\^\s*\{([^{}]*)\}", r"^(\1)", s)
+    s = re.sub(r"\\sqrt\s*\[\s*(\d+)\s*\]\s*\{([^{}]*)\}", r"((\2)^(1/\1))", s)
+    s = re.sub(r"\\sqrt\s*\{([^{}]*)\}", r"sqrt(\1)", s)
+    for _ in range(6):
+        new = re.sub(r"\\frac\s*\{([^{}]*)\}\s*\{([^{}]*)\}", r"((\1)/(\2))", s)
+        if new == s:
+            break
+        s = new
+    s = re.sub(r"\{([^{}]*)\}", r"(\1)", s)
+    s = s.replace("\\", "")
+    if not s.strip():
+        raise SolveError("empty choice")
+    return sympify_safe(s.replace("^", "**"))
+
+
+def _real_roots(expr):
+    """Odd-root powers compare as REAL roots: DeltaMath writes \\sqrt[7]{x-9},
+    while sympy's principal (x-9)**(1/7) is complex there."""
+    if isinstance(expr, sp.Pow):
+        base = _real_roots(expr.base)
+        exp = expr.exp
+        if isinstance(exp, sp.Rational) and exp.q % 2 == 1 and abs(exp.p) == 1:
+            root = sp.sign(base) * sp.Abs(base) ** sp.Rational(1, exp.q)
+            return root if exp.p == 1 else 1 / root
+        return sp.Pow(base, exp)
+    if expr.args:
+        return expr.func(*[_real_roots(a) for a in expr.args])
+    return expr
+
+
+def _real_num(expr, x, xv):
+    """Evaluate an expression at a real point -> float, or None if it is
+    complex there (the point is outside that choice's domain)."""
+    try:
+        v = complex(sp.N(expr.subs(x, xv)))
+    except Exception:
+        return None
+    if abs(v.imag) > 1e-9:
+        return None
+    return v.real
+
+
+def _choice_is_inverse(choice, f, x):
+    """The right option g satisfies f(g(x)) == x on its real domain. Numeric
+    checks avoid the branch algebra that symbolic comparison gets wrong."""
+    try:
+        g = _real_roots(_choice_expr(choice))
+    except SolveError:
+        return False
+    if g.free_symbols - {x}:
+        return False
+    checked = 0
+    # non-negative points: the inverse's own domain (a range of the original
+    # function) is often x >= 0, and sqrt-style options are complex below it
+    for xv in (0.37, 0.9, 2.5, 5.2, 11.3):
+        gv = _real_num(g, x, xv)
+        if gv is None:
+            continue
+        try:
+            fv = complex(sp.N(f.subs(x, gv)))
+        except Exception:
+            return False
+        if abs(fv.imag) > 1e-6 or abs(fv.real - xv) > 1e-6:
+            return False
+        checked += 1
+    return checked >= 2
+
+
+def engine_inverse_function(prompt, choices):
+    """inverseFunctions*: `f(x)=...`, find `f^{-1}(x)`, usually multiple
+    choice. Return the option's own text (the client maps it to its 0-based
+    index) after checking f(g(x)) == x numerically. Declines, never guesses,
+    when no option verifies."""
+    text = plain_math(prompt)
+    if not text:
+        raise SolveError("no prompt")
+    defs = _function_defs(text)
+    m = re.search(r"([a-z])\s*\^\s*\(\s*-\s*1\s*\)\s*\(\s*x\s*\)", text, re.I)
+    if not m:
+        raise SolveError("no inverse requested")
+    name = m.group(1).lower()
+    if name not in defs:
+        raise SolveError("no definition for the requested inverse")
+
+    x = sp.Symbol("x")
+    f = defs[name]
+    if choices:
+        for choice in choices:
+            if _choice_is_inverse(choice, _real_roots(f), x):
+                return [str(choice)]
+        raise SolveError("no choice matches the inverse")
+
+    y = sp.Symbol("y")
+    try:
+        sols = sp.solve(sp.Eq(y, f), x)
+    except Exception:
+        raise SolveError("cannot invert the function")
+    if len(sols) != 1:
+        raise SolveError("the inverse is not a single function")
+    return [fmt_val(sp.simplify(sols[0].subs(y, x)))]
+
+
 def engine_generic(e, prompt, kind):
     """The safety net for shapes no family claims (v0.7.9): parse the
     expression exactly and do the one thing the prompt asks for - or the one
@@ -1016,6 +1258,11 @@ def engine_generic(e, prompt, kind):
     according to the wording. It never guesses: if nothing exact applies, it
     raises and the caller falls through to the next net."""
     low = str(prompt or "").lower()
+    if prompt:
+        try:
+            return engine_function_arithmetic(prompt)
+        except SolveError:
+            pass
     if re.search(r"(?<![<>!=])=(?!=)", e):
         return solve_equations(split_equations(e), kind)
     v = sympify_safe(e)
@@ -1237,6 +1484,21 @@ def do_solve(payload):
 
     def attempt(primary=True):
         """Returns (values list, converted note)"""
+        # function arithmetic is read from the sentence, whatever the router
+        # (or the auto retry) says: the client's line builder cannot express
+        # "(f+g)(x)" as an expression, so this shape needs its own pass.
+        try:
+            return engine_function_arithmetic(payload.get("prompt")), None
+        except SolveError:
+            pass
+        try:
+            return engine_growth_decay(payload.get("prompt"), e), None
+        except SolveError:
+            pass
+        try:
+            return engine_inverse_function(payload.get("prompt"), payload.get("choices")), None
+        except SolveError:
+            pass
         if kind in ("solution_count", "consistency") and primary and is_equation:
             return classify_system(e, kind), None
         if kind == "inequality" and primary:
@@ -1255,6 +1517,12 @@ def do_solve(payload):
                     or "completethesquarepart2" in skill:
                 mode = "solve"
             return engine_complete_square(e, payload.get("prompt"), mode), None
+        if kind == "growthdecay" and primary:
+            return engine_growth_decay(payload.get("prompt"), e), None
+        if kind == "funcarithmetic" and primary:
+            return engine_function_arithmetic(payload.get("prompt")), None
+        if kind == "inversefunc" and primary:
+            return engine_inverse_function(payload.get("prompt"), payload.get("choices")), None
         if kind == "squareconstant" and primary:
             return engine_square_constant(e), None
         if kind == "quadprops" and primary:
@@ -1299,7 +1567,8 @@ def do_solve(payload):
     try:
         vals, conv = attempt()
         return {"answer": vals[0], "display": ", ".join(vals), "engine": engine,
-                "converted": converted, "alts": vals[1:], "steps": steps_for(kind, e)}
+                "converted": converted, "alts": vals[1:], "steps": steps_for(kind, e),
+                "hint": answer_hint(kind, vals)}
     except Exception as first_err:
         # v0.7.9: never let one family engine's failure end the answer. An
         # equation that its engine could not solve is re-raised (guessing a
@@ -1317,6 +1586,18 @@ def do_solve(payload):
         vals = via_numeric()
         return {"answer": vals[0], "display": vals[0], "engine": engine + "+numeric",
                 "converted": "float→exact rational", "steps": steps_for(kind, e)}
+
+
+def answer_hint(kind, vals):
+    """one line telling the student how to enter a multi-value answer"""
+    if kind == "completesquare" and len(vals) == 2:
+        return "two answers — enter both, smallest first, comma-separated: %s" % ", ".join(vals)
+    if vals:
+        m = re.match(r"(Growth|Decay),\s*(.+)$", vals[0])
+        if m:
+            return "choose %s in the dropdown, then enter %s in the %%%s box" % (
+                m.group(1), m.group(2), " increase" if m.group(1) == "Growth" else " decrease")
+    return None
 
 
 def steps_for(kind, e):

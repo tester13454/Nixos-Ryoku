@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "delta-local",
-  "version": "0.7.12",
+  "version": "0.7.15",
   "description": "Local multi-platform research assistant (DeltaMath, Zearn Math, Khan, Edpuzzle, Wayground). Truth-first: answers come from the platform's own local payload. Works fully without an LLM; a local model only polishes the complexity label, the wrong answer and the explanation. Zero telemetry, zero uploads. Personal use only.",
   "permissions": ["offscreen", "storage"],
   "host_permissions": [

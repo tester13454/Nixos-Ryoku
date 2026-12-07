@@ -298,6 +298,25 @@
     dedicatedServer.openFirewall = true;
   };
 
+  # nix-ld — run prebuilt, dynamically linked ELFs that a user downloads at
+  # runtime. Antigravity IDE's backend (`agy`) is the reason this exists: the
+  # extension fetches its own CLI into ~/.gemini/bin and re-downloads it on
+  # updates, so it can never be patched by a Nix wrapper. Without nix-ld the
+  # kernel hits NixOS's stub-ld and the IDE dies with
+  # "Server failed to start: process exited early with code 127"
+  # ("Could not start dynamically linked executable", see
+  # /home/mst/.config/Antigravity IDE/logs/*/2-Antigravity.log).
+  # `agy` links only libc/libm/libdl/librt/libpthread/libresolv, all from
+  # glibc, so stdenv.cc.cc.lib is the whole requirement.
+  programs.nix-ld = {
+    enable = true;
+    libraries = with pkgs; [
+      stdenv.cc.cc.lib # glibc + libstdc++/libgcc_s
+      zlib
+      openssl
+    ];
+  };
+
   nixpkgs.config.allowUnfree = true;
   nixpkgs.config.problems.handlers = {
     "gtk+".broken = "warn";

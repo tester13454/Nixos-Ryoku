@@ -54,6 +54,20 @@ pkgs.stdenv.mkDerivation {
       --replace-fail \
         '/usr/share/waifu2x-ncnn-vulkan/models-cunet' \
         '${waifu2xModels}'
+
+    # Test-isolation fix, upstream still carries it (ryoku main 743c93d9).
+    # TestPreviewByKeyResolvesEntry returns while its previewWallpaperKey
+    # goroutine is still queued; with Go 1.27 that goroutine reaches
+    # previewColorGenerator (preview_test.go:394) after the next test has
+    # swapped in its stub, so the repeat counts as a second generation and
+    # the build fails. Count only the image this test previews.
+    substituteInPlace daemon/preview_test.go \
+      --replace-fail \
+        'previewColorGenerator = func(string) (map[string]string, error) {' \
+        'previewColorGenerator = func(img string) (map[string]string, error) {' \
+      --replace-fail \
+        'generated <- struct{}{}' \
+        'if img == wall { generated <- struct{}{} }'
   '';
 
   buildPhase = ''

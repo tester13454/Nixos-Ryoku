@@ -17,6 +17,8 @@ import sys
 import time
 import urllib.request
 
+import solver_server
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 PORT = int(os.environ.get("SOLVER_TEST_PORT", "20199"))
 BASE = "http://127.0.0.1:%d" % PORT
@@ -234,11 +236,11 @@ def main():
 
         # v0.7.13: completeTheSquarePart2 asks for every x, not the completed
         # square. The solver used to answer "(x-4)^2-4" for "(x-4)^2=4".
-        for expr, want in [
-            ("(x-4)^2=4", "2, 6"),
-            ("(x+3)^2=11", "-3-sqrt(11), -3+sqrt(11)"),
-            ("(x-7)^2=-4", "7-2i, 7+2i"),
-            ("(x-4)^2=0", "4"),
+        for expr, want, hint in [
+            ("(x-4)^2=4", "2, 6", True),
+            ("(x+3)^2=11", "-3-sqrt(11), -3+sqrt(11)", True),
+            ("(x-7)^2=-4", "7-2i, 7+2i", True),
+            ("(x-4)^2=0", "4", False),
         ]:
             out = solve({"expr": expr, "kind": "completesquare",
                          "prompt": "Solve the equation for all values of x in <i>simplest form</i>:",
@@ -246,6 +248,134 @@ def main():
             check("complete the square: solve %s" % expr,
                   out.get("ok") and out.get("display") == want,
                   "want %r got %r" % (want, out))
+            check("complete the square: entry hint for %s" % expr,
+                  (out.get("hint") is not None) == hint,
+                  "want hint %r got %r" % (hint, out.get("hint")))
+
+        # v0.7.14: functionArithmeticOperations — f(x)/g(x) are defined in
+        # the sentence and the question asks for an operation on them. The
+        # solver used to answer "not an equation: (f+g)*(x)" and hand the
+        # problem to the model tier.
+        fn_prompt = (r"Given that \(f(x)=x^2+2x-8\) and \(g(x)=x+4\), "
+                     r"find \(%s\) and express the result as a polynomial in simplest form.")
+        for op, want in [
+            ("(f+g)(x)", "x^2+3x-4"),
+            ("(f-g)(x)", "x^2+x-12"),
+            ("(f*g)(x)", "x^3+6x^2-32"),
+            ("(f/g)(x)", "x-2"),
+            (r"(f\circ g)(x)", "x^2+10x+16"),
+            ("(f+g)(2)", "6"),
+        ]:
+            out = solve({"expr": "f(x)=x^2+2x-8, g(x)=x+4, %s" % op,
+                         "kind": "funcarithmetic", "mathFrom": "inline",
+                         "prompt": fn_prompt % op,
+                         "skillcode": "functionArithmeticOperations"})
+            check("function arithmetic: %s" % op,
+                  out.get("ok") and out.get("display") == want,
+                  "want %r got %r" % (want, out))
+        # a quotient that does not divide evenly: denominator stays expanded
+        out = solve({"expr": "(f/g)(x)", "kind": "funcarithmetic", "mathFrom": "inline",
+                     "prompt": r"Given that \(f(x)=x+1\) and \(g(x)=x^2+3x+2\), find \((f/g)(x)\).",
+                     "skillcode": "functionArithmeticOperations"})
+        check("function arithmetic: (f/g)(x) reduces to 1/(x+2)",
+              out.get("ok") and out.get("display") == "1/(x+2)", str(out))
+
+        # the generic net must catch the same shape when routing says auto
+        out = solve({"expr": "f(x)=x^2+2x-8, g(x)=x+4, (f+g)(x)", "kind": "auto",
+                     "mathFrom": "inline", "prompt": fn_prompt % "(f+g)(x)",
+                     "skillcode": ""})
+        check("function arithmetic: auto fallback",
+              out.get("ok") and out.get("display") == "x^2+3x-4", str(out))
+
+        # v0.7.14: exponential growth/decay rate — the answer is a dropdown
+        # (Growth/Decay) plus a "% increase/decrease" number.
+        gd_prompt = (r"Given the following exponential function, identify whether the change "
+                     r"represents growth or decay, and determine the percentage rate of increase "
+                     r"or decrease. \(y = %s\)")
+        for base, want in [
+            ("460(1.98)^x", "Growth, 98"),
+            ("460(0.72)^x", "Decay, 28"),
+            ("12(1.035)^x", "Growth, 3.5"),
+            ("250(0.5)^x", "Decay, 50"),
+            ("5(2)^x", "Growth, 100"),
+        ]:
+            out = solve({"expr": "y=%s" % base, "kind": "growthdecay", "mathFrom": "inline",
+                         "prompt": gd_prompt % base, "skillcode": "exponentialGrowthDecay"})
+            check("growth/decay: %s" % base,
+                  out.get("ok") and out.get("display") == want,
+                  "want %r got %r" % (want, out))
+        out = solve({"expr": "y=460(1.98)^x", "kind": "growthdecay", "mathFrom": "inline",
+                     "prompt": gd_prompt % "460(1.98)^x", "skillcode": "exponentialGrowthDecay"})
+        check("growth/decay: entry hint",
+              out.get("hint") == "choose Growth in the dropdown, then enter 98 in the % increase box",
+              str(out.get("hint")))
+        # the guard: a compound-interest question is NOT this skill
+        out = solve({"expr": "y=1000(1.05)^x", "kind": "growthdecay", "mathFrom": "inline",
+                     "prompt": r"A population increases by 5% each year: \(P = 1000(1.05)^t\). "
+                               r"How many after 3 years?", "skillcode": ""})
+        check("growth/decay: declines a different question",
+              out.get("ok") is False and "growth/decay" in str(out.get("error")), str(out))
+        # growth/decay wording but a different quantity asked (initial value)
+        try:
+            solver_server.engine_growth_decay(
+                "Identify whether the change represents growth or decay, "
+                "and determine the initial value.", "y=460(1.98)**x")
+            declined = False
+        except solver_server.SolveError:
+            declined = True
+        check("growth/decay: declines an initial-value question", declined)
+
+        # the LIVE payload that exposed the bug (v0.7.14): skillcode
+        # exponentialFunctionFindPercentLevel1, ansType "custom", no choices,
+        # the math only in qlines. The old router called it "exponent" and the
+        # solver returned the garbage "460.01.98^x".
+        out = solve({"expr": "y=460(1.98)^x", "kind": "growthdecay", "mathFrom": "qlines",
+                     "prompt": ("Given the following exponential function, identify whether "
+                                "the change represents growth or decay, and determine the "
+                                "percentage rate of increase or decrease."),
+                     "skillcode": "exponentialFunctionFindPercentLevel1",
+                     "ansType": "custom", "choices": []})
+        check("growth/decay: live payload shape (custom, qlines only)",
+              out.get("ok") and out.get("display") == "Growth, 98",
+              "got %r" % (out,))
+        # the server must catch the same problem even when an older client
+        # still routes it as "exponent" (the live failure's kind)
+        out = solve({"expr": "y=460(1.98)^x", "kind": "exponent", "mathFrom": "qlines",
+                     "prompt": ("Given the following exponential function, identify whether "
+                                "the change represents growth or decay, and determine the "
+                                "percentage rate of increase or decrease."),
+                     "skillcode": "exponentialFunctionFindPercentLevel1",
+                     "ansType": "custom", "choices": []})
+        check("growth/decay: old exponent route still solves",
+              out.get("ok") and out.get("display") == "Growth, 98",
+              "got %r" % (out,))
+
+        # v0.7.14: inverse functions (multiple choice). The client cannot
+        # express f^{-1}(x) as an expression, so the server solves y=f(x)
+        # and returns the matching option's own text.
+        inv_choices = [r"f^{-1}(x)=\frac{x^{3}}{5}", r"f^{-1}(x)=\frac{x^{\frac{1}{3}}}{5}",
+                       r"f^{-1}(x)=\left(5x\right)^{3}", r"f^{-1}(x)=5x^{3}"]
+        out = solve({"expr": r"f(x)=(5x)^(((1)/(3))), f^(-1)(x)", "kind": "inversefunc",
+                     "mathFrom": "inline", "choices": inv_choices,
+                     "prompt": r"For the function \(f(x)=\left(5x\right)^{\frac{1}{3}}\), find \(f^{-1}(x)\).",
+                     "skillcode": "inverseFunctionsMultistepLevel1", "ansType": 2})
+        check("inverse function: (5x)^(1/3)",
+              out.get("ok") and out.get("display") == inv_choices[0], "got %r" % (out,))
+        inv_choices2 = [r"f^{-1}(x)=\sqrt[7]{x}+9", r"f^{-1}(x)=x^{7}-9",
+                        r"f^{-1}(x)=\sqrt[7]{x}-9", r"f^{-1}(x)=\sqrt[7]{x-9}"]
+        out = solve({"expr": r"f(x)=x^7+9, f^(-1)(x)", "kind": "inversefunc",
+                     "mathFrom": "inline", "choices": inv_choices2,
+                     "prompt": r"For the function \(f(x)=x^{7}+9\), find \(f^{-1}(x)\).",
+                     "skillcode": "inverseFunctionsMultistepLevel1", "ansType": 2})
+        check("inverse function: x^7+9",
+              out.get("ok") and out.get("display") == inv_choices2[3], "got %r" % (out,))
+        inv_choices3 = [r"f^{-1}(x)=x^{2}+3", r"f^{-1}(x)=x^{2}-3", r"f^{-1}(x)=\sqrt{x+3}"]
+        out = solve({"expr": r"f(x)=sqrt(x-3), f^(-1)(x)", "kind": "inversefunc",
+                     "mathFrom": "inline", "choices": inv_choices3,
+                     "prompt": r"For the function \(f(x)=\sqrt{x-3}\), find \(f^{-1}(x)\).",
+                     "skillcode": "inverseFunctionsMultistepLevel1", "ansType": 2})
+        check("inverse function: sqrt(x-3)",
+              out.get("ok") and out.get("display") == inv_choices3[0], "got %r" % (out,))
 
         # conversions reported for the numeric-rationalize path
         out = solve({"expr": "0.35*2", "kind": "arithmetic", "hints": {"ways": {"float→exact rational": 3}}})

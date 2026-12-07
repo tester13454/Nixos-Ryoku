@@ -32,7 +32,7 @@
 }:
 
 let
-  version = "0.7.12";
+  version = "0.7.15";
   # v0.7.7: the local Ollama daemon is the default brain — it needs no API
   # key, and the same model tags (gemma4:e2b / gemma4:e4b) are installed
   # there.

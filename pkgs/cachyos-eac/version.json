@@ -1,0 +1,24 @@
+{
+  "_comment": "Prebuilt Arch packages from the CachyOS binary repository. These are CachyOS-signed; do not rebuild or re-sign them. Re-pinned 2026-12-03 against the live mirror (the EAC kernel had rolled 7.3.5-2 -> 7.3.7-2; systemd-boot and the signing key were unchanged). kernel-config is extracted from the signed 7.3.7 vmlinuz with IKCFG. When the mirror rolls forward the hash check fails loudly; update pkgver, pkgrel, modDirVersion, hash and the extracted config from https://mirror.cachyos.org/repo/x86_64/cachyos/.",
+  "checkedAt": "2026-12-03",
+  "kernel": {
+    "hash": "sha256-F0tSYYjsobYz0JxiVoXHLpS7inQElZCSAFJGyK2CUT8=",
+    "modDirVersion": "7.3.7-2-cachyos-eac",
+    "pkgname": "linux-cachyos-eac",
+    "pkgrel": "2",
+    "pkgver": "7.3.7",
+    "url": "https://mirror.cachyos.org/repo/x86_64/cachyos/linux-cachyos-eac-7.3.7-2-x86_64.pkg.tar.zst"
+  },
+  "signingKey": {
+    "hash": "sha256-qnr47+0KwggYoPxCMiFQckI3arqzJJusQVJN3ztLxI0=",
+    "pkgname": "cachyos-eac-signing-key",
+    "pkgver": "1-2",
+    "url": "https://mirror.cachyos.org/repo/x86_64/cachyos/cachyos-eac-signing-key-1-2-any.pkg.tar.zst"
+  },
+  "systemdBoot": {
+    "hash": "sha256-VVOov5qZydkkFEFOmRT7A1YIrr8AnDea8NNnJXqt/KY=",
+    "pkgname": "systemd-boot-cachyos-signed",
+    "pkgver": "262.2_1-1",
+    "url": "https://mirror.cachyos.org/repo/x86_64/cachyos/systemd-boot-cachyos-signed-262.2_1-1-x86_64.pkg.tar.zst"
+  }
+}

@@ -112,10 +112,22 @@ writeShellApplication {
 
     # ---------------------------------------------------------------- 3
     echo "3. Kernel and modules signed with a well-known key"
-    unk "not decidable from user space"
-    note "Epic verifies the kernel signature against their published list of"
-    note "well-known keys. Only the distribution that owns the key can"
-    note "arrange this — see docs/FORTNITE-LINUX.md"
+    case "$(uname -r)" in
+      *-cachyos-eac)
+        ok "running the CachyOS-signed EAC kernel ($(uname -r))"
+        note "the signature only counts when this kernel was started by the"
+        note "CachyOS-signed systemd-boot entry; confirm the whole chain with"
+        note "verify the whole chain with: sudo cachyos-eac-verify"
+        note "(docs/FORTNITE-LINUX.md)"
+        ;;
+      *)
+        unk "not decidable from user space"
+        note "the running kernel ($(uname -r)) is not the CachyOS EAC kernel, so"
+        note "Epic will not accept this boot session. Boot the EAC entry"
+        note "boot the EAC entry with: sudo cachyos-eac-boot-once"
+        note "see docs/FORTNITE-LINUX.md"
+        ;;
+    esac
     echo
 
     # ---------------------------------------------------------------- 4
@@ -257,6 +269,20 @@ writeShellApplication {
       fi
     else
       unk "kernel built without CONFIG_MODULE_SIG"
+    fi
+    echo
+
+    # --------------------------------------------------------------- 11
+    echo "11. Easy Anti-Cheat service pre-installed"
+    # Epic's own installer cannot run from inside Proton on NixOS (exit 127,
+    # surfaced as "service installation failed with 13"), so the unit has to be
+    # declared by the configuration (my.fortnite.eacSetupBinary).
+    if systemctl cat easyanticheat_eos.socket >/dev/null 2>&1; then
+      ok "easyanticheat_eos.socket is declared"
+    else
+      no "no easyanticheat_eos.socket unit"
+      fix "set my.fortnite.eacSetupBinary to the EasyAntiCheat_EOS_Setup copy"
+      fix "from the Fortnite install, then rebuild (docs/FORTNITE-LINUX.md)"
     fi
     echo
 

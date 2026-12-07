@@ -1,280 +1,284 @@
-# Fortnite on Linux — Epic's announcement, and what it takes on NixOS
+# Fortnite on Linux — Epic's beta, and how this repo boots it
 
-**Status: 2026-10-21. Fortnite is *not* playable on Linux yet. This page
-records what Epic announced, which of their requirements this machine
-already satisfies, which ones are out of reach, and what the NixOS project
-is doing about the rest.**
+**Status: 2026-12-03. Fortnite is playable on Linux (beta since 2026-12-02).**
+The Windows build runs through Proton, installed and launched from Epic's
+native Linux launcher, gated by **Easy Anti-Cheat Linux v2**. This repository
+now ships the boot chain that makes that possible on NixOS:
+`my.features.fortniteReady` builds a separate protected-game entry around the
+prebuilt, **CachyOS-signed** `linux-cachyos-eac` kernel and the CachyOS-signed
+systemd-boot. Your everyday system keeps booting Limine with the stock kernel.
 
-## What Epic announced (2026-10-14)
+This page is the runbook. Read the whole thing before touching Secure Boot.
 
-Two posts on the same day:
+## What Epic shipped
 
-- **[Epic Games Store news — "The new Epic Games Launcher is finally here in
-  Preview"](https://store.epicgames.com/news/epic-games-launcher-preview)** —
-  Epic's first-party launcher, rebuilt on Tauri/WebView, ships for Windows,
-  macOS and **Linux** (AppImage and `.deb`). It is the first native Linux
-  Epic Games Store client ever.
-- **[Epic Online Services tech blog — "Introducing Easy Anti-Cheat Linux
-  v2"](https://onlineservices.epicgames.com/news/introducing-easy-anti-cheat-linux-v2)**
-  — the anti-cheat rebuild that gates Fortnite.
+From the EOS announcement and its FAQ:
 
-The exact wording, from the EGS post:
+- Fortnite's **Windows version** runs on Linux through Proton, from the new
+  **Epic Games Launcher** (Linux preview since 2026-10-14).
+- Tested and supported: **Bazzite, CachyOS, Fedora, Omarchy, Ubuntu**. "Any
+  distro that meets the requirements … should be compatible."
+- **No tournaments** yet — they have integrity requirements v2 does not cover.
+- **Steam Deck / Steam Machine are excluded**: SteamOS does not support the
+  Secure Boot features v2 relies on.
+- A failed check shows an error, **never a ban**.
 
-> "To bring Fortnite to Linux, we are rebuilding Easy Anti-Cheat (EAC) and
-> working with distro maintainers on security requirements. Once it's working
-> with a **critical mass of distro maintainers**, we'll bring Fortnite to
-> Linux **via the Epic Games Launcher**."
+EAC v2 installs no kernel module. It requires, at protected-game start:
 
-And from the EOS post:
+| # | Requirement | What it means |
+|---|---|---|
+| 1 | Kernel **and** every module signed with a well-known key | The running kernel image must verify against Epic's list |
+| 2 | TPM 2.0 enabled | Firmware exposes `/sys/class/tpm/tpm0` |
+| 3 | Secure Boot enabled, only well-known keys in `db` | Firmware rejects anything else |
+| 4 | Measured boot | The boot manager extends PCRs with what it loaded |
+| 5 | IOMMU on, passthrough off | `iommu.passthrough=0` |
+| 6 | Kernel lockdown, integrity mode | Blocks even root from tampering with the kernel |
+| 7 | Kexec disabled at boot | `sysctl.kernel.kexec_load_disabled=1` |
+| 8 | BPF LSM active | `lsm=…,bpf` |
 
-> "This is why Fortnite isn't available on Linux yet, but it's coming."
+Epic's published well-known list (October) is Canonical, Fedora, Universal
+Blue, Debian, openSUSE, SUSE Linux Enterprise, Rocky Linux, Microsoft UEFI CA
+and AlmaLinux. CachyOS is **not** on that published list, but CachyOS shipped
+`linux-cachyos-eac` plus a CachyOS-signed systemd-boot for the launch, and the
+NixOS port that reached the Fortnite lobby on 2026-12-02 reports that Epic
+accepted the **CachyOS EAC CA**. Treat that as beta behavior: it is not in the
+published FAQ, and Epic can change it.
 
-**Still unknown:** no release date, no Steam Deck support, no statement on
-whether the Linux build is native or the Windows build under the launcher's
-bundled GE-Proton, no Linux system requirements, and the "critical mass"
-threshold is undefined. GamingOnLinux still lists Fortnite → Easy Anti-Cheat
-→ **Broken**.
+Epic's FAQ also answers the obvious question — you may keep your own Secure
+Boot keys for every other boot path, because the requirement is scoped to "the
+keys used to verify the boot chain and kernel modules for the boot session
+where a protected game runs". Enrol your own keys in **db**, never as **MOKs**:
+every enrolled MOK must be well-known.
 
-## How EAC Linux v2 works
+## Why a kernel built by this flake cannot work
 
-It installs **no kernel module**. At protected-game launch it checks a
-handful of system requirements, then runs a **systemd service** and **eBPF
-programs** for as long as the game is open. A failed check produces an error
-message — **never a ban**.
+NixOS has no distribution signing key on Epic's list, and a locally built
+kernel is signed with *your* key. The firmware would accept it (it is in your
+`db`); EAC would not. Building with `boot.kernelPatches` to add lockdown does
+not help either — it changes the signature, not who owns the key.
 
-## The eight requirements, and this machine
+So this repo does what CachyOS does, with NixOS doing the initrd:
 
-`fortnite-readiness` (shipped by `my.features.fortniteReady`) checks all of
-them against the running system. Here is the state of this machine.
+- `linux-cachyos-eac` is a **binary repackaging** of the Arch package from the
+  CachyOS mirror (`pkgs/cachyos-eac`). The `bzImage` and all 6,594 modules keep
+  the signatures CachyOS applied. The derivation only adds `depmod` metadata
+  (`modules.dep` and friends), which pacman would normally write.
+- The boot manager is the **CachyOS-signed systemd-boot**, installed as its own
+  firmware entry. systemd-boot verifies against `db` and measures what it loads;
+  Limine does neither, which is why the Limine entry NixOS generates for the
+  specialisation is **not** EAC-valid.
+- NixOS builds the **initrd** from that kernel's own module tree, so stage-1
+  loads signed versions of the same kernel.
+- The anti-cheat **systemd service** is declared by the configuration, because
+  Epic's installer cannot run from inside Proton on NixOS (see error 13 below).
 
-| # | Epic's requirement | This machine | How it is met |
-|---|---|---|---|
-| 1 | Kernel **and** every module signed with a key on Epic's **well-known** list | ✗ | **Not reachable from a config.** Needs a distribution-owned CA, a Microsoft-signed `shim`, and an entry on Epic's list. See "The blocker" below. |
-| 2 | TPM 2.0 present and enabled | ✓ | The firmware exposes `MSFT0101` (TPM 2.0). `security.tpm2.enable` in the protected profile. |
-| 3 | Secure Boot on, **only well-known keys** | ✗ | Secure Boot is currently *disabled* in the firmware (`bootctl status`: "disabled (setup)"). Even enabled with a self-signed key it fails #1 — Epic requires every enrolled MOK to be well-known. |
-| 4 | Measured boot | ✓ | Limine 12.9.3 (installed) has supported measured boot since 12.1.0; `measured_boot: yes` is set in `boot.loader.limine.extraConfig`. Limine extends PCR 8/9 and needs the firmware to expose `EFI_TCG2_PROTOCOL`. |
-| 5 | IOMMU on, passthrough off | ✓ | `iommu.passthrough=0` and `iommu.strict=1` in the protected boot entry. (On AMD the IOMMU is on by default; `amd_iommu=on` is *not* a valid kernel option — only `off`/`force_enable`/`force_isolation` are.) |
-| 6 | Kernel lockdown, integrity mode, enabled at boot | ✗ | nixpkgs' stock kernel is built with `CONFIG_SECURITY_LOCKDOWN_LSM=no`, so `lockdown=integrity` would be a no-op. Making it real means a **second kernel** (a patched one) plus a rebuilt initrd — deliberately not done, see below. |
-| 7 | Kexec explicitly disabled at boot | ✓ (in the protected entry) | `sysctl.kernel.kexec_load_disabled=1` on the kernel command line — the *boot-time* form Epic asks for, the same one RakuOS uses. `boot.kexec.enable = false` as well. |
-| 8 | BPF LSM loaded and active | ✓ | Already true: `lsm=landlock,yama,bpf`. |
+Nothing in the EAC boot chain is rebuilt, re-signed or stripped. `sbctl` must
+never touch `EFI/cachyos-eac`: a second signature makes EAC treat the kernel as
+tampered with.
 
-### A note on requirement 6 (lockdown) and the "no second kernel" decision
+## What the module installs
 
-`CONFIG_SECURITY_LOCKDOWN_LSM` selects `CONFIG_MODULE_SIG`, and under
-`lockdown=integrity` the kernel **refuses unsigned modules** regardless of
-`module.sig_enforce` (`kernel/module/signing.c`:
-`security_locked_down(LOCKDOWN_MODULE_SIGNATURE)`).
+`my.features.fortniteReady = true` (already on in `hosts/nixos.nix`) adds:
 
-Making the requirement real on NixOS means a *patched* kernel, via
-`boot.kernelPatches` with `structuredExtraConfig`:
+| Path / command | What it is |
+|---|---|
+| `specialisation.fortnite` | the EAC kernel + a NixOS initrd for it, with `lockdown=integrity lsm=landlock,lockdown,yama,integrity,bpf iommu.passthrough=0 intel_iommu=on amd_iommu=on module.sig_enforce=1 sysctl.kernel.kexec_load_disabled=1` |
+| `cachyos-eac-enroll-db` | one-time Secure Boot key setup (own key + CachyOS EAC CA) |
+| `cachyos-eac-sign` | signs this machine's own boot chain with the sbctl key; never the CachyOS files |
+| `cachyos-eac-install` | copies the CachyOS-signed boot manager, kernel and NixOS initrd to the ESP, writes the loader entry and a firmware entry |
+| `cachyos-eac-boot-once` | sets EFI `BootNext` to that entry and reboots |
+| `cachyos-eac-verify` | post-boot check of every EAC requirement plus the signatures |
+| `fortnite-readiness` | read-only requirement checker (also lists the EAC service) |
+| `sbctl`, `sbsigntool`, `efibootmgr`, `mokutil` | the tools the runbook calls by hand |
 
-```nix
-boot.kernelPatches = [
-  {
-    name = "eac-linux-v2-lockdown";
-    patch = null;
-    structuredExtraConfig = {
-      SECURITY_LOCKDOWN_LSM.tristate = lib.mkForce "y";
-      SECURITY_LOCKDOWN_LSM_EARLY.tristate = lib.mkForce "y";
-      MODULE_SIG.tristate = lib.mkForce "y";   # Kconfig selects it anyway
-    };
-  }
-];
+The daily generation is untouched: same kernel, same command line, same
+bootloader. The specialisation is a **second boot path**, not a replacement.
+
+## Runbook
+
+### 0. Know what can break
+
+Enabling Secure Boot changes what the TPM measures. **BitLocker** on a dual
+boot may ask for its recovery key; a **TPM-bound LUKS** volume may ask for its
+passphrase. Have both ready, and know how to disable Secure Boot in the
+firmware before you start. This machine's Secure Boot was disabled in December
+2026 (`bootctl status`), so the runbook starts from Setup Mode.
+
+### 1. Build the entry
+
+```sh
+sudo nixos-rebuild switch --flake ~/nixos#nixos
 ```
 
-That works — the kernel builds, and the config comes out with
-`CONFIG_SECURITY_LOCKDOWN_LSM=y` — but it means a **second full kernel
-build** plus a rebuilt initrd for the specialisation, every time the kernel
-config changes. nixpkgs' deterministic per-module signing (`kmodigest`)
-landed upstream in [nixpkgs#571181](https://github.com/NixOS/nixpkgs/pull/571181)
-on 2026-10-14 — **after** the nixpkgs revision this flake is pinned to
-(2026-07-29) — so until the pin moves past it, out-of-tree modules built
-outside the kernel derivation are unsigned and would be refused under
-lockdown anyway. The **Vader 3 Pro driver** (`pkgs/hid-vader3`) is the
-casualty.
+The first build downloads ~190 MB of CachyOS packages and builds an initrd from
+their module tree. The EAC kernel is **not** compiled.
 
-Since Fortnite is not released for Linux yet, the trade is not worth it:
-**the protected boot entry uses the stock kernel**, and requirement 6 is
-reported as *failed* by `fortnite-readiness` rather than papered over. When
-Fortnite actually ships, enable the patch above, move the nixpkgs pin past
-#571181, and the requirement becomes satisfiable with the Vader 3 Pro driver
-still working.
+### 2. Install Fortnite and copy Epic's anti-cheat helper
 
-## The blocker: requirement 1
+Install Fortnite from the Epic Games Launcher (`my.features.epicGamesLauncher`),
+then copy `EasyAntiCheat_EOS_Setup` out of the game's `EasyAntiCheat` directory
+inside the Proton prefix — for example:
 
-Epic's "well-known" list has nine entries — Canonical, Fedora, Universal
-Blue, Debian, openSUSE, SUSE Linux Enterprise, Rocky Linux, AlmaLinux and
-the Microsoft UEFI CA. Those are the Linux Foundation's **Microsoft UEFI CA**
-keyholders: the public certificate is free, the **private key is not** — it
-is only given to the distributions the Linux Foundation has signed
-agreements with.
+```sh
+find ~/.local/share/com.epicgames.eglv2 -name 'EasyAntiCheat_EOS_Setup' -type f
+```
 
-Consequences for NixOS:
+Put it somewhere stable and point the module at it:
 
-- **NixOS is not an LF member** and has deliberately chosen independent
-  governance (NixOS Foundation board, 2024), so it has no path to that key.
-- Epic's own FAQ says explicitly that **NixOS (like Arch, Gentoo, CachyOS,
-  Garuda and Nobara) does not pass today**, and that *every* enrolled MOK
-  must be well-known — so a self-signed sbctl/Limine/Lanzaboote key cannot
-  work either.
-- Epic's list is maintained privately for now; opening it up and taking
-  community PRs was promised, not done.
+```nix
+my.fortnite.eacSetupBinary = "/home/mst/eac/EasyAntiCheat_EOS_Setup";
+```
 
-### It is not impossible — it is unfinished
+Rebuild (and re-run `cachyos-eac-sign`). Without this, the first protected
+launch fails with **"Easy Anti-Cheat service installation failed with 13"** —
+Epic's FHS helper cannot load `libsystemd.so.0` from the Proton sandbox. The
+service is socket-activated and only runs while a protected game runs.
 
-**RakuOS** (2026-10-17) proves the technical path end to end: a distro-owned
-key, a Microsoft-signed `shim` + GRUB, `lockdown=integrity`,
-`module.sig_enforce=1`, `iommu.passthrough=0`, `sysctl.kernel.kexec_load_disabled=1`,
-the BPF LSM, every out-of-tree driver signed in CI, and a `rakuos eac-check`
-command. Its own words:
+### 3. Secure Boot keys (one time)
 
-> "on a correctly set up machine the result is **yellow**, not green. RakuOS
-> meets every requirement on its side, but the RakuOS key still has to be
-> added to Epic's list of well-known keys. We're waiting on Epic for that
-> step."
+If the firmware is not in Setup Mode and you have no sbctl keys:
 
-So the hard part is organisational, not technical.
+1. Firmware setup → disable Secure Boot → clear the Secure Boot keys (ASUS:
+   Advanced → Boot → Secure Boot → Key Management → delete keys).
+2. Confirm: `sudo sbctl status` (Setup Mode: Enabled).
+3. Enrol:
 
-### What the NixOS project is doing
+```sh
+sudo cachyos-eac-enroll-db            # review the plan
+sudo cachyos-eac-enroll-db --execute  # create own keys + enrol Microsoft + CachyOS EAC CA
+```
 
-[nixpkgs#549372 — "Tracking: End-to-end NixOS boot security"](https://github.com/NixOS/nixpkgs/issues/549372)
-(opened 2026-08-05 by @emilazy and @ElvishJerricco, funded by the **NLnet
-NGI Fediversity** grant `NixOS-verifiedboot`). All six linked PRs are merged:
+`db` must list your **Database Key**, Microsoft's certificates and
+**CachyOS EAC CA**. Do not run it twice: sbctl does not deduplicate and firmware
+key storage is small.
 
-| PR | Merged | What it landed |
-|---|---|---|
-| #545457 `autopen: init` | 2026-08-27 | a signing tool that runs *inside* Nix builds, keeping builds pure and reproducible |
-| #549373 `mkSignedPackages: init` | 2026-08-28 | signs `shim`, `systemd-boot`, `fwupd-efi`. *"Signing of kernel images will come in a follow-up PR"* — **that PR does not exist yet** |
-| #571141 / #571142 / #571170 | 2026-10-09/10/11 | kernel builder cleanups; keep `vmlinux` so a signed `vmlinuz.efi` can be rebuilt afterwards |
-| #571181 `kmodigest` | 2026-10-14 | `MODULE_SIG = yes`, `SECURITY_LOCKDOWN_LSM = yes`, deterministic per-module certificates |
+If you already use Secure Boot with sbctl keys, the same command switches to the
+append path (`--append --partial db`) and keeps everything enrolled.
 
-The project's own position (Emily, [NixOS Discourse,
-2026-10-15](https://discourse.nixos.org/t/eac-linux-v2-requirements-vs-boot-security-work-in-549372/80560/9)):
+### 4. Sign your own boot chain
 
-> "I wouldn't be holding your breath to play Fortnite on NixOS when EAC
-> Linux v2 launches! That said, I don't think there should be any **technical**
-> obstacle to having NixOS trusted by Epic. The requirements seem **wholly
-> compatible** with our work."
+```sh
+sudo cachyos-eac-sign
+sudo sbctl verify        # every file must show a tick
+```
 
-and, on the remaining steps:
+This signs **Limine, the fallback loader and the NixOS kernels** with your key —
+the everyday chain. It deliberately skips `EFI/cachyos-eac`. The EAC chain is
+verified by the CachyOS EAC CA instead.
 
-> "Getting official first-party NixOS hardware-backed signing keys deployed,
-> successfully going through the shim review process and Microsoft signing,
-> and coordinating with Epic to get NixOS trusted would all individually be
-> significant further milestones beyond the current technical work."
+**After every `nixos-rebuild switch`** the boot manager and kernel copies under
+`/boot` are rewritten and lose their signature. Re-run `sudo cachyos-eac-sign`
+before rebooting, or the firmware will refuse to boot with Secure Boot on.
+(Selecting an older generation, or disabling Secure Boot, gets you back.)
 
-Getting a `shim` signed by Microsoft means: a Microsoft Partner Center
-account, an **EV code-signing certificate** (paid), the volunteer
-[shim review board](https://github.com/rhboot/shim-review) (typically 2–3
-months), an FIPS 140-2 L2 HSM, and a signed SPDX SBOM. Rocky Linux's
-[submission #529](https://github.com/rhboot/shim-review/issues/529) is the
-recent worked example: accepted 2026-04-17, signed 2026-05-20.
+### 5. Install the EAC entry
 
-**NixOS is not asking users to contact Epic** while the keys do not exist
-yet — the request would be premature. This machine's own readiness is
-therefore a *preparation*, not a solution.
+```sh
+sudo cachyos-eac-install --dry-run            # review
+sudo cachyos-eac-install --write-loader-conf
+```
 
-## What this flake does about it
+Files written:
 
-### `my.features.epicGamesLauncher`
+```
+ESP/EFI/cachyos-eac/systemd-bootx64.efi   CachyOS-signed systemd-boot
+ESP/EFI/cachyos-eac/vmlinuz               CachyOS-signed EAC kernel
+ESP/EFI/cachyos-eac/initrd                NixOS initrd for that kernel
+ESP/loader/entries/cachyos-eac.conf       boot entry
+ESP/loader/loader.conf                    default = cachyos-eac.conf
+```
 
-Installs the **Epic Games Launcher** (Epic's native Linux Preview build)
-from `pkgs/epic-games-launcher`. There is no nixpkgs package for it — only
-`heroic` (the third-party client) and `legendary-gl` exist.
+`--write-loader-conf` matters here: this ESP already has a
+`loader/loader.conf` from an older systemd-boot install, whose default is a
+stale NixOS entry. Without the flag, the CachyOS boot manager would follow that
+default and start the wrong kernel. The boot **order** is not changed: Limine
+stays the everyday default, and the new "CachyOS EAC" firmware entry is only
+used when you ask for it.
 
-The package is built from Epic's official **AppImage**, unpacked and run
-inside an FHS environment via nixpkgs' `appimageTools`:
+Keep ~50 MiB free on the ESP.
 
-- the AppImage is a self-contained bundle (its own GTK 3, WebKit2GTK and
-  ICU 70) and its inner binaries are dynamically linked against
-  `/lib64/ld-linux-x86-64.so.2` — which on NixOS is the *"this is not a Nix
-  binary"* stub. `appimageTools` exists for exactly that: it extracts the
-  AppImage and runs its `AppRun` under bubblewrap with a working loader and
-  a coherent set of X11/GL libraries.
-- the desktop entry is written here (the AppImage's own `Exec=EpicGamesLauncher
-  %u` does not point at the FHS wrapper), and the 256×256 icon is taken
-  from the AppImage.
+### 6. Boot it
 
-**Why the AppImage and not the `.deb`?** Epic ships both. The `.deb` is the
-tidier artifact — a plain Tauri/WebKit2GTK app that links against system
-libraries, so nixpkgs' own `webkitgtk_4_1` could be used instead of a
-bundled copy. It was the first implementation here, and it *runs*: the app
-starts, the web process spawns, the React frontend completes its startup
-and the launcher reports `paint_observed=true`. But on this machine
-(Wayland/Hyprland, AMDGPU) it never presents anything — the window stays an
-empty gray/black surface showing the desktop through it. Neither
-`WEBKIT_DISABLE_COMPOSITING_MODE=1` nor overriding `GDK_BACKEND` changed
-that. The AppImage, in its FHS environment, renders the UI correctly. Since
-the launcher is in Preview and ships new builds several times a week,
-"works" beats "tidier".
+Enable Secure Boot in the firmware, then:
 
-The download URL is **version-agnostic** (Epic's CDN redirects it to the
-current build), and the redirect's `Location` header names that build's
-version — so a HEAD request detects a new release without downloading
-anything. That is exactly what the repo's updater does:
+```sh
+sudo cachyos-eac-boot-once      # sets BootNext and reboots
+```
 
-- **`nixified update`** (which runs `check-updates`) probes the URL with a
-  HEAD request, compares the version against `version =` in the package
-  file, and on a mismatch prefetches the new AppImage's hash, rewrites
-  `version` and `hash`, and builds the package to verify. The launcher is
-  its registry entry with the `redirect` probe type in
-  `pkgs/check-updates/default.nix`.
-- **Standalone**: `nix run .#nixosConfigurations.nixos.pkgs.epic-games-launcher.updateScript`
-  performs the same self-editing bump by hand.
+`BootNext` applies to one boot only; the next reboot returns to Limine. You can
+also pick "CachyOS EAC" in the firmware's one-time boot menu — but never start
+`linux-cachyos-eac` from the Limine menu.
 
-The only manual case left is a hash mismatch at build time (for example if
-Epic publishes between the probe and the fetch), and its error message
-carries the new hash to paste.
+### 7. Verify, then play
 
-### `my.features.fortniteReady`
+```sh
+sudo cachyos-eac-verify     # all checks must pass
+fortnite-readiness          # independent, read-only second opinion
+```
 
-Prepares the machine and makes the remaining gap measurable:
+Then start Fortnite from the Epic Games Launcher. The launcher downloads
+GE-Proton itself into `~/.local/share/com.epicgames.eglv2/compat/runtime/`.
+Expect one polkit prompt on the very first protected launch while EAC records
+the product id and authorises your user.
 
-- **a separate protected-game boot entry** — a NixOS *specialisation*
-  (`specialisation.fortnite`), reachable from the Limine menu or with
-  `sudo /run/current-system/specialisation/fortnite/bin/switch-to-configuration test`.
-  It carries the command line `iommu.passthrough=0 iommu.strict=1
-  sysctl.kernel.kexec_load_disabled=1`, plus `security.tpm2.enable` and no
-  kexec service. **The daily system is untouched** — it keeps the stock
-  kernel and the stock command line, exactly as Epic's FAQ suggests
-  ("you can easily toggle between an anti-cheat compatible boot path for
-  playing protected games and one that you control yourself").
-  It uses the **stock kernel** on purpose: see the note on requirement 6
-  above — a patched kernel is not worth building for a game that is not
-  released yet. Only the initrd is rebuilt (it carries the different
-  command line).
-- **`fortnite-readiness`** — a read-only, unprivileged checker that reports
-  every requirement with a "Fix:" line. Run it any time:
+## Verifying by hand
 
-  ```
-  fortnite-readiness
-  ```
+```sh
+uname -r                                   # 7.3.7-2-cachyos-eac
+cat /proc/cmdline                          # lockdown=integrity module.sig_enforce=1 …
+cat /sys/kernel/security/lockdown          # [integrity]
+cat /sys/kernel/security/lsm               # …,bpf
+cat /sys/module/module/parameters/sig_enforce   # Y
+cat /proc/sys/kernel/kexec_load_disabled   # 1
+mokutil --sb-state                         # SecureBoot enabled
+sbctl list-enrolled-keys | grep 'CachyOS EAC CA'
+systemctl status easyanticheat_eos.socket
+```
 
-  It exits 0 when every locally verifiable requirement passes and 1
-  otherwise; requirements that cannot be decided from user space (the
-  well-known key check) are reported as UNKNOWN rather than failed.
+## Troubleshooting
 
-- **measured boot** in the Limine configuration (global, and harmless —
-  Limine falls back to "no" when the firmware has no `EFI_TCG2_PROTOCOL`).
+| What you see | Likely cause |
+|---|---|
+| Firmware: Secure Boot violation | CachyOS EAC CA not in `db`, or `sbctl` signed the CachyOS files (two signatures) |
+| Boots, but the game says the system is not supported | wrong entry: the EAC options are missing from the measured cmdline. Check `/proc/cmdline`, then `sudo cachyos-eac-boot-once` |
+| Kernel panic, root cannot be mounted | the EAC kernel was started with another kernel's initrd; re-run `cachyos-eac-install` |
+| `dmesg`: `module verification failed` | an unsigned or out-of-tree module; the EAC kernel only loads its own signed modules |
+| Game starts, EAC complains about the environment | IOMMU off in firmware, or `iommu.passthrough` not 0; run `cachyos-eac-verify` |
+| Error 13 on first launch | `my.fortnite.eacSetupBinary` not set / binary not built; see step 2 |
+| Limine starts instead of the EAC entry | firmware lost the entry after an update/reset; re-run `cachyos-eac-install` |
 
-## What the launcher can and cannot do today
+## Known limitations
 
-The launcher is live and works: it signs in, browses the store and installs
-games. Windows-only titles are run through **GE-Proton**, which the launcher
-downloads itself into `~/.local/share/com.epicgames.eglv2/compat/runtime/`
-— nothing to configure on the NixOS side.
-
-**Fortnite itself is not in the store for Linux yet.** When it lands, it will
-be distributed through this launcher, and it will need the protected boot
-entry.
+- **One data point.** The approach was verified end to end on one AMD machine
+  (systemd-boot, sbctl keys) on 2026-12-02: Secure Boot + TPM boot, every check
+  green, anti-cheat service running, Fortnite in the lobby. This repo adapts it
+  to Limine + a NixOS specialisation; that exact combination has not been
+  booted here yet. Firmware, GPU and future EAC builds can all differ.
+- **Beta.** Tournaments are unsupported, Epic may tighten checks, and the
+  CachyOS CA trust is not in the published key list.
+- **No out-of-tree modules.** The EAC kernel only loads modules signed at its
+  build time, so `boot.extraModulePackages` are dropped for that entry. On this
+  host that is the Flydigi Vader 3 Pro driver: the controller falls back to
+  generic HID in the EAC session. NVIDIA/ZFS/r8125 have prebuilt CachyOS
+  packages but are not wired up here; a ZFS root is refused by an assertion.
+- **Pinned kernel.** `pkgs/cachyos-eac/version.json` pins 7.3.7-2 and its hash.
+  Module ABI only matches that exact kernel. When the mirror rolls forward the
+  fetch fails loudly; update `pkgver`, `modDirVersion`, `pkgrel` and `hash`
+  (the URL is predictable) to the current `linux-cachyos-eac` package.
+- **Shared ESP config.** The CachyOS systemd-boot reads the same
+  `loader/loader.conf` and `loader/entries/` as any other systemd-boot on this
+  partition.
+- **Re-signing after every rebuild** is manual (step 4). Automating it in an
+  activation script would sign before the firmware next starts, but it would
+  also silently rewrite Secure Boot state on every switch — not something this
+  repo does behind the operator's back.
 
 ## Sources
 
-- <https://store.epicgames.com/news/epic-games-launcher-preview>
+- <https://onlineservices.epicgames.com/news/eac-linux-v2-brings-fortnite-to-linux-in-beta>
 - <https://onlineservices.epicgames.com/news/introducing-easy-anti-cheat-linux-v2>
-- <https://launcher.epicgames.com/> (launcher system requirements)
-- <https://github.com/NixOS/nixpkgs/issues/549372> (NixOS boot security)
-- <https://discourse.nixos.org/t/eac-linux-v2-requirements-vs-boot-security-work-in-549372/80560>
-- <https://rakuos.org/blog/release-2026-10-17> (a distro that meets every requirement today)
-- <https://github.com/rhboot/shim-review> (getting a `shim` signed by Microsoft)
-- <https://www.gamingonlinux.com/anticheat/> (live anti-cheat compatibility list)
+- <https://www.epicgames.com/help/c-34254770/c-33726977/linux-a22610900>
+- <https://wiki.cachyos.org/configuration/easy_anti_cheat>
+- <https://cachyos.org/blog/2611-november-release/>
+- <https://github.com/nonetrix/nix-cachyos-kernel-eac> (working NixOS port, GPL-2.0)
+- <https://www.easy.ac/support/articles> (player guide)

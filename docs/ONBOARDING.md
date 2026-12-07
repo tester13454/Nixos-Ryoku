@@ -170,13 +170,16 @@ Verify: `./scripts/provision-secrets.sh --check`
   automatically; when Epic publishes, the build reports the new hash to
   paste in (or run
   `nix run .#nixosConfigurations.nixos.pkgs.epic-games-launcher.updateScript`).
-- **Fortnite / Easy Anti-Cheat Linux v2 readiness**:
-  `my.features.fortniteReady` — adds a *separate* protected-game boot entry
-  (a NixOS specialisation with IOMMU pinned to translated DMA, kexec disabled
-  at boot, TPM 2.0 userspace) and the `fortnite-readiness` checker. The
-  daily system and the kernel are untouched. Fortnite itself is not on Linux
-  yet and still needs a kernel signed with a key on Epic's well-known list —
-  see [docs/FORTNITE-LINUX.md](FORTNITE-LINUX.md).
+- **Fortnite / Easy Anti-Cheat Linux v2**: `my.features.fortniteReady` — the
+  playable mode. Fortnite has been on Linux since 2026-12-02 (Proton, Epic's
+  Linux launcher, EAC Linux v2). The flag builds a *separate* protected-game
+  boot entry around the prebuilt, CachyOS-signed `linux-cachyos-eac` kernel
+  plus the CachyOS-signed systemd-boot, and installs the boot-chain helpers
+  (`cachyos-eac-install/-boot-once/-verify/-enroll-db`, `cachyos-eac-sign`)
+  and the readiness checker. Your daily generation and Limine are untouched.
+  Secure Boot key enrolment, the one-time `EasyAntiCheat_EOS_Setup` copy and
+  re-signing after every rebuild are manual steps — the runbook is
+  [docs/FORTNITE-LINUX.md](FORTNITE-LINUX.md).
 - **WinBoat**: `my.features.winboat` installs WinBoat and enables the Docker
   daemon, adding the primary user to the `docker` group as upstream requires
   (that account is already in `wheel`). KVM must be enabled in firmware — the

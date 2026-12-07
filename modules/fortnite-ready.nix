@@ -1,72 +1,214 @@
-# Fortnite / Easy Anti-Cheat Linux v2 readiness.
+# Fortnite / Easy Anti-Cheat Linux v2 — the playable mode.
 #
-# Epic announced on 2026-10-14 that Fortnite will come to Linux via the
-# native Epic Games Launcher, once their rebuilt "EAC Linux v2" passes on the
-# machine. EAC v2 installs no kernel module: it checks a handful of system
-# requirements when a protected game starts, then runs a systemd service and
-# eBPF programs for as long as the game is open. A failed check is an error
-# message, never a ban.
+# Fortnite has been available on Linux since 2026-12-02 (beta): the Windows
+# build runs through Proton from Epic's native Linux launcher, gated by Easy
+# Anti-Cheat Linux v2. EAC v2 loads no kernel module; it requires a boot chain
+# whose kernel and modules are signed with a key Epic trusts, Secure Boot,
+# TPM 2.0, measured boot, IOMMU with translation, kernel lockdown in integrity
+# mode, kexec disabled and the BPF LSM.
 #
-# This module prepares what CAN be prepared and makes the rest measurable.
-# It does NOT make Fortnite playable on Linux — that needs a kernel signed
-# with a key on Epic's well-known list, which is a distribution-level
-# problem, not a configuration one. See docs/FORTNITE-LINUX.md for the full
-# write-up and the upstream NixOS work that will eventually close the gap.
+# A kernel built by this repo can never satisfy that: it would be signed with
+# this machine's key, which Epic does not trust. So this module boots the
+# prebuilt, CachyOS-signed `linux-cachyos-eac` kernel (the same binary CachyOS
+# ships to its own users) through the CachyOS-signed systemd-boot, as its own
+# firmware entry, with a NixOS-built initrd from that kernel's module tree.
+# Nothing is rebuilt or re-signed; the everyday system is untouched and keeps
+# booting Limine with the stock kernel.
 #
-# The strict settings live in a *specialisation* — a second kernel command
-# line reached through a separate boot-menu entry — so the daily system is
-# left alone. That mirrors Epic's own advice ("you can easily toggle between
-# an anti-cheat compatible boot path for playing protected games and one that
-# you control yourself").
+#   my.features.fortniteReady = true;
 #
-#   my.features.fortniteReady = true;   # in hosts/<name>.nix
+# One-time setup (docs/FORTNITE-LINUX.md has the full runbook):
+#   1. sudo cachyos-eac-enroll-db --execute     # own db key + CachyOS EAC CA
+#   2. sudo cachyos-eac-sign                   # sign Limine / NixOS kernels
+#   3. sudo cachyos-eac-install --write-loader-conf
+#   4. enable Secure Boot in the firmware, then: sudo cachyos-eac-boot-once
+#   5. sudo cachyos-eac-verify                  # after booting the EAC entry
 #
-# Boot it with:  sudo /run/current-system/specialisation/fortnite/bin/switch-to-configuration test
-# (or pick the "fortnite" entry in the Limine menu).
+# Re-run step 2 after every `nixos-rebuild switch`: the switch rewrites the boot
+# manager and kernel copies, dropping their signatures.
 { config, lib, pkgs, ... }:
 
 let
   cfg = config.my.features.fortniteReady;
+  fcfg = config.my.fortnite;
+
+  # Non-derivation package set (excluded from pkgs/default.nix's registry).
+  eac = pkgs.callPackage ../pkgs/cachyos-eac { };
+
+  # Epic's own anti-cheat service binary, packaged against the store's systemd.
+  # Only built when the operator has pointed at a copy from their install.
+  uid =
+    let
+      u = config.users.users.${config.ryoku.host.username}.uid;
+    in
+    if u == null then "1000" else toString u;
+  eacService = pkgs.callPackage ../pkgs/easyanticheat-eos {
+    src = fcfg.eacSetupBinary;
+    inherit uid;
+  };
+
+  # The command line Easy Anti-Cheat Linux v2 checks the measured cmdline for.
+  # Taken from the CachyOS EAC PKGBUILD and the CachyOS wiki. amd_iommu=on is
+  # included for AMD (IOMMU has to be on for both vendors); on Intel the
+  # intel_iommu=on entry does the same job.
+  eacKernelParams = [
+    "lockdown=integrity"
+    "lsm=landlock,lockdown,yama,integrity,bpf"
+    "iommu.passthrough=0"
+    "intel_iommu=on"
+    "amd_iommu=on"
+    "module.sig_enforce=1"
+    "sysctl.kernel.kexec_load_disabled=1"
+  ];
 in
 {
-  config = lib.mkIf cfg {
-    # The readiness checker — read-only, unprivileged, safe to run any time.
-    environment.systemPackages = [ pkgs.fortnite-readiness ];
+  options.my.fortnite = {
+    specialisationName = lib.mkOption {
+      type = lib.types.str;
+      default = "fortnite";
+      description = ''
+        Name of the NixOS specialisation that carries the EAC kernel. The
+        install script reads its kernel and initrd from
+        /run/current-system/specialisation/<name>.
+      '';
+    };
 
-    # The protected-game boot entry.
-    specialisation.fortnite = {
+    extraKernelParams = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      example = [ "amdgpu.ppfeaturemask=0xffffffff" ];
+      description = "Extra kernel parameters appended to the EAC boot entry.";
+    };
+
+    eacSetupBinary = lib.mkOption {
+      type = lib.types.nullOr lib.types.path;
+      default = null;
+      example = "/home/mst/eac/EasyAntiCheat_EOS_Setup";
+      description = ''
+        Path to Epic's `EasyAntiCheat_EOS_Setup` binary, copied out of the
+        Fortnite install (inside the Proton prefix, under the game's
+        EasyAntiCheat directory). Without it, EAC's first protected launch
+        fails with "Easy Anti-Cheat service installation failed with 13" on
+        NixOS, because Epic's installer cannot run from inside Proton.
+      '';
+    };
+  };
+
+  config = lib.mkIf cfg {
+    # The readiness checker, runnable any time (read-only, unprivileged).
+    environment.systemPackages = [
+      pkgs.fortnite-readiness
+
+      # The boot-chain helpers.
+      eac.cachyos-eac-install
+      eac.cachyos-eac-boot-once
+      eac.cachyos-eac-verify
+      eac.cachyos-eac-enroll-db
+      eac.cachyos-eac-sign
+
+      # Tools the runbook calls by hand; small, and every one of them is
+      # otherwise a "command not found" in the middle of a firmware step.
+      pkgs.sbctl
+      pkgs.sbsigntool
+      pkgs.efibootmgr
+      pkgs.mokutil
+    ];
+
+    # The protected-game boot entry. It runs the prebuilt, CachyOS-signed
+    # kernel with a NixOS initrd generated from that kernel's signed module
+    # tree. It is built here but must be started through the CachyOS-signed
+    # systemd-boot; the bootloader entry NixOS generates is not EAC-valid.
+    specialisation.${fcfg.specialisationName} = {
       inheritParentConfig = true;
 
       configuration = {
-        # EAC Linux v2 checks:
-        #   * kexec explicitly disabled at boot
-        #   * IOMMU on with passthrough off
-        #
-        # NOTE: kernel lockdown is NOT enabled here. nixpkgs' stock kernel
-        # is built with CONFIG_SECURITY_LOCKDOWN_LSM=no, so `lockdown=integrity`
-        # would be a no-op — and making it real means building a second
-        # kernel (a patched one, plus a rebuilt initrd for this
-        # specialisation), which is not worth it for a game that is not
-        # released for Linux yet. The requirement is reported as failed by
-        # fortnite-readiness, honestly. See docs/FORTNITE-LINUX.md.
-        boot.kernelParams = [
-          # AMD: the IOMMU is on by default; these two pin the DMA behaviour
-          # Epic asks for (translated domains, synchronous TLB invalidation).
-          "iommu.passthrough=0"
-          "iommu.strict=1"
-          # Kexec is disabled from the command line, not just at runtime:
-          # Epic asks for it to be "explicitly disabled at boot time".
-          "sysctl.kernel.kexec_load_disabled=1"
-        ];
+        boot.kernelPackages = lib.mkForce eac.linuxPackages-cachyos-eac;
+        boot.kernelPatches = lib.mkForce [ ];
+        boot.extraModulePackages = lib.mkForce [ ];
 
-        # Belt and braces: no kexec-tools and no prepare-kexec service in the
-        # protected profile either.
+        # mkAfter: the kernel honours only the last lsm= on the command line.
+        boot.kernelParams = lib.mkAfter (eacKernelParams ++ fcfg.extraKernelParams);
+
+        # Defence in depth: the measured cmdline option above is what EAC reads,
+        # this keeps kexec disabled for the running system too.
+        boot.kernel.sysctl."kernel.kexec_load_disabled" = 1;
         boot.kexec.enable = false;
 
-        # EAC's systemd service talks to the TPM; give it the userspace stack.
+        # EAC's service talks to the TPM; give it the userspace stack.
         security.tpm2.enable = true;
+
+        assertions = [
+          {
+            assertion = !(config.boot.supportedFilesystems.zfs or false);
+            message = ''
+              fortniteReady: ZFS is not usable with the EAC kernel. It only loads
+              modules signed at CachyOS build time, and linux-cachyos-eac-zfs is
+              not wired up here. Disable ZFS or my.features.fortniteReady.
+            '';
+          }
+        ];
       };
     };
+
+    warnings = [
+      ''
+        fortniteReady: the EAC kernel also appears as a normal NixOS boot entry
+        (specialisation "${fcfg.specialisationName}"). Starting it from Limine
+        does NOT pass Easy Anti-Cheat, because only the CachyOS-signed
+        systemd-boot entry is a verified, measured boot chain. Use
+        `sudo cachyos-eac-boot-once` and read docs/FORTNITE-LINUX.md.
+      ''
+    ]
+    ++ lib.optional (config.boot.extraModulePackages != [ ]) ''
+      fortniteReady: boot.extraModulePackages are dropped from the EAC entry
+      (the EAC kernel only loads modules signed with it). On this host that
+      includes the Flydigi Vader 3 Pro driver: the controller still works as a
+      generic HID gamepad in the EAC session, without the vendor fix. The normal
+      generation keeps both.
+    '';
+
+    # Epic's EAC service, pre-installed so the first protected launch does not
+    # try (and fail) to install it from inside the Proton sandbox.
+    systemd.sockets.easyanticheat_eos = lib.mkIf (fcfg.eacSetupBinary != null) {
+      description = "Easy Anti-Cheat (Epic Online Services) — starts the anti-cheat service when a protected game launches";
+      documentation = [ "https://easy.ac" ];
+      wantedBy = [ "sockets.target" ];
+      socketConfig = {
+        ListenSequentialPacket = "@easyanticheat_eos";
+        NonBlocking = "yes";
+      };
+    };
+
+    systemd.services.easyanticheat_eos = lib.mkIf (fcfg.eacSetupBinary != null) {
+      description = "Easy Anti-Cheat (Epic Online Services)";
+      documentation = [ "https://easy.ac" ];
+      requires = [ "easyanticheat_eos.socket" ];
+      startLimitIntervalSec = 10;
+      startLimitBurst = 20;
+      serviceConfig = {
+        ExecStart = "${eacService}/bin/easyanticheat_eos";
+        # Type=notify: the unit only counts as started once the service says so.
+        Type = "notify";
+        NotifyAccess = "main";
+        TimeoutStartSec = 10;
+        # Without this the binary treats a no-argument run as a mistyped setup
+        # command: prints its usage text, exits 1, and the socket hits its
+        # trigger limit — the game then still will not start.
+        Environment = [ "EAC_MODE_SERVICE=1" ];
+      };
+    };
+
+    # EAC's installer checks these paths before deciding it has to install
+    # anything. Providing them means it never tries to escalate out of the
+    # game's Proton sandbox.
+    systemd.tmpfiles.rules = lib.mkIf (fcfg.eacSetupBinary != null) [
+      "d /usr/local/bin 0755 root root -"
+      "L+ /usr/local/bin/easyanticheat_eos - - - - ${eacService}/bin/easyanticheat_eos"
+      "d /var/lib/easyanticheat_eos 0755 root root -"
+      "d /var/lib/easyanticheat_eos/authorizedusers 0755 root root -"
+      # One file per authorised UID.
+      "f /var/lib/easyanticheat_eos/authorizedusers/${uid} 0644 root root -"
+    ];
   };
 
   meta.maintainers = [ ];

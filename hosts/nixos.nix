@@ -86,9 +86,10 @@
     vader3Pro = true;
     bedrock = true;
     # The Epic Games Store launcher (Epic's native Linux Preview build) and
-    # the Easy Anti-Cheat Linux v2 readiness profile. The readiness profile
-    # only adds a separate protected-game boot entry; the daily system is
-    # unchanged. See docs/FORTNITE-LINUX.md.
+    # the Fortnite / Easy Anti-Cheat Linux v2 mode: a separate boot entry on
+    # the prebuilt, CachyOS-signed linux-cachyos-eac kernel. The daily system
+    # and Limine are unchanged. Boot it with `sudo cachyos-eac-boot-once`.
+    # See docs/FORTNITE-LINUX.md for the Secure Boot runbook.
     epicGamesLauncher = true;
     fortniteReady = true;
     waydroid = true;

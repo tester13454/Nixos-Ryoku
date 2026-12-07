@@ -7,8 +7,9 @@ the worktree**: you see only per-check verdicts (pass/fail + reason) in
 yourself with the allowed commands. Guard specifics (security-regression
 details, credential hits) are withheld from you and shown to the human at
 review. Run the checks yourself first so you iterate before the orchestrator
-judges you. All commands run from the worktree root, unprivileged, with
-zero activation.
+judges you. The harness itself runs from the worktree root, unprivileged,
+with zero activation; the agent may additionally use sudo and activate
+when the operator authorizes it.
 
 Environment: `NIXIFIED_DIR` must point at the worktree and
 `NIXIFIED_FLAKE` at the host being repaired (the orchestrator exports both;

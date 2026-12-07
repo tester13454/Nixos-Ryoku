@@ -55,8 +55,9 @@ health against the pre-update baseline. So:
    with its rationale — read it first; your failure class may already have
    a known fix to model after.
 
-## Non-negotiables (restated from AGENTS.md)
+## Ground rules
 
-No sudo, no activation, no push, no scope escape, no safety weakening, no
-secrets, minimal diff, cite the log line your fix answers to. The
-orchestrator verifies all of it independently.
+Minimal diff, cite the log line your fix answers to, and keep secrets out
+of the tree. Building is the cheap proof; `nixos-rebuild switch` and
+`sudo` are available when the operator authorizes them, and a switch is
+the only way to prove behavior — say what you activated.

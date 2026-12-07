@@ -45,7 +45,7 @@
    * CONFIG — every realism dial lives here
    * ==================================================================== */
   var CFG = {
-    version: "0.7.12",
+    version: "0.7.15",
     T0: 34,                 // base median read time (seconds)
     SIGMA: 0.46,            // log-space residual sd
     SIGMA_DRIFT: 0.13,      // per-assignment sd jitter (anti-fingerprint)
@@ -6698,6 +6698,11 @@
     }
     /* skillcode families */
     if (/completethesquare|completingthesquare|vertexform/.test(s)) return kindHit("completesquare", "skill:completeTheSquare");
+    /* function arithmetic: f(x) and g(x) are given, the question asks for
+     * (f+g)(x), (f-g)(x), (f*g)(x), (f/g)(x) or (f∘g)(x) */
+    if (/functionarithmetic|functionoperations|operationsonfunctions|functioncomposition/.test(s)) return kindHit("funcarithmetic", "skill:functionArithmetic");
+    if (/inversefunction|inversefunctions/.test(s)) return kindHit("inversefunc", "skill:inverseFunction");
+    if (/growth|decay|findpercent|exponentialfunctionfindpercent/.test(s)) return kindHit("growthdecay", "skill:growthDecay");
     if (/quadvertex|quadraticformula/.test(s)) return kindHit("quadprops", "skill:quadraticFormula");
     /* theorem questions are prose: the dividend and the divisor are both
      * named inside one sentence ("If f(x)=P, what is the remainder when
@@ -6738,8 +6743,18 @@
     if (/line of best fit|regression|scatter plot/.test(p)) return kindHit("regression", "prompt:regression");
     if (/quadratic/.test(s)) return kindHit("quadprops", "skill:quadratic");
     if (/parabola|discriminant|vertex/.test(s + " " + p)) return kindHit("quadratic", "quadratic");
+    /* exponential growth/decay rate: y = a(b)^x with the dropdown+"%"
+     * answer. Must come before "exponent", which would claim the word. */
+    if (/growth\s+(?:or|\/|and)\s+decay|exponential\s+(?:growth|decay)|percent(?:age)?\s+rate\s+of\s+(?:increase|decrease)/.test(s + " " + p)) return kindHit("growthdecay", "prompt:growthDecay");
     if (/exponent|power rule|negative exponent|scientific notation|roots? and radicals|radical/.test(s + " " + p)) return kindHit("exponent", "exponent");
     if (/\blog\b|logarith/.test(s + " " + p)) return kindHit("log", "log");
+    /* function arithmetic stated in the prompt (the skillcode may be missing
+     * or generic): "(f+g)(x)", "(f-g)(x)", "(fg)(x)", "(f/g)(x)",
+     * "(f∘g)(x)" or "f(g(x))" */
+    if (/\(\s*[fgh]\s*[+\-*/]\s*[fgh]\s*\)\s*\(|\(\s*[fgh]{2}\s*\)\s*\(|\(\s*[fgh]\s*\\?circ\s*[fgh]\s*\)|f\s*\(\s*g\s*\(\s*x\s*\)/.test(p)) return kindHit("funcarithmetic", "prompt:functionArithmetic");
+    /* inverse functions: "find f^{-1}(x)" (also the spoken "f to the power
+     * of negative 1") */
+    if (/[a-z]\s*\^\s*\{\s*-\s*1\s*\}\s*\(\s*x\s*\)|find\s+\w+\s+to\s+the\s+power\s+of\s+negative\s+one/.test(p)) return kindHit("inversefunc", "prompt:inverseFunction");
     if (/polynomial|degree of|binomial|monomial|trinomial|expand/.test(s + " " + p)) return kindHit("polynomial", "polynomial");
     if (/slope|y-intercept|intercept|graph the line|linear|solve for|one-step|two-step|multi-step|equation/.test(s + " " + p)) return kindHit("equation", "equation");
     if (/fractions?|rational expression|arithmetic|integer operations|divide.*whole/.test(s + " " + p)) return kindHit("arithmetic", "arithmetic");
@@ -6854,6 +6869,9 @@
     /* word answers ("No Solution", "Infinitely Many Solutions") keep their
      * spaces — the space-stripping below is for math style only */
     if (/^[A-Za-z][A-Za-z ]*[A-Za-z]$/.test(s)) return s;
+    /* composite answers like "Growth, 98" keep their spacing: the word is a
+     * dropdown choice, not math to squeeze */
+    if (/^[A-Za-z][A-Za-z ]*,\s*-?[0-9.]+$/.test(s)) return s;
     s = s.replace(/\u2212/g, "-").replace(/\s+/g, "");           // platform style: no spaces
     if (/^\(([-\d.]+)\/(\d+)\)$/.test(s)) s = s.slice(1, -1);    // "(-3/4)" -> "-3/4"
     if (d.setNotation && s.charAt(0) !== "{") s = "\\{" + s + "\\}";
@@ -7605,6 +7623,7 @@
           source: "server",
           engine: j.engine || "sympy",
           converted: j.converted || null,
+          hint: j.hint || null,
           steps: Array.isArray(j.steps) ? j.steps.slice(0, 8) : null
         });
         cand.display = solverFormat(problem, cand.display);
@@ -7699,9 +7718,19 @@
            * template (x+[.])^2=[.]) — every released part must appear in
            * the computed whole, and the whole must be fully explained */
           var whole = solverNormAns(cand.display || cand.answer);
+          /* a dropdown part may arrive as its 0-based option index ("0"
+           * for Growth) — map it through the problem's own choices */
+          var tchoices = (Array.isArray(truth.choices) && truth.choices.length) ? truth.choices
+                        : ((typeof deltaChoiceList === "function") ? deltaChoiceList(dm.problem) : []);
           ok = !!whole && truth.answers.every(function (a) {
             var part = solverNormAns(a && a.text);
-            return !!part && (whole.indexOf(part) !== -1 || solverAnswerMatches(cand.display || cand.answer, a && a.text));
+            if (part && whole.indexOf(part) !== -1) return true;
+            var raw = String(a && a.text != null ? a.text : "").trim();
+            if (/^\d+$/.test(raw) && tchoices.length) {
+              var pick = solverNormAns(tchoices[parseInt(raw, 10)]);
+              if (pick && whole.indexOf(pick) !== -1) return true;
+            }
+            return solverAnswerMatches(cand.display || cand.answer, a && a.text);
           });
         } else {
           /* v0.7: compare the MATH, not the spelling — the platform writes
@@ -8451,8 +8480,18 @@
     }
     hudQ("hud-copy").onclick = function () {
       var L = state.live;
-      if (!L || !L.result || !L.result.answer) return;
-      var v = (L.wantMiss && L.result.error) ? L.result.error.text : L.result.answer.text;
+      var v = null;
+      if (L && L.result && L.result.answer) {
+        v = (L.wantMiss && L.result.error) ? L.result.error.text : L.result.answer.text;
+      } else {
+        /* tier 2/3 answers have no platform truth to copy — copy the solver's
+         * own display string, which is the exact text the box expects */
+        var dmS = state.dm || {};
+        var c = (dmS.solver && dmS.solver.answer) ? dmS.solver
+              : ((dmS.model && dmS.model.answer) ? dmS.model : null);
+        if (c) v = String(c.display || c.answer);
+      }
+      if (!v) return;
       copy(v);
       this.textContent = "copied";
       var self = this;
@@ -8664,6 +8703,7 @@
               : "not yet verified against the platform");
         }
         var sbits = [];
+        if (cand.hint) sbits.push(cand.hint);
         sbits.push(isModel
           ? "from the local model — the exact solver cannot do this type (graph / interpretation)"
           : "computed locally · engine: " + (cand.engine || "solver"));

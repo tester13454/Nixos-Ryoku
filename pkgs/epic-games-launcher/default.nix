@@ -52,7 +52,6 @@
   gnugrep,
   jq,
   vulkan-loader,
-  gamescope,
   libxkbcommon,
 }:
 
@@ -142,68 +141,57 @@ let
     text = ''
       export LD_LIBRARY_PATH=${vulkan-loader}/lib''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
       export LD_PRELOAD=${xkbPreload}
+      # Also clear the stale bundled copies, so a launcher that was already
+      # running before this wrapper existed still gets a working SDL3.
+      ${protonLibFix}/bin/epic-proton-libxkbcommon-fix || true
       exec ${fhsEnv}/bin/epic-games-launcher "$@"
     '';
   };
 
   # ---------------------------------------------------------------------
-  # Fortnite at 720p, upscaled to 1080p.
+  # Controllers, part two: GE-Proton's bundled libxkbcommon, disabled on disk.
   #
-  # Lossless Scaling itself cannot do this on Linux. Its scaler (LS1/FSR/NIS)
-  # is a D3D11 application that captures another window through DXGI or WGC
-  # and composites over it; Wine has no such capture path, so LS.exe does not
-  # run under Proton at all. lsfg-vk, the Linux port of Lossless Scaling, is
-  # frame generation only — it inserts frames into a swapchain and never
-  # changes the output resolution.
+  # SDL3 from the Nix store (sdl3-3.4.12) requires libxkbcommon symbol version
+  # V_1.10.0. GE-Proton 11-14 ships libxkbcommon 1.9.2 (max symbol V_1.9.0)
+  # and puts that directory first on LD_LIBRARY_PATH, so loading SDL3 dies
+  # with
+  #   version `V_1.10.0' not found (required by .../libSDL3.so.0)
+  # The winebus SDL thread then exits and every evdev device is dropped before
+  # Fortnite sees it, while the kernel and evtest list the pad perfectly.
+  # This is GE-Proton issue #1080, filed for exactly this setup (Fortnite,
+  # Epic Games Launcher for Linux).
   #
-  # The Linux equivalent of "render 1280x720, present 1920x1080" is
-  # gamescope's FSR filter: the child gets a 1280x720 screen and gamescope
-  # upscales the composited result into a 1920x1080 fullscreen window. The
-  # launcher has to be the wrapped process because it spawns Proton itself;
-  # the game cannot be wrapped on its own.
-  #
-  # The consequence is that the whole session runs on a 720p desktop (the
-  # launcher UI included), while the game renders a true, unscaled 1280x720
-  # frame with its HUD laid out for 720p — which is what the previous
-  # in-game 3D-resolution trick got wrong.
-  launcher720p = writeShellApplication {
-    name = "epic-games-launcher-720p";
+  # Two independent defences, because the launcher is long-lived: an Epic
+  # launcher started before this wrapper existed exports no LD_PRELOAD to the
+  # Proton it spawns later, and one started from a stale desktop entry does
+  # neither. So besides preloading the host libxkbcommon below, the stale
+  # copies are renamed out of the way every time the wrapper starts. Only the
+  # 64-bit copy is touched — 32-bit Wine processes keep theirs, since NixOS
+  # has no 32-bit libxkbcommon on the loader path.
+  protonLibFix = writeShellApplication {
+    name = "epic-proton-libxkbcommon-fix";
     runtimeInputs = [ coreutils ];
     text = ''
-      export LD_LIBRARY_PATH=${vulkan-loader}/lib''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
-      export LD_PRELOAD=${xkbPreload}
-      # Deliberately NOT /run/wrappers/bin/gamescope (programs.gamescope's
-      # setcap wrapper). A binary with file capabilities execs in AT_SECURE
-      # mode, and Fortnite's Proton bootstrapper then dies ~5 s in with exit
-      # code 1 before the EAC bootstrapper writes anything: the launcher logs
-      # Launch.SessionEnded exit_code_hex=0x00000001 and FortniteLauncher.log
-      # never gets a new line. The plain binary only loses gamescope's
-      # realtime-scheduling hint ("No CAP_SYS_NICE, falling back to
-      # regular-priority compute and threads"), which measured 117 FPS in the
-      # lobby, so it is worth far more than the capability.
-      gs=${gamescope}/bin/gamescope
-      # WAYLAND_DISPLAY is deliberately kept for gamescope itself (it is a
-      # Wayland client of the host compositor) and stripped only for the
-      # launcher: with it still set, GTK opens the launcher on the host and
-      # its window would sit outside gamescope, where nothing upscales it.
-      exec "$gs" \
-        -w 1280 -h 720 -W 1920 -H 1080 \
-        -f -F fsr --adaptive-sync \
-        -- ${coreutils}/bin/env -u WAYLAND_DISPLAY GDK_BACKEND=x11 \
-             ${fhsEnv}/bin/epic-games-launcher "$@"
-    '';
-  };
-
-  # One-click entry: launch Fortnite straight into the 720p->1080p session.
-  # The deep link must name the full app id; a bare `id=fn` fails with
-  # DeepLink.AppNameUnresolved. The URI lives here rather than in the
-  # .desktop Exec line so no '%' escapes are needed there.
-  fortnite720p = writeShellApplication {
-    name = "fortnite-720p";
-    runtimeInputs = [ coreutils ];
-    text = ''
-      exec ${launcher720p}/bin/epic-games-launcher-720p \
-        'com.epicgames.launcher://apps/fn%3A4fe75bbc5a674f4f9b356b5c90567da5%3AFortnite?action=launch&silent=true'
+      root="''${1:-''${XDG_DATA_HOME:-$HOME/.local/share}/com.epicgames.eglv2/compat/runtime}"
+      [ -d "$root" ] || exit 0
+      for libdir in "$root"/*/files/lib/x86_64-linux-gnu; do
+        [ -d "$libdir" ] || continue
+        for real in "$libdir"/libxkbcommon.so.0.*; do
+          [ -f "$real" ] || continue
+          case "$real" in *.disabled-by-nixos) continue ;; esac
+          # libxkbcommon.so.0.9.2 is libxkbcommon 1.9.2: keep 0.10.0 (1.10.0)
+          # or newer, disable anything older.
+          ver="''${real##*/libxkbcommon.so.}"
+          if [ "$(printf '%s\n%s\n' "$ver" 0.10.0 | sort -V | head -n1)" = 0.10.0 ]; then
+            continue
+          fi
+          mv -f "$real" "$real.disabled-by-nixos"
+          if [ -L "$libdir/libxkbcommon.so.0" ]; then
+            mv -f "$libdir/libxkbcommon.so.0" "$libdir/libxkbcommon.so.0.disabled-by-nixos"
+          fi
+          echo "epic-games-launcher: disabled stale $real (SDL3 needs libxkbcommon >= 1.10)"
+        done
+      done
     '';
   };
 
@@ -225,18 +213,6 @@ let
     MimeType=x-scheme-handler/com.epicgames.launcher;
     EOF
 
-    cat > "$out/share/applications/fortnite-720p.desktop" <<EOF
-    [Desktop Entry]
-    Type=Application
-    Name=Fortnite (720p upscaled to 1080p)
-    GenericName=Fortnite
-    Comment=Fortnite rendered at 1280x720, upscaled to 1920x1080 by gamescope FSR
-    Exec=${fortnite720p}/bin/fortnite-720p
-    Icon=EpicGamesLauncher
-    Terminal=false
-    Categories=Game;
-    StartupWMClass=gamescope
-    EOF
   '';
 
   icons = runCommand "${pname}-icons" { } ''
@@ -279,7 +255,6 @@ symlinkJoin {
 
   paths = [
     launcher
-    fortnite720p
     desktop
     icons
   ];
