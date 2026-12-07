@@ -36,13 +36,16 @@ let
   };
 
   excluded = [
-    # pkgs/hid-vader3: callPackage'd by modules/vader3-pro.nix against the
-    # HOST KERNEL's kernelPackages — overlaying it on the wrong kernel
-    # would build a broken out-of-tree module.
-    "hid-vader3"
     # pkgs/ryogami-we: callPackage'd by modules/wallpaper-engine.nix with
     # build arguments (ryoku source pin) that only that call site knows.
     "ryogami-we"
+    # pkgs/cachyos-eac: an attrset of packages (kernel + boot chain + helpers),
+    # not a derivation, and every entry is built with the host's pkgs. Overlaying
+    # it would also expose a non-derivation to `nix flake check`.
+    "cachyos-eac"
+    # pkgs/easyanticheat-eos: needs Epic's binary (`src`), which only the
+    # operator's install provides; callPackage'd by modules/fortnite-ready.nix.
+    "easyanticheat-eos"
   ];
 
   auto = builtins.listToAttrs (map
