@@ -53,6 +53,7 @@
   jq,
   vulkan-loader,
   gamescope,
+  libxkbcommon,
 }:
 
 let
@@ -140,6 +141,7 @@ let
     runtimeInputs = [ coreutils ];
     text = ''
       export LD_LIBRARY_PATH=${vulkan-loader}/lib''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+      export LD_PRELOAD=${xkbPreload}
       exec ${fhsEnv}/bin/epic-games-launcher "$@"
     '';
   };
@@ -169,6 +171,7 @@ let
     runtimeInputs = [ coreutils ];
     text = ''
       export LD_LIBRARY_PATH=${vulkan-loader}/lib''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+      export LD_PRELOAD=${xkbPreload}
       # Deliberately NOT /run/wrappers/bin/gamescope (programs.gamescope's
       # setcap wrapper). A binary with file capabilities execs in AT_SECURE
       # mode, and Fortnite's Proton bootstrapper then dies ~5 s in with exit
@@ -241,6 +244,25 @@ let
     cp ${extracted}/epic-games-launcher.png \
       "$out/share/icons/hicolor/256x256/apps/EpicGamesLauncher.png"
   '';
+
+  # ---------------------------------------------------------------------
+  # Controllers (or rather: why none reach the game without this).
+  #
+  # GE-Proton ships libxkbcommon 1.9.2 in files/lib/x86_64-linux-gnu and puts
+  # that directory first on LD_LIBRARY_PATH. The launcher runs GE-Proton
+  # directly, outside the Steam Linux Runtime container, and the NixOS host's
+  # SDL3 (pulled in through /etc/ld.so.cache) is built against libxkbcommon
+  # >= 1.10: it needs the symbol version V_1.10.0. The bundled 1.9.2 does not
+  # provide it, SDL3 fails to load, the winebus SDL thread dies and *every*
+  # evdev device is dropped — so Fortnite sees no controller at all, while the
+  # kernel, SDL and evtest see it perfectly. This is GE-Proton issue #1080,
+  # reported for exactly this setup (Fortnite launched by the Epic Games
+  # Launcher for Linux).
+  #
+  # Preloading the host libxkbcommon wins over Proton's LD_LIBRARY_PATH entry,
+  # and the sandbox binds /nix, so the path is reachable inside bwrap. It is
+  # inherited by the launcher's Proton child, which is where SDL3 loads.
+  xkbPreload = "\${LD_PRELOAD:+$LD_PRELOAD:}${libxkbcommon}/lib/libxkbcommon.so.0";
 
   # The version Epic is currently publishing, read from the redirect's
   # Location header (.../Builds/EGLv2/<version>/Linux/...). The URL is
