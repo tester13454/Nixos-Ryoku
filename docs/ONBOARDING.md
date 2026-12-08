@@ -177,8 +177,9 @@ Verify: `./scripts/provision-secrets.sh --check`
   plus the CachyOS-signed systemd-boot, and installs the boot-chain helpers
   (`cachyos-eac-install/-boot-once/-verify/-enroll-db`, `cachyos-eac-sign`)
   and the readiness checker. Your daily generation and Limine are untouched.
-  Secure Boot key enrolment, the one-time `EasyAntiCheat_EOS_Setup` copy and
-  re-signing after every rebuild are manual steps — the runbook is
+  Secure Boot key enrolment and the one-time `EasyAntiCheat_EOS_Setup` copy
+  are manual steps; re-signing after a rebuild is not — `nixified
+  switch|update|boot` end by running `cachyos-eac-sign`. The runbook is
   [docs/FORTNITE-LINUX.md](FORTNITE-LINUX.md).
 - **WinBoat**: `my.features.winboat` installs WinBoat and enables the Docker
   daemon, adding the primary user to the `docker` group as upstream requires

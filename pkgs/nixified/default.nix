@@ -4,6 +4,7 @@
 , nix
 , git
 , openssh
+, coreutils
 , nixos-rebuild
   # Toolkit deps. In hosts these resolve to the overlay's builds; in the
   # standalone packages output (no overlay) they build from source.
@@ -14,7 +15,7 @@
 writeShellApplication {
   name = "nixified";
 
-  runtimeInputs = [ nix git openssh nixos-rebuild pins check-updates ];
+  runtimeInputs = [ nix git openssh coreutils nixos-rebuild pins check-updates ];
 
   text = ''
     set -euo pipefail
@@ -37,12 +38,14 @@ writeShellApplication {
              NIXIFIED_NO_COMMIT=1  skip commit+push
              NIXIFIED_NO_PUSH=1    commit but don't push
              NIXIFIED_NO_CLEAN=1   skip prune/gc/optimise step
+             NIXIFIED_NO_SIGN=1    skip re-signing the Secure Boot boot chain after switch/boot
              NIXIFIED_KEEP_GENERATIONS=N  generations to keep (default 3)
              NIXIFIED_ADD_UNTRACKED=1  'git add -A' instead of tracked-only
              NIXIFIED_MSG="custom message"  override commit message
              NIXIFIED_PINS_AUTO=0    skip the pins guard after update
              NIXIFIED_PINS_RESOLVE=1  re-resolve floating pins after update (network)
              NIXIFIED_DOCTOR=0       skip pins doctor pre/post-update smoke tests
+             NIXIFIED_DOCTOR_TIMEOUT=N  hard deadline (s) for the pre-update baseline (default 300)
              NIXIFIED_AUTO_ROLLBACK=1  roll back without prompting when doctor fails
               NIXIFIED_COMMIT_AFTER_ROLLBACK=1  commit even after a rollback
               NIXIFIED_COMMIT_DESPITE_FAILURES=1  commit even when the doctor found regressions and no rollback was done
@@ -135,6 +138,38 @@ writeShellApplication {
       return 1
     }
 
+    # Post-activation hook: re-sign this machine's boot chain. A rebuild
+    # rewrites the boot manager and the kernel copies on the ESP and drops
+    # sbctl's signatures, so with Secure Boot on the firmware would refuse the
+    # generation that was just activated. Only present on machines with the
+    # Fortnite mode enabled (that is what installs `cachyos-eac-sign`), and that
+    # script never touches the CachyOS-signed files, so repeating it is safe.
+    # Advisory by design: a failure is reported loudly but never undoes a switch
+    # that already happened. NIXIFIED_NO_SIGN=1 disables it.
+    maybe_sign_boot_chain() {
+      if [ "''${NIXIFIED_NO_SIGN:-0}" = "1" ]; then
+        echo "nixified: NIXIFIED_NO_SIGN=1, skipping boot-chain signing" >&2
+        return 0
+      fi
+      if ! command -v cachyos-eac-sign >/dev/null 2>&1; then
+        return 0
+      fi
+      # A long build easily outlives the sudo timestamp taken at the start.
+      if ! sudo -v >/dev/null 2>&1; then
+        echo "nixified: WARNING: sudo is not available — re-sign before rebooting:" >&2
+        echo "nixified:   sudo cachyos-eac-sign" >&2
+        return 0
+      fi
+      echo "==> re-signing the boot chain (cachyos-eac-sign)" >&2
+      if sudo cachyos-eac-sign; then
+        echo "==> boot chain signed — the next reboot passes Secure Boot" >&2
+        return 0
+      fi
+      echo "nixified: WARNING: boot-chain signing FAILED. With Secure Boot enabled" >&2
+      echo "nixified: the firmware will refuse this generation. Before rebooting:" >&2
+      echo "nixified:   sudo cachyos-eac-sign" >&2
+    }
+
     commit_and_push() {
       if [ "''${NIXIFIED_NO_COMMIT:-0}" = "1" ]; then
         echo "nixified: NIXIFIED_NO_COMMIT=1, skipping commit" >&2
@@ -187,7 +222,18 @@ writeShellApplication {
       OLD_SYS="$(readlink -f /run/current-system)"
       if [ "''${NIXIFIED_DOCTOR:-1}" != "0" ]; then
         echo "==> pins doctor (pre-update baseline)" >&2
-        pins doctor --save-base "$DOCTOR_BASE" >/dev/null 2>&1 || true
+        # The suite has per-probe deadlines; this is the outer backstop so a
+        # wedged probe can never stall the whole update. A baseline left over
+        # from a previous run would fake regressions later, so drop it first
+        # and keep only what this run writes. Output is shown, not swallowed:
+        # one line per probe is the progress indicator.
+        rm -f "$DOCTOR_BASE"
+        timeout "''${NIXIFIED_DOCTOR_TIMEOUT:-300}" \
+          pins doctor --save-baseline "$DOCTOR_BASE" >&2 || true
+        if [ ! -f "$DOCTOR_BASE" ]; then
+          echo "nixified: WARNING: no doctor baseline captured — the post-update" >&2
+          echo "nixified: comparison will report the raw suite instead of regressions" >&2
+        fi
       fi
       echo "==> nix flake update (''${FLAKE_ARGS[*]:-defaults})" >&2
       nix flake update "''${FLAKE_ARGS[@]}"
@@ -214,6 +260,7 @@ writeShellApplication {
         echo "==> switch FAILED (exit $rc) — log captured: $FAIL_LOG" >&2
         maybe_repair "$FAIL_LOG"
         if [ "''${NIXIFIED_REPAIR_SUCCEEDED:-0}" = "1" ]; then
+          maybe_sign_boot_chain
           # The repaired system is live and doctor-checked; commit the fix
           # (tracked files only, per commit_and_push) and finish the flow.
           if [ -z "''${NIXIFIED_MSG:-}" ]; then
@@ -226,6 +273,8 @@ writeShellApplication {
         fi
         exit 1
       fi
+      # The switch rewrote the boot manager; sign it before this run ends.
+      maybe_sign_boot_chain
       # Pin registry guard: removes pins whose conditions expired, and
       # (opt-in, needs network) re-floats floating pins gate-checked.
       if [ "''${NIXIFIED_PINS_RESOLVE:-0}" = "1" ]; then
@@ -273,6 +322,8 @@ writeShellApplication {
             echo "==> sudo nixos-rebuild switch --rollback" >&2
             sudo nixos-rebuild switch --rollback >/dev/null 2>&1 || true
             ROLLED_BACK=1
+            # The rollback reinstalled the old boot manager: re-sign it too.
+            maybe_sign_boot_chain
             echo "nixified: rolled back. NOTE: flake.lock still describes the" >&2
             echo "nixified: broken update — add a pin (see suggestion above) or" >&2
             echo "nixified: revert flake.lock before the next rebuild." >&2
@@ -353,9 +404,13 @@ writeShellApplication {
         rm -f "$SWITCH_LOG"
         echo "==> switch FAILED (exit $rc) — log captured: $FAIL_LOG" >&2
         maybe_repair "$FAIL_LOG"
-        [ "''${NIXIFIED_REPAIR_SUCCEEDED:-0}" = "1" ] && return 0
+        if [ "''${NIXIFIED_REPAIR_SUCCEEDED:-0}" = "1" ]; then
+          maybe_sign_boot_chain
+          return 0
+        fi
         return 1
       fi
+      maybe_sign_boot_chain
     }
 
     cmd_boot() {
@@ -364,6 +419,7 @@ writeShellApplication {
       if [ "''${1:-}" = "--" ]; then shift; fi
       echo "==> sudo nixos-rebuild boot --flake $TARGET $*" >&2
       sudo nixos-rebuild boot --flake "$TARGET" "$@"
+      maybe_sign_boot_chain
     }
 
     cmd_check() {

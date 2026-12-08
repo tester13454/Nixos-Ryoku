@@ -84,7 +84,7 @@ tampered with.
 |---|---|
 | `specialisation.fortnite` | the EAC kernel + a NixOS initrd for it, with `lockdown=integrity lsm=landlock,lockdown,yama,integrity,bpf iommu.passthrough=0 intel_iommu=on amd_iommu=on module.sig_enforce=1 sysctl.kernel.kexec_load_disabled=1` |
 | `cachyos-eac-enroll-db` | one-time Secure Boot key setup (own key + CachyOS EAC CA) |
-| `cachyos-eac-sign` | signs this machine's own boot chain with the sbctl key; never the CachyOS files |
+| `cachyos-eac-sign` | signs this machine's own boot chain with the sbctl key; never the CachyOS files. `nixified switch`/`update`/`boot` run it automatically at the end of the run |
 | `cachyos-eac-install` | copies the CachyOS-signed boot manager, kernel and NixOS initrd to the ESP, writes the loader entry and a firmware entry |
 | `cachyos-eac-boot-once` | sets EFI `BootNext` to that entry and reboots |
 | `cachyos-eac-verify` | post-boot check of every EAC requirement plus the signatures |
@@ -129,7 +129,8 @@ Put it somewhere stable and point the module at it:
 my.fortnite.eacSetupBinary = "/home/mst/eac/EasyAntiCheat_EOS_Setup";
 ```
 
-Rebuild (and re-run `cachyos-eac-sign`). Without this, the first protected
+Rebuild (`nixified switch` re-signs the boot chain at the end of the run).
+Without this, the first protected
 launch fails with **"Easy Anti-Cheat service installation failed with 13"** —
 Epic's FHS helper cannot load `libsystemd.so.0` from the Proton sandbox. The
 service is socket-activated and only runs while a protected game runs.
@@ -166,10 +167,14 @@ This signs **Limine, the fallback loader and the NixOS kernels** with your key �
 the everyday chain. It deliberately skips `EFI/cachyos-eac`. The EAC chain is
 verified by the CachyOS EAC CA instead.
 
-**After every `nixos-rebuild switch`** the boot manager and kernel copies under
-`/boot` are rewritten and lose their signature. Re-run `sudo cachyos-eac-sign`
-before rebooting, or the firmware will refuse to boot with Secure Boot on.
-(Selecting an older generation, or disabling Secure Boot, gets you back.)
+**After every rebuild** the boot manager and kernel copies under `/boot` are
+rewritten and lose their signature, so the firmware would refuse to boot with
+Secure Boot on. `nixified switch`, `nixified update` and `nixified boot` now end
+by running `sudo cachyos-eac-sign` themselves — the only step left is the
+reboot. A bare `sudo nixos-rebuild switch` bypasses that, and so does a switch
+made while `NIXIFIED_NO_SIGN=1` is set: sign by hand before rebooting, or the
+firmware will refuse the new generation. (Selecting an older generation, or
+disabling Secure Boot, gets you back.)
 
 ### 5. Install the EAC entry
 
@@ -261,6 +266,11 @@ systemctl status easyanticheat_eos.socket
   host that is the Flydigi Vader 3 Pro driver: the controller falls back to
   generic HID in the EAC session. NVIDIA/ZFS/r8125 have prebuilt CachyOS
   packages but are not wired up here; a ZFS root is refused by an assertion.
+- **No VirtualBox/Genymotion.** The EAC kernel ships no `vboxdrv`,
+  `vboxnetadp` or `vboxnetflt`, so `vboxnet0.service` would sit out its full
+  90 s device timeout waiting for `/dev/vboxnetctl`. The specialisation
+  disables that unit and its address config; use the normal generation for
+  VirtualBox or Genymotion.
 - **Pinned kernel.** `pkgs/cachyos-eac/version.json` pins 7.3.7-2 and its hash.
   Module ABI only matches that exact kernel. When the mirror rolls forward the
   fetch fails loudly; update `pkgver`, `modDirVersion`, `pkgrel` and `hash`
@@ -268,10 +278,11 @@ systemctl status easyanticheat_eos.socket
 - **Shared ESP config.** The CachyOS systemd-boot reads the same
   `loader/loader.conf` and `loader/entries/` as any other systemd-boot on this
   partition.
-- **Re-signing after every rebuild** is manual (step 4). Automating it in an
-  activation script would sign before the firmware next starts, but it would
-  also silently rewrite Secure Boot state on every switch — not something this
-  repo does behind the operator's back.
+- **Re-signing is tied to `nixified`** (step 4): `switch`, `update` and `boot`
+  re-sign at the end of the run, but a bare `nixos-rebuild switch` does not.
+  Putting it in an activation script would cover every rebuild, including
+  switches this repo did not drive — deliberately not done, because it writes
+  Secure Boot state from inside the activation that might be rolling back.
 
 ## Sources
 

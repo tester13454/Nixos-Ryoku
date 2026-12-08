@@ -85,6 +85,61 @@
   systemd.services.NetworkManager.serviceConfig.After = [ "iwd.service" ];
   systemd.services.NetworkManager.serviceConfig.Wants = [ "iwd.service" ];
 
+  # Do not let tailscaled own /etc/resolv.conf. It replaces the file with a
+  # single MagicDNS stub (100.100.100.100) whose upstream is whatever the
+  # previous resolv.conf held -- on this machine that was Cloudflare WARP's
+  # 127.2.0.2 stub. WARP therefore became a hard dependency for name
+  # resolution: with the tunnel down tailscaled logged "dns: resolver:
+  # forward: sendUDP: response code indicating server failure: 2" and every
+  # lookup hung, while raw-IP traffic still worked (curl to https://1.1.1.1
+  # and ping 1.1.1.1 stayed fine) -- the "Wi-Fi only works with the VPN on"
+  # symptom. With accept-dns off, NetworkManager owns DNS through openresolv
+  # and keeps the DHCP resolver, so Wi-Fi resolves on its own. Tailnet routes
+  # (100.64.0.0/10) are unaffected, and Funnel hostnames are ordinary public
+  # DNS records, so nothing here still needs MagicDNS.
+  #
+  # extraSetFlags, not extraUpFlags: the latter is only passed to `tailscale
+  # up`, which nixpkgs runs solely when services.tailscale.authKeyFile is set
+  # (it is not -- this node is already enrolled), so it would silently do
+  # nothing. extraSetFlags drives the tailscaled-set oneshot, which applies
+  # `tailscale set --accept-dns=false` on every start.
+  services.tailscale.extraSetFlags = [ "--accept-dns=false" ];
+
+  # WARP snapshots /etc/resolv.conf when it connects and restores that copy
+  # verbatim on disconnect. The copy it persisted was tailscaled's MagicDNS
+  # stub, so every disconnect left a resolver that cannot answer anything --
+  # IPv4/IPv6 still worked, only names died, which is the "Wi-Fi is broken
+  # unless the VPN is on" report. NetworkManager/openresolv already holds the
+  # right answer (192.168.1.1 from DHCP, see `resolvconf -l`); it just never
+  # reaches the file. Re-assert it whenever the tunnel is down and a VPN stub
+  # is still sitting in resolv.conf. No DNS nameservers are hardcoded: this
+  # replays whatever NM learned, so a different network or router is fine.
+  # Guarded on the WARP route so it never fights the tunnel while connected.
+  systemd.services.resolvconf-heal = {
+    description = "Restore a working /etc/resolv.conf when WARP leaves a dead resolver behind";
+    path = with pkgs; [ iproute2 openresolv gnugrep coreutils ];
+    serviceConfig = {
+      Type = "oneshot";
+    };
+    script = ''
+      if ip route show table 65743 2>/dev/null | grep -q 'dev CloudflareWARP'; then
+        exit 0
+      fi
+      if grep -qE '127\.0\.2\.[0-9]+|100\.100\.100\.100' /etc/resolv.conf; then
+        resolvconf -u || true
+      fi
+    '';
+  };
+
+  systemd.timers.resolvconf-heal = {
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnBootSec = "20s";
+      OnUnitActiveSec = "20s";
+      AccuracySec = "5s";
+    };
+  };
+
   services.xserver.enable = true;
   services.displayManager.sddm.enable = true;
 
@@ -175,6 +230,51 @@
   # broken (no wifi until it is restarted by hand). Force the module into
   # the boot-time module list so iwd never starts without it.
   boot.kernelModules = [ "af_packet" ];
+
+  # RTL8852BE (rtw89) throughput. The driver defaults to power-save, which
+  # parks the receive path between beacons. Measured symptom: the station
+  # associates on 5 GHz / ch44 / 80 MHz and transmits at HE-MCS7 HE-NSS2
+  # (720 Mbps), but the downlink stays pinned at HE-MCS5 HE-NSS1 (288 Mbps
+  # PHY) at -41 dBm -- i.e. 1 stream instead of 2 -- which lands real
+  # downloads at ~105-170 Mbps against the kernel's own 609 Mbps expected
+  # throughput. disable_ps_mode turns PS off inside the driver, so iwd and
+  # NetworkManager cannot re-enable it per association. Verify after a switch
+  # with: iw dev wlan0 link | grep bitrate   (RX should reach 2 streams).
+  #
+  # Out-of-tree rtw89 experiment (normal generations only). Power-save off is
+  # not enough: the receive path still stalls at HE-MCS3/4 (EVM -4..-18 dB at
+  # -41 dBm) while TX runs HE-MCS8-11, so downloads cap at ~200-270 Mbps on a
+  # link Windows drives at 600+. morrownr/rtw89 builds its modules with a
+  # `_git` suffix, so it coexists with the in-tree driver instead of colliding
+  # with it; the in-tree names are blacklisted so the PCI alias resolves to
+  # the out-of-tree pair. Verify which one is live with:
+  #   lsmod | grep rtw89   (expect rtw89_8852be_git, not rtw89_8852be)
+  #
+  # Skipped on the EAC kernel: it is prebuilt and CachyOS-signed with
+  # `module.sig_enforce=1`, so a module built here could never load, and
+  # blacklisting the in-tree driver there would leave that boot with no Wi-Fi.
+  boot.extraModprobeConfig = lib.mkAfter (
+    ''
+      options rtw89_core disable_ps_mode=Y
+    ''
+    + lib.optionalString (!(lib.hasPrefix "linux-cachyos" (config.boot.kernelPackages.kernel.pname or ""))) ''
+      options rtw89_core_git disable_ps_mode=Y
+      blacklist rtw89_core
+      blacklist rtw89_pci
+      blacklist rtw89_8852b_common
+      blacklist rtw89_8852b
+      blacklist rtw89_8852be
+    ''
+  );
+
+  boot.extraModulePackages = lib.mkAfter (
+    let
+      k = config.boot.kernelPackages.kernel;
+    in
+    lib.optional (!(lib.hasPrefix "linux-cachyos" (k.pname or ""))) (
+      pkgs.callPackage ./pkgs/rtw89-morrownr { kernel = k; }
+    )
+  );
 
   # Rebuilds restart NetworkManager, and iwd (this machine's wifi backend,
   # pinned by Ryoku's /etc/NetworkManager/conf.d/wifi-backend.conf) comes
@@ -399,10 +499,17 @@
       Type = "exec";
       # Both branches must exist before the union mounts. Doing it here (not
       # only in tmpfiles) covers /mnt/data/pool, which lives on the data disk
-      # and cannot be created until that disk is mounted.
-      ExecStartPre = "${pkgs.coreutils}/bin/install -d -m 0755"
-        + " -o ${config.ryoku.host.username} -g users"
-        + " /mnt/data/pool /home/pool /mnt/pool";
+      # and cannot be created until that disk is mounted. The chown is belt and
+      # braces: mergerfs takes the union root's permissions from the branches,
+      # so a branch left owned by root makes ~/pool unwritable even though the
+      # mount is rw -- that happened on 2026-12-04.
+      ExecStartPre = [
+        ("${pkgs.coreutils}/bin/install -d -m 0755"
+          + " -o ${config.ryoku.host.username} -g users"
+          + " /mnt/data/pool /home/pool /mnt/pool")
+        ("${pkgs.coreutils}/bin/chown"
+          + " ${config.ryoku.host.username}:users /mnt/data/pool /home/pool")
+      ];
       ExecStart = "${pkgs.mergerfs}/bin/mergerfs -f"
         + " -o defaults,allow_other,use_ino,fsname=pool"
         + ",statfs=base"          # df/statvfs report both branches combined

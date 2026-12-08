@@ -35,13 +35,20 @@ actually does, the other subcommands, and how to drive edge cases.
 
 In order, every time:
 
-1. **Doctor baseline** — `pins doctor --save-base` snapshots the health of
+1. **Doctor baseline** — `pins doctor --save-baseline` snapshots the health of
    every pin-protected package *before* anything changes. If the update
    goes wrong, this is what "wrong" gets compared against.
 2. **`nix flake update`** — bumps every input in `flake.lock`
    (nixpkgs, home-manager, NUR, ryoku, …) to the latest locked rev.
 3. **`sudo nixos-rebuild switch`** — builds the new system and activates it.
    If this fails, nothing else runs; your running system is untouched.
+3b. **Boot-chain re-sign** — on a machine with the Fortnite mode enabled,
+   the hook runs `sudo cachyos-eac-sign`. A switch rewrites the boot manager
+   and the kernel copies on the ESP and drops their Secure Boot signatures, so
+   without this the next reboot is refused; signing is idempotent and never
+   touches the CachyOS-signed files. Skipped everywhere else, and the switch is
+   not undone if signing fails (it warns instead). `NIXIFIED_NO_SIGN=1`
+   disables it.
 4. **Pin guard** — `pins apply` removes any pin whose expiry condition has
    been satisfied (e.g. "keep Mesa at 26.2 until upstream fixes the Hyprland
    crash" — once nixpkgs moves past it, the pin retires itself). With
@@ -95,7 +102,10 @@ You'll rarely need flake args, but e.g. a single-input refresh:
 
 Rebuild and activate with **no flake update and no commit** — this is "apply
 my edits". Both `nixified switch --show-trace` and
-`nixified switch -- --show-trace` are accepted.
+`nixified switch -- --show-trace` are accepted. On a machine with the Fortnite
+mode enabled the run ends by re-signing the boot chain
+(`sudo cachyos-eac-sign`), so the rebuilt boot manager still passes Secure
+Boot; rebooting is the only step left for you.
 
 ### `nixified boot`
 
@@ -135,12 +145,14 @@ Passthrough to the pin toolkit — everything in
 | `NIXIFIED_NO_COMMIT` | `0` | `1` = skip commit+push entirely |
 | `NIXIFIED_NO_PUSH` | `0` | `1` = commit but don't push |
 | `NIXIFIED_NO_CLEAN` | `0` | `1` = skip the prune/gc/optimise step |
+| `NIXIFIED_NO_SIGN` | `0` | `1` = skip the post-switch boot-chain re-sign (Fortnite mode) |
 | `NIXIFIED_KEEP_GENERATIONS` | `3` | Generations kept per profile by clean |
 | `NIXIFIED_ADD_UNTRACKED` | `0` | `1` = `git add -A` instead of tracked-only (know what you're doing) |
 | `NIXIFIED_MSG` | auto date | Override the commit message |
 | `NIXIFIED_PINS_AUTO` | `1` | `0` = skip the pin guard after update |
 | `NIXIFIED_PINS_RESOLVE` | `0` | `1` = re-resolve floating pins after update (network) |
 | `NIXIFIED_DOCTOR` | `1` | `0` = skip pre/post doctor smoke tests |
+| `NIXIFIED_DOCTOR_TIMEOUT` | `300` | Hard deadline (seconds) for the pre-update baseline probe; on timeout the post-update comparison falls back to a raw report instead of stalling the update |
 | `NIXIFIED_AUTO_ROLLBACK` | `0` | `1` = roll back without prompting when doctor fails |
 | `NIXIFIED_COMMIT_AFTER_ROLLBACK` | `0` | `1` = commit even after a rollback |
 | `NIXIFIED_COMMIT_DESPITE_FAILURES` | `0` | `1` = commit even when the doctor found regressions and no rollback was done |

@@ -54,8 +54,9 @@ writeShellApplication {
       esac
     }
 
-    # Read a single byte out of an EFI variable (data starts at offset 60,
-    # which is what mokutil uses for the 1-byte SecureBoot/SetupMode vars).
+    # Read a single byte out of a 1-byte EFI variable. The efivars file is
+    # the 4-byte attribute prefix followed by the variable data, so for
+    # SecureBoot and SetupMode the value is simply the file's last byte.
     efivar_byte() {
       local name="$1" file=""
       local f
@@ -65,8 +66,8 @@ writeShellApplication {
         break
       done
       [ -n "$file" ] || return 1
-      od -An -tu1 -j 60 -N 1 "$file" 2>/dev/null \
-        | tr -d ' \n'
+      od -An -tu1 "$file" 2>/dev/null \
+        | awk 'NF { v = $NF } END { if (v != "") print v }'
     }
 
     echo "Epic Easy Anti-Cheat Linux v2 — requirement check"
@@ -146,28 +147,36 @@ writeShellApplication {
     # ---------------------------------------------------------------- 5
     echo "5. Measured boot"
     # The firmware always writes a TCG event log; what matters is whether
-    # the *boot loader* extended a PCR with the kernel it loaded. Limine
-    # extends PCR 8 and PCR 9 (its own measurements, added in 12.1.0);
-    # systemd-boot and GRUB measure the kernel into PCR 7.
+    # the *boot loader* extended a PCR with the kernel it loaded. The loader
+    # extends PCR 8 and/or 9: systemd-boot measures into PCR 9, Limine 12.1+
+    # into PCR 8 and 9. Accept either being non-zero.
     #
     # Both the event log and /dev/tpm0 are root-only by default, so this
     # check needs root or membership of the "tpm" group — the protected
     # profile enables security.tpm2, which is what sets that group up.
-    measured="unknown"
-    if command -v tpm2_pcrread >/dev/null 2>&1 && pcr8=$(tpm2_pcrread sha256:8 2>/dev/null); then
-      if printf '%s\n' "$pcr8" | grep -qiE "^[[:space:]]*8[[:space:]]*:[[:space:]]*0x[0-9a-f]{64}"; then
-        hex=$(printf '%s\n' "$pcr8" | grep -iE "^[[:space:]]*8[[:space:]]*:" | head -1 | sed -E 's/.*0x//' | tr -d '[:space:]')
-        if [ -n "$hex" ] && [ "$hex" != "0000000000000000000000000000000000000000000000000000000000000000" ]; then
-          measured="yes"
-        else
-          measured="no"
-        fi
+    pcr_hex() {
+      local pcr="$1" out
+      out=$(tpm2_pcrread "sha256:$pcr" 2>/dev/null) || return 1
+      printf '%s\n' "$out" \
+        | grep -iE "^[[:space:]]*''${pcr}[[:space:]]*:[[:space:]]*0x" \
+        | head -1 | sed -E 's/.*0x//' | tr -d '[:space:]'
+    }
+
+    measured=""
+    if command -v tpm2_pcrread >/dev/null 2>&1; then
+      pcr8=$(pcr_hex 8 || true)
+      pcr9=$(pcr_hex 9 || true)
+      if [ -n "$pcr8" ] || [ -n "$pcr9" ]; then
+        case "$pcr8$pcr9" in
+          *[!0]*) measured="yes" ;;
+          *) measured="no" ;;
+        esac
       fi
     fi
-    if [ "$measured" = "unknown" ] && [ -r /sys/kernel/security/tpm0/binary_bios_measurements ] \
+    if [ -z "$measured" ] && [ -r /sys/kernel/security/tpm0/binary_bios_measurements ] \
        && command -v tpm2_eventlog >/dev/null 2>&1; then
       if tpm2_eventlog /sys/kernel/security/tpm0/binary_bios_measurements 2>/dev/null \
-           | grep -qiE "PCR[ :]+(8|9)"; then
+           | grep -qiE "PCRIndex[[:space:]]*:[[:space:]]*(8|9)"; then
         measured="yes"
       else
         measured="no"
@@ -255,18 +264,19 @@ writeShellApplication {
 
     # --------------------------------------------------------------- extra
     echo "10. Module signature enforcement (informational)"
-    if [ -e /proc/sys/kernel/module_sig_enforce ]; then
-      enf=$(cat /proc/sys/kernel/module_sig_enforce 2>/dev/null || echo "")
-      if [ "$enf" = "1" ]; then
-        ok "module signatures are enforced"
-      else
-        unk "module signatures are not enforced (module.sig_enforce=$enf)"
-        note "under lockdown an unsigned module is refused anyway"
-      fi
+    # `module.sig_enforce=1` on the command line sets the module parameter and
+    # removes the /proc/sys/kernel/module_sig_enforce sysctl on this kernel, so
+    # read the parameter first and only fall back to the sysctl.
+    enf=$(cat /sys/module/module/parameters/sig_enforce 2>/dev/null || echo "")
+    if [ "$enf" = "Y" ] || [ "$(cat /proc/sys/kernel/module_sig_enforce 2>/dev/null || echo "")" = "1" ]; then
+      ok "module signatures are enforced"
       tainted=$(cat /proc/sys/kernel/tainted 2>/dev/null || echo 0)
       if [ $((tainted & 512)) -ne 0 ] 2>/dev/null; then
         note "kernel is tainted: an unsigned module was loaded"
       fi
+    elif [ -n "$enf" ]; then
+      unk "module signatures are not enforced (sig_enforce=$enf)"
+      note "under lockdown an unsigned module is refused anyway"
     else
       unk "kernel built without CONFIG_MODULE_SIG"
     fi

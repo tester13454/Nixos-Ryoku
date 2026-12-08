@@ -24,8 +24,10 @@
 #   4. enable Secure Boot in the firmware, then: sudo cachyos-eac-boot-once
 #   5. sudo cachyos-eac-verify                  # after booting the EAC entry
 #
-# Re-run step 2 after every `nixos-rebuild switch`: the switch rewrites the boot
-# manager and kernel copies, dropping their signatures.
+# Every rebuild rewrites the boot manager and kernel copies, dropping their
+# signatures. `nixified switch|update|boot` run step 2 again when they finish,
+# so only a bare `nixos-rebuild switch` (or NIXIFIED_NO_SIGN=1) needs it by hand
+# before rebooting.
 { config, lib, pkgs, ... }:
 
 let
@@ -35,17 +37,16 @@ let
   # Non-derivation package set (excluded from pkgs/default.nix's registry).
   eac = pkgs.callPackage ../pkgs/cachyos-eac { };
 
-  # Epic's own anti-cheat service binary, packaged against the store's systemd.
-  # Only built when the operator has pointed at a copy from their install.
+  # Epic's anti-cheat service binary, run from the operator's copy. It cannot
+  # be copied into the store from the flake: the path lives outside the flake
+  # (usually $HOME), which pure evaluation forbids, and nixified builds purely.
+  # nix-ld (configuration.nix) supplies the FHS loader and libsystemd the
+  # binary needs, so the packaged copy (pkgs/easyanticheat-eos) is not used.
   uid =
     let
       u = config.users.users.${config.ryoku.host.username}.uid;
     in
     if u == null then "1000" else toString u;
-  eacService = pkgs.callPackage ../pkgs/easyanticheat-eos {
-    src = fcfg.eacSetupBinary;
-    inherit uid;
-  };
 
   # The command line Easy Anti-Cheat Linux v2 checks the measured cmdline for.
   # Taken from the CachyOS EAC PKGBUILD and the CachyOS wiki. amd_iommu=on is
@@ -134,6 +135,17 @@ in
         boot.kernel.sysctl."kernel.kexec_load_disabled" = 1;
         boot.kexec.enable = false;
 
+        # VirtualBox cannot work here: the EAC kernel loads only modules signed
+        # at CachyOS build time, so vboxdrv/vboxnetadp/vboxnetflt do not exist.
+        # The inherited vboxnet0.service still Requires /dev/vboxnetctl, so it
+        # waits the full 90s device timeout and leaves a failed unit behind.
+        # Drop it (and its address-config sibling) from this boot only; the
+        # normal generation keeps VirtualBox/Genymotion working.
+        systemd.services.vboxnet0.enable = lib.mkForce false;
+        systemd.services.vboxnet0.wantedBy = lib.mkForce [ ];
+        systemd.services."network-addresses-vboxnet0".enable = lib.mkForce false;
+        systemd.services."network-addresses-vboxnet0".wantedBy = lib.mkForce [ ];
+
         # EAC's service talks to the TPM; give it the userspace stack.
         security.tpm2.enable = true;
 
@@ -186,7 +198,7 @@ in
       startLimitIntervalSec = 10;
       startLimitBurst = 20;
       serviceConfig = {
-        ExecStart = "${eacService}/bin/easyanticheat_eos";
+        ExecStart = "${fcfg.eacSetupBinary}";
         # Type=notify: the unit only counts as started once the service says so.
         Type = "notify";
         NotifyAccess = "main";
@@ -203,7 +215,7 @@ in
     # game's Proton sandbox.
     systemd.tmpfiles.rules = lib.mkIf (fcfg.eacSetupBinary != null) [
       "d /usr/local/bin 0755 root root -"
-      "L+ /usr/local/bin/easyanticheat_eos - - - - ${eacService}/bin/easyanticheat_eos"
+      "L+ /usr/local/bin/easyanticheat_eos - - - - ${fcfg.eacSetupBinary}"
       "d /var/lib/easyanticheat_eos 0755 root root -"
       "d /var/lib/easyanticheat_eos/authorizedusers 0755 root root -"
       # One file per authorised UID.

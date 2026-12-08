@@ -589,7 +589,16 @@ pins doctor --compare /tmp/base.json          # run + report NEW failures only
 
 `--compare` exits 1 only on **regressions** — failures that were PASS in
 the baseline. An already-broken-but-known state does not block an
-update; a *newly* broken one does.
+update; a *newly* broken one does. If the baseline file is missing or
+unreadable, the run reports the raw suite result instead of pretending
+every test regressed.
+
+No probe can hang the caller: every external command has a hard deadline
+(`PINS_DOCTOR_TIMEOUT`, default 30s per probe; `PINS_DOCTOR_NIX_TIMEOUT`,
+default 180s for the suite's single `nix eval`). A probe that hits its
+deadline is reported as a FAIL with `timed out after Ns` rather than
+blocking `nixified update` forever. The whole suite evaluates the system
+configuration once, not once per probe.
 
 ### Root-cause analysis and the pin suggester
 

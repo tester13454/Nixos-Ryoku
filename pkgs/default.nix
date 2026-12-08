@@ -46,6 +46,11 @@ let
     # pkgs/easyanticheat-eos: needs Epic's binary (`src`), which only the
     # operator's install provides; callPackage'd by modules/fortnite-ready.nix.
     "easyanticheat-eos"
+    # pkgs/rtw89-morrownr: an out-of-tree kernel module. It must be built
+    # against the kernel of the generation it loads in, so it is callPackage'd
+    # at the one site that knows that kernel (configuration.nix,
+    # boot.extraModulePackages) — same reason as hid-vader3.
+    "rtw89-morrownr"
   ];
 
   auto = builtins.listToAttrs (map

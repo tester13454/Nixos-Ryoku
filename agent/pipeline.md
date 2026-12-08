@@ -5,7 +5,7 @@ context you need to reason about a failed update.
 
 ## The update pipeline (`nixified update`)
 
-1. `pins doctor --save-base` — snapshot of live-system health (graphics
+1. `pins doctor --save-baseline` — snapshot of live-system health (graphics
    stack, audio, PAM, critical services)
 2. `nix flake update` — every input moves to its newest locked rev
 3. `sudo nixos-rebuild switch` — build + activate. **A failure here is what

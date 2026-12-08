@@ -100,7 +100,13 @@ esp=${esp%/}
 [ -d "$spec" ] || die "specialisation not found: $spec
 Enable my.features.fortniteReady and run nixos-rebuild switch first."
 
-for f in kernel initrd kernel-params; do
+# Pin the entry to this exact closure. `kernel-params` holds only the kernel
+# parameters; the bootloader normally prepends `init=<toplevel>/init`. Without
+# that the initrd falls back to the profile's system, i.e. the next EAC boot
+# would come up as the normal, non-EAC generation.
+spec=$(readlink -f "$spec")
+
+for f in init kernel initrd kernel-params; do
   [ -e "$spec/$f" ] || die "$spec/$f is missing; is the specialisation enabled and built?"
 done
 
@@ -109,7 +115,7 @@ printf 'verifying CachyOS signature on %s/kernel\n' "$spec" >&2
 sbverify --cert "$CACHYOS_EAC_CA" "$spec/kernel" >/dev/null ||
   die "$spec/kernel is NOT signed by the CachyOS EAC CA; refusing to install"
 
-opts=$(cat "$spec/kernel-params")
+opts="init=$spec/init $(cat "$spec/kernel-params")"
 case "$opts" in
   *lockdown=integrity*) : ;;
   *) die "kernel cmdline is missing lockdown=integrity: $opts" ;;

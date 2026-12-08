@@ -20,6 +20,12 @@
 
   myHost.cpuVendor = "amd";
 
+  # Epic's Linux EAC service binary, copied out of a launch (the game extracts
+  # it to $TMPDIR; see docs/FORTNITE-LINUX.md step 2). Declaring the socket,
+  # service and paths here means EAC finds the service already installed
+  # instead of failing with "service installation failed with 13".
+  my.fortnite.eacSetupBinary = "/home/mst/eac/EasyAntiCheat_EOS_Setup";
+
   # Build resources. One derivation at a time, seven compiler threads inside it
   # (this machine has 12 CPUs and ~15 GiB, and the rule the installer writes is
   # one thread per ~2 GiB of RAM). More builds at once is what runs a

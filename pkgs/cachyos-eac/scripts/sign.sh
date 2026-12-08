@@ -46,11 +46,18 @@ sign_file() {
       return
       ;;
   esac
-  if sbctl sign -s "$f" >/dev/null 2>&1; then
-    signed=$((signed + 1))
-  elif sbctl sign -s "$f" 2>&1 | grep -qiE 'unrecognized|not a PE|unknown file type'; then
+  # sbctl only signs PE images; filenames ending in .efi are not enough (an old
+  # systemd-boot layout leaves cpio initramfs files named *.efi here). Test the
+  # DOS magic that every PE file starts with: `file` reports a PE-wrapped
+  # bzImage as "Linux kernel x86 boot executable", so matching its text would
+  # skip every kernel and leave it unsigned — exactly the unbootable case.
+  if [ "$(head -c2 "$f")" != "MZ" ]; then
     note "not a signable PE image, skipping: $f"
     skipped=$((skipped + 1))
+    return
+  fi
+  if sbctl sign -s "$f" >/dev/null 2>&1; then
+    signed=$((signed + 1))
   else
     printf 'failed to sign: %s\n' "$f" >&2
     failed=$((failed + 1))
@@ -62,6 +69,7 @@ sign_file() {
 for f in \
   "$esp"/EFI/BOOT/BOOTX64.EFI \
   "$esp"/EFI/limine/*.efi \
+  "$esp"/EFI/limine/*.EFI \
   "$esp"/EFI/systemd/systemd-bootx64.efi \
   "$esp"/EFI/nixos/*.efi \
   "$esp"/EFI/Linux/*.efi; do
@@ -74,6 +82,12 @@ done
 for f in "$esp"/limine/* "$esp"/limine/kernels/*; do
   [ -f "$f" ] || continue
   case "$f" in
+    # Limine's copy of the EAC kernel is already CachyOS-signed. Adding a
+    # second signature makes EAC treat it as tampered with, so leave it alone.
+    *cachyos-eac*)
+      note "skipping CachyOS-signed kernel: $f"
+      continue
+      ;;
     *.efi | *-bzImage | *-vmlinuz) ;;
     *) continue ;;
   esac
