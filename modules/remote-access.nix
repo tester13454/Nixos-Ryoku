@@ -32,6 +32,30 @@ let
   # When Anubis is enabled it is the actual front door; funnel to it instead
   # of straight to the platform. Otherwise the platform stays directly reachable.
   upstreamPort = if anubisCfg.enable then anubisCfg.port else platformPort;
+
+  # `after = [ "tailscaled.service" ]` only orders the units, it does not make
+  # the daemon ready: when a switch also restarts tailscaled (any tailscale
+  # version bump does), the funnel units are started in the same transaction
+  # against a daemon whose backend has no state yet, and
+  # `tailscale funnel` exits 1 with "unexpected state: NoState". The
+  # RestartSec retry then succeeds, but switch-to-configuration has already
+  # recorded the failed start and reports the whole activation as failed
+  # (status 4) — which aborts `nixified update` before its package step.
+  # Wait, bounded, for the daemon to actually answer instead.
+  tailscaleReady = pkgs.writeShellApplication {
+    name = "tailscale-wait-ready";
+    runtimeInputs = [ pkgs.tailscale pkgs.coreutils ];
+    text = ''
+      for _ in $(seq 1 60); do
+        if tailscale status >/dev/null 2>&1; then
+          exit 0
+        fi
+        sleep 1
+      done
+      echo "tailscale-wait-ready: tailscaled did not answer within 60s" >&2
+      exit 1
+    '';
+  };
 in
 {
   options.myRemoteAccess = {
@@ -97,6 +121,7 @@ in
         RemainAfterExit = true;
         Restart = "on-failure";
         RestartSec = 10;
+        ExecStartPre = "${tailscaleReady}/bin/tailscale-wait-ready";
         ExecStart = [
           "${lib.getExe pkgs.tailscale} funnel --https=${toString cfg.servePort} --bg --yes http://127.0.0.1:${toString upstreamPort}"
         ];
@@ -129,6 +154,7 @@ in
           RemainAfterExit = true;
           Restart = "on-failure";
           RestartSec = 10;
+          ExecStartPre = "${tailscaleReady}/bin/tailscale-wait-ready";
           ExecStart = "${lib.getExe pkgs.tailscale} funnel --https=${toString cfg.servePort} --bg --yes http://127.0.0.1:${toString cfg.modelGateway.port}";
           # Remove only this HTTPS mount; `funnel reset` would also tear down
           # the separate storefront mount if both features are ever enabled.
