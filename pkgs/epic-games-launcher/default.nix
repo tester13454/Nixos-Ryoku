@@ -62,14 +62,14 @@ let
   url = "https://launcher-public-service-prod06.ol.epicgames.com/launcher/api/installer/download/EpicGamesLauncher-x86_64.AppImage";
 
   # Flat sha256 of the AppImage the CDN redirect currently serves.
-  hash = "sha256-ioc7iCLSI9WW7iVOiUISyX/7Y/PG0fYdyOXD2qfBTk0=";
+  hash = "sha256-OZFVu6lagjwkVp61XESEEWo7RN66c5X6wNijNaN2eRQ=";
 
   # The version Epic is publishing (parsed from the redirect's Location
   # header by check-updates; the +g suffix is Epic's git hash). Cosmetic —
   # it only names the derivation — but kept in sync so the update check can
   # compare it against upstream.
   pname = "epic-games-launcher";
-  version = "0.134.0+gbf12404";
+  version = "0.135.0+g3516e57";
 
   src = fetchurl {
     inherit url hash;
