@@ -102,10 +102,10 @@ let
 in
 stdenv.mkDerivation rec {
   pname = "genymotion";
-  version = "3.11.0";
+  version = "3.12.0";
   src = fetchurl {
     url = "https://dl.genymotion.com/releases/genymotion-${version}/genymotion-${version}-linux_x64.run";
-    hash = "sha256-jNcnr0C0N6UGdN9qZqRnFZnJhuo/Ft5j/CG7s5TKBS8=";
+    hash = "sha256-yUcvJds/w5lEzoIdzEGCamle0cPk4dA+v/f6+SRjh0c=";
   };
 
   nativeBuildInputs = [

@@ -1,13 +1,13 @@
 {
-  "_comment": "Prebuilt Arch packages from the CachyOS binary repository. These are CachyOS-signed; do not rebuild or re-sign them. Re-pinned 2026-12-03 against the live mirror (the EAC kernel had rolled 7.3.5-2 -> 7.3.7-2; systemd-boot and the signing key were unchanged). kernel-config is extracted from the signed 7.3.7 vmlinuz with IKCFG. When the mirror rolls forward the hash check fails loudly; update pkgver, pkgrel, modDirVersion, hash and the extracted config from https://mirror.cachyos.org/repo/x86_64/cachyos/.",
-  "checkedAt": "2026-12-03",
+  "_comment": "Prebuilt Arch packages from the CachyOS binary repository. These are CachyOS-signed; do not rebuild or re-sign them. Re-pinned 2026-12-15 against the live mirror (the EAC kernel rolled 7.3.7-2 -> 7.3.7-3; systemd-boot and the signing key were unchanged). The 7.3.7-3 rebuild switched CPU tuning from X86_NATIVE_CPU to GENERIC_CPU; kernel-config is re-extracted from the signed 7.3.7 vmlinuz with IKCFG. When the mirror rolls forward the hash check fails loudly; update pkgver, pkgrel, modDirVersion, hash and the extracted config from https://mirror.cachyos.org/repo/x86_64/cachyos/.",
+  "checkedAt": "2026-12-15",
   "kernel": {
-    "hash": "sha256-F0tSYYjsobYz0JxiVoXHLpS7inQElZCSAFJGyK2CUT8=",
-    "modDirVersion": "7.3.7-2-cachyos-eac",
+    "hash": "sha256-HwFpVfMGTW0ui8KSYP62ps7hXAXOqGVqk1t1kNNNTMM=",
+    "modDirVersion": "7.3.7-3-cachyos-eac",
     "pkgname": "linux-cachyos-eac",
-    "pkgrel": "2",
+    "pkgrel": "3",
     "pkgver": "7.3.7",
-    "url": "https://mirror.cachyos.org/repo/x86_64/cachyos/linux-cachyos-eac-7.3.7-2-x86_64.pkg.tar.zst"
+    "url": "https://mirror.cachyos.org/repo/x86_64/cachyos/linux-cachyos-eac-7.3.7-3-x86_64.pkg.tar.zst"
   },
   "signingKey": {
     "hash": "sha256-qnr47+0KwggYoPxCMiFQckI3arqzJJusQVJN3ztLxI0=",

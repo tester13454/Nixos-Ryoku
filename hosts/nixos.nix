@@ -145,7 +145,9 @@
     aiVram = true;
     # needle_shell: offline NL->CLI (lighter than opencode repair agent).
     needleShell = true;
-    alarmClock = true;
+    # Off: the Rust + iced build is a long pole in every rebuild. Re-enable
+    # when the alarm clock is needed again.
+    alarmClock = false;
     # omphoria: desktop chat client over the omp harness (live token/tool
     # streaming; interactive sibling of the headless repair agent).
     omphoria = false;
